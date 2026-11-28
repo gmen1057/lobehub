@@ -235,7 +235,9 @@ export const buildDefaultAnthropicPayload = async (
   );
 
   // Claude 5.x adaptive-only models: legacy budgets and sampling (temperature/top_p) are rejected.
-  // In Fable 5.2 thinking.display defaults to "omitted" unless "summarized" is explicitly requested.
+  // In Claude 5.x thinking.display defaults to "omitted" unless "summarized" is explicitly requested.
+  // Anthropic rejects `display` when thinking.type is "between_tools" (HTTP 400), so only attach
+  // `display` on the adaptive branch while honoring an explicit "omitted" override.
   if (
     model === 'claude-sonnet-5-5' ||
     model === 'claude-opus-5-5' ||
@@ -243,12 +245,12 @@ export const buildDefaultAnthropicPayload = async (
     model === 'claude-fable-5-1'
   ) {
     const adaptiveThinking =
-      model === 'claude-fable-5-2'
-        ? ({
-            display: 'summarized',
+      thinking?.type === 'between_tools'
+        ? ({ type: 'between_tools' } as unknown as Anthropic.MessageCreateParams['thinking'])
+        : ({
+            display: thinking?.display === 'omitted' ? 'omitted' : 'summarized',
             type: 'adaptive',
-          } as unknown as Anthropic.MessageCreateParams['thinking'])
-        : ({ type: 'adaptive' } as Anthropic.MessageCreateParams['thinking']);
+          } as unknown as Anthropic.MessageCreateParams['thinking']);
     return {
       max_tokens: resolvedMaxTokens,
       messages: postMessages,
@@ -268,7 +270,10 @@ export const buildDefaultAnthropicPayload = async (
             budget_tokens: Math.min(thinking?.budget_tokens || 1024, resolvedMaxTokens - 1),
             type: 'enabled',
           }
-        : { type: 'adaptive' };
+        : ({
+            ...(thinking.display ? { display: thinking.display } : {}),
+            type: 'adaptive',
+          } as unknown as Anthropic.MessageCreateParams['thinking']);
 
     const resolvedEffort = isOpus4 ? effort || 'medium' : effort;
 

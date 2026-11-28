@@ -3543,7 +3543,7 @@ describe('GeneralChatAgent', () => {
   });
 
   describe('tool-error circuit breaker', () => {
-    it('strips tools from the call_llm instruction when forceFinish is active after tool_result', async () => {
+    it('preserves tools on the call_llm instruction when forceFinish is active after tool_result (prompt cache preservation)', async () => {
       const agent = new GeneralChatAgent({
         agentConfig: { maxSteps: 999 },
         compressionConfig: { enabled: false },
@@ -3551,6 +3551,7 @@ describe('GeneralChatAgent', () => {
         operationId: 'op-breaker',
       });
 
+      const tools = [{ function: { name: 'create_3d' }, type: 'function' as const }];
       const state = createMockState({
         forceFinish: true,
         toolErrorCircuitBreaker: {
@@ -3558,7 +3559,7 @@ describe('GeneralChatAgent', () => {
           toolKey: 'mcp-arckep-studio-3d::create_3d',
           tripped: true,
         },
-        tools: [{ function: { name: 'create_3d' }, type: 'function' }],
+        tools,
       });
 
       const instruction = await agent.runner(
@@ -3569,7 +3570,7 @@ describe('GeneralChatAgent', () => {
       expect(instruction).toMatchObject({
         payload: {
           parentMessageId: 'tool-4',
-          tools: [],
+          tools,
         },
         type: 'call_llm',
       });

@@ -674,14 +674,16 @@ export class GeneralChatAgent implements Agent {
           return { reason: 'queued_message_interrupt', type: 'finish' };
         }
 
-        // No pending tools, continue to call LLM with tool results
+        // No pending tools, continue to call LLM with tool results.
+        // Keep state.tools intact even on forceFinish to preserve provider prompt-cache prefix;
+        // RuntimeExecutors suppresses any tool calls emitted on the forceFinish turn.
         return this.toLLMCall(
           {
             messages: state.messages,
             model: this.config.modelRuntimeConfig?.model,
             parentMessageId,
             provider: this.config.modelRuntimeConfig?.provider,
-            tools: state.forceFinish ? [] : state.tools,
+            tools: state.tools,
           } as GeneralAgentCallLLMInstructionPayload,
           state,
         );
@@ -713,14 +715,16 @@ export class GeneralChatAgent implements Agent {
           return { reason: 'queued_message_interrupt', type: 'finish' };
         }
 
-        // No pending tools, continue to call LLM with tool results
+        // No pending tools, continue to call LLM with tool results.
+        // Keep state.tools intact even on forceFinish to preserve provider prompt-cache prefix;
+        // RuntimeExecutors suppresses any tool calls emitted on the forceFinish turn.
         return this.toLLMCall(
           {
             messages: state.messages,
             model: this.config.modelRuntimeConfig?.model,
             parentMessageId,
             provider: this.config.modelRuntimeConfig?.provider,
-            tools: state.forceFinish ? [] : state.tools,
+            tools: state.tools,
           } as GeneralAgentCallLLMInstructionPayload,
           state,
         );
@@ -791,7 +795,7 @@ export class GeneralChatAgent implements Agent {
             model: this.config.modelRuntimeConfig?.model,
             parentMessageId: compressionPayload.parentMessageId,
             provider: this.config.modelRuntimeConfig?.provider,
-            tools: state.forceFinish ? [] : state.tools,
+            tools: state.tools,
           } as GeneralAgentCallLLMInstructionPayload,
           type: 'call_llm',
         };

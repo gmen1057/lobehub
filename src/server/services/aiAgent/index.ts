@@ -138,8 +138,8 @@ import { assertTopicAccess } from './topicAccess';
 
 const log = debug('lobe-server:ai-agent-service');
 
-// arckep (26.11.2026): 24 steps ≈ 12 LLM+tool rounds before soft forceFinish pause + «Продолжить».
-export const DEFAULT_CHAT_MAX_STEPS = 24;
+// arckep (28.11.2026): 100 steps ≈ 50 LLM+tool rounds before soft forceFinish pause + «Продолжить».
+export const DEFAULT_CHAT_MAX_STEPS = 100;
 export const LONG_CONTEXT_CACHE_TTL_THRESHOLD_TOKENS = 30_000;
 export const IMAGE_TOKEN_ESTIMATE = 1_600; // Matches IMAGE_TOKEN_ESTIMATE in model-runtime resolveCacheTTL.ts
 

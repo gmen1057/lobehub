@@ -2347,11 +2347,14 @@ describe('AgentRuntime', () => {
         tripped: true,
       });
 
-      // Attempts 1-4 had tools available; final turn 5 ran with forceFinish=true and tools=[]
+      // Attempts 1-4 had tools available; final turn 5 ran with forceFinish=true and preserved tools for prompt cache
       expect(observedLlmPayloads).toHaveLength(5);
       expect(observedLlmPayloads[0].forceFinish).toBeUndefined();
       expect(observedLlmPayloads[3].forceFinish).toBeUndefined();
-      expect(observedLlmPayloads[4]).toEqual({ forceFinish: true, tools: [] });
+      expect(observedLlmPayloads[4]).toEqual({
+        forceFinish: true,
+        tools: [{ function: { name: 'create_3d' }, type: 'function' }],
+      });
 
       expect(finalState.messages.at(-1)).toEqual({
         content: 'Не удалось создать 3D-модель: сервис вернул HTTP 422.',

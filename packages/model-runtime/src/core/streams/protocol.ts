@@ -475,6 +475,7 @@ export function createCallbacksTransformer(cb: ChatStreamCallbacks | undefined) 
   let grounding: any;
   let toolsCalling: any;
   let streamError: any;
+  let stopReason: string | undefined;
   // Track base64 images for accumulation
   const base64Images: Array<{ data: string; id: string }> = [];
 
@@ -487,6 +488,7 @@ export function createCallbacksTransformer(cb: ChatStreamCallbacks | undefined) 
         error: streamError,
         grounding,
         speed,
+        ...(stopReason ? { stopReason } : {}),
         text: aggregatedText,
         thinking: aggregatedThinking,
         toolsCalling,
@@ -600,6 +602,19 @@ export function createCallbacksTransformer(cb: ChatStreamCallbacks | undefined) 
             toolsCalling = parseToolCalls(toolsCalling, data);
 
             await callbacks.onToolsCalling?.({ chunk: data, toolsCalling });
+            break;
+          }
+
+          case 'stop': {
+            if (
+              typeof data === 'string' &&
+              data && // Anthropic emits the real delta.stop_reason (e.g. 'end_turn', 'max_tokens',
+              // 'tool_use', 'refusal') on `message_delta`, followed by a generic `'message_stop'`
+              // sentinel on `message_stop`. Keep the specific stop_reason when already captured.
+              (data !== 'message_stop' || !stopReason)
+            ) {
+              stopReason = data;
+            }
             break;
           }
 

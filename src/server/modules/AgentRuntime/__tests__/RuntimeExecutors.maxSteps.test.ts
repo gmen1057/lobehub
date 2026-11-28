@@ -6,7 +6,11 @@ import { serverMessagesEngine } from '@/server/modules/Mecha/ContextEngineering'
 import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
 
 import { ARCKEP_WEB_SEARCH_CONNECTOR } from '../arckepSearch';
-import { createRuntimeExecutors, type RuntimeExecutorContext } from '../RuntimeExecutors';
+import {
+  createRuntimeExecutors,
+  MAX_STEPS_FORCE_FINISH_FALLBACK_MESSAGE,
+  type RuntimeExecutorContext,
+} from '../RuntimeExecutors';
 
 vi.mock('@/server/modules/ModelRuntime', () => ({ initModelRuntimeFromDB: vi.fn() }));
 vi.mock('@/server/modules/Mecha/ContextEngineering', () => ({ serverMessagesEngine: vi.fn() }));
@@ -268,7 +272,139 @@ describe('RuntimeExecutors — maxSteps forceFinish & sandboxAllowInternet', () 
       expect(updatePayload.metadata?.finishReason).not.toBe('max_steps_completed');
     });
 
-    it('merges forceFinishPrompt into an existing leading system message in the !agentConfig fallback', async () => {
+    it('emits Russian fallback message when max-steps forceFinish returns empty content (e.g. thinking-only or suppressed tool call)', async () => {
+      mockChat.mockImplementationOnce(async (_payload: any, options: any) => {
+        await options?.callback?.onThinking?.('Internal reasoning without text...');
+        await options?.callback?.onToolsCalling?.({
+          toolsCalling: [
+            {
+              function: { arguments: '{}', name: 'mcp-arckep-e2b-sandbox____execute_code____mcp' },
+              id: 'suppressed-call-1',
+              type: 'function',
+            },
+          ],
+        });
+        await options?.callback?.onCompletion?.({
+          stopReason: 'tool_use',
+          text: '',
+          usage: { totalInputTokens: 500, totalOutputTokens: 120 },
+        });
+        return new Response('done');
+      });
+
+      const executors = createRuntimeExecutors(ctx);
+      const state = createState({ forceFinish: true, maxSteps: 100, stepCount: 101 });
+
+      const result = await executors.call_llm!(
+        {
+          payload: {
+            messages: [{ content: 'Do complex work', role: 'user' }],
+            model: 'claude-sonnet-5-5',
+            provider: 'anthropic',
+          },
+          type: 'call_llm',
+        },
+        state,
+      );
+
+      expect(result.events).toContainEqual(
+        expect.objectContaining({
+          result: expect.objectContaining({
+            content: MAX_STEPS_FORCE_FINISH_FALLBACK_MESSAGE,
+            finishReason: 'max_steps_completed',
+            tool_calls: [],
+          }),
+          type: 'llm_result',
+        }),
+      );
+      expect(mockPublishStreamChunk).toHaveBeenCalledWith(
+        'op-max-steps',
+        60,
+        expect.objectContaining({
+          chunkType: 'text',
+          content: MAX_STEPS_FORCE_FINISH_FALLBACK_MESSAGE,
+        }),
+      );
+      expect(mockMessageUpdate).toHaveBeenCalledWith(
+        'msg-1',
+        expect.objectContaining({
+          content: MAX_STEPS_FORCE_FINISH_FALLBACK_MESSAGE,
+          metadata: expect.objectContaining({
+            finishReason: 'max_steps_completed',
+          }),
+          tools: undefined,
+        }),
+      );
+    });
+
+    it('preserves tools and enabledSearch during max-steps forceFinish for prompt cache while suppressing tool execution', async () => {
+      mockChat.mockImplementationOnce(async (_payload: any, options: any) => {
+        await options?.callback?.onText?.('Промежуточный итог готов.');
+        await options?.callback?.onToolsCalling?.({
+          toolsCalling: [
+            {
+              function: { arguments: '{}', name: 'mcp-arckep-e2b-sandbox____execute_code____mcp' },
+              id: 'suppressed-call-2',
+              type: 'function',
+            },
+          ],
+        });
+        return new Response('done');
+      });
+
+      const activeTools = [
+        {
+          function: {
+            description: 'Execute code',
+            name: 'mcp-arckep-e2b-sandbox____execute_code____mcp',
+          },
+          type: 'function' as const,
+        },
+      ];
+      const ctxWithSearch: RuntimeExecutorContext = {
+        ...ctx,
+        agentConfig: {
+          chatConfig: { searchMode: 'on' },
+          plugins: [],
+          systemRole: 'Base prompt',
+        },
+      };
+      const executors = createRuntimeExecutors(ctxWithSearch);
+      const state = createState({
+        forceFinish: true,
+        maxSteps: 100,
+        stepCount: 101,
+        tools: activeTools as any,
+      });
+
+      const result = await executors.call_llm!(
+        {
+          payload: {
+            messages: [{ content: 'Do complex work', role: 'user' }],
+            model: 'claude-sonnet-5-5',
+            provider: 'anthropic',
+            tools: activeTools,
+          },
+          type: 'call_llm',
+        },
+        state,
+      );
+
+      expect(mockChat).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enabledSearch: true,
+          tools: activeTools,
+        }),
+        expect.anything(),
+      );
+      expect(result.nextContext?.payload).toMatchObject({
+        hasToolsCalling: false,
+        result: { content: 'Промежуточный итог готов.', tool_calls: [] },
+        toolsCalling: [],
+      });
+    });
+
+    it('appends forceFinishPrompt as a trailing user message without mutating system in the !agentConfig fallback', async () => {
       mockChat.mockImplementationOnce(async (_payload: any, options: any) => {
         await options?.callback?.onText?.('Stopped after consecutive tool errors.');
         return new Response('done');
@@ -304,9 +440,9 @@ describe('RuntimeExecutors — maxSteps forceFinish & sandboxAllowInternet', () 
         role: string;
       }>;
       expect(sentMessages.filter((m) => m.role === 'system')).toHaveLength(1);
-      expect(sentMessages[0].role).toBe('system');
-      expect(sentMessages[0].content).toContain('Base system instructions.\n\n');
-      expect(sentMessages[0].content).toContain('mcp-arckep-studio-3d::create_3d');
+      expect(sentMessages[0]).toEqual(originalSystem);
+      expect(sentMessages.at(-1)?.role).toBe('user');
+      expect(sentMessages.at(-1)?.content).toContain('mcp-arckep-studio-3d::create_3d');
     });
   });
 

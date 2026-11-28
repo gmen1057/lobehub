@@ -97,8 +97,9 @@ export class AgentRuntime {
           // Already in forceFinish flow, skip maxSteps check and continue execution
         } else {
           // First time exceeding: set forceFinish flag
-          // Tools will be allowed to complete, but the next LLM call will produce
-          // a final text response (tools stripped, summary prompt injected)
+          // Tools will be allowed to complete, and the next LLM call will produce
+          // a final text response (tools preserved for prompt cache, summary prompt
+          // appended as trailing user message, tool execution suppressed).
           newState.forceFinish = true;
         }
       }

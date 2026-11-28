@@ -459,6 +459,8 @@ export const UNRESOLVED_TOOL_FEEDBACK_LIMIT = 2;
 const UNRESOLVED_TOOL_IDENTIFIER = '__arckep_unresolved_tool__';
 const UNRESOLVED_TOOL_STOP_MESSAGE =
   'Не удалось выполнить запрос: модель повторно обратилась к недоступному инструменту. Попробуйте переформулировать задачу или включить нужный инструмент.';
+export const MAX_STEPS_FORCE_FINISH_FALLBACK_MESSAGE =
+  'Достигнут лимит шагов за один запуск. Нажмите «Продолжить», чтобы продолжить с того места, где я остановился.';
 
 type UnresolvedToolCallItem = ReturnType<
   ToolNameResolver['resolveWithDiagnostics']
@@ -1147,24 +1149,13 @@ export const createRuntimeExecutors = (
           return wireMessage;
         };
         wireSourceIds = llmPayload.messages.map((m: any) => m?.id);
-        const systemMsgIndex = llmPayload.messages.findIndex((m: any) => m.role === 'system');
-        if (systemMsgIndex >= 0) {
-          processedMessages = llmPayload.messages.map((m: any, index: number) => {
-            const cleaned = stripInternalWireFields(m);
-            if (index !== systemMsgIndex) return cleaned;
-            const existingContent = typeof cleaned.content === 'string' ? cleaned.content : '';
-            return {
-              ...cleaned,
-              content: [existingContent, forceFinishPrompt].filter(Boolean).join('\n\n'),
-            };
-          });
-        } else {
-          processedMessages = [
-            ...llmPayload.messages.map(stripInternalWireFields),
-            { content: forceFinishPrompt, role: 'system' },
-          ];
-          wireSourceIds.push(undefined);
-        }
+        // Append forceFinish prompt as a trailing user message instead of mutating the
+        // leading system prompt so Anthropic/provider prompt-cache prefix stays intact.
+        processedMessages = [
+          ...llmPayload.messages.map(stripInternalWireFields),
+          { content: forceFinishPrompt, role: 'user' },
+        ];
+        wireSourceIds.push(undefined);
       } else {
         wireSourceIds = llmPayload.messages.map((m: any) => m?.id);
         processedMessages = llmPayload.messages.map((message: any) => {
@@ -1196,9 +1187,9 @@ export const createRuntimeExecutors = (
       const stream = ctx.stream ?? true;
       // arckep: встроенный поиск модели в серверном контуре (REST-движок студии, боты, cron).
       // Клиентский чат включает его через getSearchConfig; здесь те же правила.
-      const enabledSearch = state.forceFinish
-        ? false
-        : await resolveServerEnabledSearch(agentConfig, model, provider);
+      // Keep enabledSearch unchanged on state.forceFinish so the provider tool list (and
+      // Anthropic prompt-cache prefix) stays byte-identical to the prior step.
+      const enabledSearch = await resolveServerEnabledSearch(agentConfig, model, provider);
       // arckep (chat-next-redesign, E1): температура помощника и параметры рассуждений — как в
       // браузерном чате; раньше серверный вызов их не передавал вовсе.
       const modelParams = await resolveServerModelParams(agentConfig, model, provider);
@@ -1298,6 +1289,7 @@ export const createRuntimeExecutors = (
         const imageList: any[] = [];
         let grounding: any = null;
         let currentStepUsage: any = undefined;
+        let streamStopReason: string | undefined = undefined;
         let streamError: any = undefined;
         const contentParts: ContentPart[] = [];
         const reasoningParts: ContentPart[] = [];
@@ -1425,6 +1417,9 @@ export const createRuntimeExecutors = (
                 // Capture usage (may or may not include cost)
                 if (data.usage) {
                   currentStepUsage = data.usage;
+                }
+                if (data.stopReason) {
+                  streamStopReason = data.stopReason;
                 }
               },
               onUsage: async (usage) => {
@@ -1732,10 +1727,11 @@ export const createRuntimeExecutors = (
           clearAttemptBuffers();
 
           log(
-            `[${operationLogId}] finish model-runtime calling | content: %d chars | reasoning: %d chars | tools: %d | usage: %s`,
+            `[${operationLogId}] finish model-runtime calling | content: %d chars | reasoning: %d chars | tools: %d | stop_reason: %s | usage: %s`,
             content.length,
             thinkingContent.length,
             toolsCalling.length,
+            streamStopReason ?? 'none',
             currentStepUsage ? 'yes' : 'none',
           );
 
@@ -1884,6 +1880,11 @@ export const createRuntimeExecutors = (
             tool_calls = [];
             resolvedToolCalls = [];
             unresolvedToolCalls = [];
+            if (!content.trim() && !hasContentImages) {
+              content = MAX_STEPS_FORCE_FINISH_FALLBACK_MESSAGE;
+              textBuffer += MAX_STEPS_FORCE_FINISH_FALLBACK_MESSAGE;
+              await flushTextBuffer();
+            }
           }
 
           const htmlSyntaxRepairAttempts =

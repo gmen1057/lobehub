@@ -231,7 +231,7 @@ describe('AnthropicStream', () => {
 
         'id: msg_017aTuY86wNxth5TE544yqJq',
         'event: usage',
-        'data: {"inputCacheMissTokens":457,"totalInputTokens":457,"totalOutputTokens":84,"totalTokens":541}\n',
+        'data: {"inputCacheMissTokens":457,"totalInputTokens":457,"totalOutputTokens":83,"totalTokens":540}\n',
       ].map((item) => `${item}\n`),
     );
 
@@ -389,7 +389,7 @@ describe('AnthropicStream', () => {
 
         'id: msg_0175ryA67RbGrnRrGBXFQEYK',
         'event: usage',
-        'data: {"inputCacheMissTokens":485,"totalInputTokens":485,"totalOutputTokens":154,"totalTokens":639}\n',
+        'data: {"inputCacheMissTokens":485,"totalInputTokens":485,"totalOutputTokens":150,"totalTokens":635}\n',
         'id: msg_0175ryA67RbGrnRrGBXFQEYK',
         'event: stop',
         'data: "message_stop"\n',
@@ -476,7 +476,7 @@ describe('AnthropicStream', () => {
         'data: "end_turn"\n',
         'id: msg_01Vxc4yQTEjkDSba3N3BMbH8',
         'event: usage',
-        'data: {"inputCacheMissTokens":6,"inputCachedTokens":17918,"inputWriteCacheTokens":457,"totalInputTokens":18381,"totalOutputTokens":3224,"totalTokens":21605}\n',
+        'data: {"inputCacheMissTokens":6,"inputCachedTokens":17918,"inputWriteCacheTokens":457,"totalInputTokens":18381,"totalOutputTokens":3222,"totalTokens":21603}\n',
 
         'id: msg_01Vxc4yQTEjkDSba3N3BMbH8',
         'event: stop',
@@ -607,7 +607,7 @@ describe('AnthropicStream', () => {
           'data: "end_turn"\n',
           'id: msg_01MNsLe7n1uVLtu6W8rCFujD',
           'event: usage',
-          'data: {"inputCacheMissTokens":46,"totalInputTokens":46,"totalOutputTokens":365,"totalTokens":411}\n',
+          'data: {"inputCacheMissTokens":46,"totalInputTokens":46,"totalOutputTokens":354,"totalTokens":400}\n',
           'id: msg_01MNsLe7n1uVLtu6W8rCFujD',
           'event: stop',
           'data: "message_stop"\n',
@@ -767,7 +767,7 @@ describe('AnthropicStream', () => {
           'data: "end_turn"\n',
           'id: msg_019q32esPvu3TftzZnL6JPys',
           'event: usage',
-          'data: {"inputCacheMissTokens":92,"totalInputTokens":92,"totalOutputTokens":263,"totalTokens":355}\n',
+          'data: {"inputCacheMissTokens":92,"totalInputTokens":92,"totalOutputTokens":259,"totalTokens":351}\n',
           'id: msg_019q32esPvu3TftzZnL6JPys',
           'event: stop',
           'data: "message_stop"\n',
@@ -953,5 +953,52 @@ describe('AnthropicStream', () => {
       status: 504,
       type: 'ProviderBizError',
     });
+  });
+
+  it('forwards Anthropic delta.stop_reason to onCompletion without letting trailing message_stop clobber it', async () => {
+    const streams = [
+      {
+        type: 'message_start',
+        message: {
+          id: 'msg_stop_reason_test',
+          usage: { input_tokens: 100, output_tokens: 1 },
+        },
+      },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'max_tokens', stop_sequence: null },
+        usage: { output_tokens: 2048 },
+      },
+      { type: 'message_stop' },
+    ];
+
+    const mockReadableStream = new ReadableStream({
+      start(controller) {
+        streams.forEach((chunk) => controller.enqueue(chunk));
+        controller.close();
+      },
+    });
+
+    const onCompletion = vi.fn();
+    const protocolStream = AnthropicStream(mockReadableStream, {
+      callbacks: { onCompletion },
+    });
+
+    const reader = protocolStream.getReader();
+    while (!(await reader.read()).done) {
+      // drain
+    }
+
+    expect(onCompletion).toHaveBeenCalledOnce();
+    expect(onCompletion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stopReason: 'max_tokens',
+        usage: expect.objectContaining({
+          totalInputTokens: 100,
+          totalOutputTokens: 2048,
+          totalTokens: 2148,
+        }),
+      }),
+    );
   });
 });

@@ -683,6 +683,29 @@ describe('createCallbacksTransformer', () => {
     );
   });
 
+  it('should capture stopReason on stop chunks and keep specific stop_reason over trailing message_stop', async () => {
+    const onCompletion = vi.fn();
+    const transformer = createCallbacksTransformer({ onCompletion });
+
+    const chunks = [
+      'event: text\n',
+      'data: "Done"\n\n',
+      'event: stop\n',
+      'data: "end_turn"\n\n',
+      'event: stop\n',
+      'data: "message_stop"\n\n',
+    ];
+
+    await processChunks(transformer, chunks);
+
+    expect(onCompletion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stopReason: 'end_turn',
+        text: 'Done',
+      }),
+    );
+  });
+
   it('should work without any callbacks', async () => {
     const transformer = createCallbacksTransformer(undefined);
 
