@@ -2732,6 +2732,12 @@ cmd_deploy() {
     trap - EXIT
     reload_auditd_watches
 
+    # Session 3: Propagate any newly applied Drizzle migrations & publication tables to cloud3 DR immediately
+    # (best-effort so LobeChat prod switch never fails if cloud3 is temporarily unreachable; standby-code-sync.path also retries).
+    if [[ -x /usr/local/sbin/studio-dr-sync-schema ]]; then
+        /usr/local/sbin/studio-dr-sync-schema --db lobechat --best-effort || true
+    fi
+
     log "OK: next@$STAGED_NEXT_VER, commit $HEAD_COMMIT активен на слоте $target (:$target_port); старый $active переведён в drain."
 }
 
