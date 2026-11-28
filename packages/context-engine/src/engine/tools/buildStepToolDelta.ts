@@ -11,7 +11,9 @@ export interface BuildStepToolDeltaParams {
    */
   enabledToolIds: string[];
   /**
-   * Force finish flag — strips all tools for pure text output
+   * Force finish flag. Retained for interface compatibility; tools are intentionally
+   * kept intact during forceFinish to preserve the provider prompt-cache prefix while
+   * RuntimeExecutors suppresses any emitted tool calls on the final turn.
    */
   forceFinish?: boolean;
   /**
@@ -61,10 +63,8 @@ export function buildStepToolDelta(params: BuildStepToolDeltaParams): StepToolDe
     }
   }
 
-  // forceFinish → strip all tools
-  if (params.forceFinish) {
-    delta.deactivatedToolIds = ['*'];
-  }
-
+  // Keep tools intact on forceFinish so Anthropic/provider prompt-cache prefix
+  // (tools + system + prior messages) stays byte-identical; RuntimeExecutors
+  // suppresses any tool calls emitted on the forceFinish turn.
   return delta;
 }

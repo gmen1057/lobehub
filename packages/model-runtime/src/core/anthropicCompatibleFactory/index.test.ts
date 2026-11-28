@@ -85,8 +85,8 @@ describe('createDefaultAnthropicClient', () => {
   });
 });
 
-describe('Sonnet 5.5 and Fable 5.2 adaptive payloads', () => {
-  it('uses adaptive thinking and drops obsolete budgets and sampling for Sonnet 5.5', async () => {
+describe('Claude 5.x adaptive payloads and thinking.display', () => {
+  it('requests summarized adaptive thinking, keeps default effort omitted, and drops obsolete budgets/sampling for Sonnet 5.5', async () => {
     const result = await buildDefaultAnthropicPayload({
       model: 'claude-sonnet-5-5',
       messages: [{ role: 'user', content: 'Hello' }],
@@ -95,10 +95,47 @@ describe('Sonnet 5.5 and Fable 5.2 adaptive payloads', () => {
       top_p: 0.9,
       effort: 'high',
     });
-    expect(result.thinking).toEqual({ type: 'adaptive' });
+    expect(result.thinking).toEqual({ display: 'summarized', type: 'adaptive' });
     expect(result.output_config).toEqual({ effort: 'high' });
     expect(result.temperature).toBeUndefined();
     expect(result.top_p).toBeUndefined();
+
+    // When effort is not passed, output_config must remain omitted (keep Sonnet 5.5 default high)
+    const defaultEffortResult = await buildDefaultAnthropicPayload({
+      model: 'claude-sonnet-5-5',
+      messages: [{ role: 'user', content: 'Hello' }],
+    });
+    expect(defaultEffortResult.thinking).toEqual({ display: 'summarized', type: 'adaptive' });
+    expect(defaultEffortResult.output_config).toBeUndefined();
+  });
+
+  it.each(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'claude-fable-5-1'])(
+    'applies display: "summarized" for adaptive thinking on %s and respects explicit display: "omitted"',
+    async (model) => {
+      const summarized = await buildDefaultAnthropicPayload({
+        model,
+        messages: [{ role: 'user', content: 'Solve this' }],
+        thinking: { budget_tokens: 0, type: 'adaptive' },
+      });
+      expect(summarized.thinking).toEqual({ display: 'summarized', type: 'adaptive' });
+
+      const omitted = await buildDefaultAnthropicPayload({
+        model,
+        messages: [{ role: 'user', content: 'Solve this' }],
+        thinking: { budget_tokens: 0, display: 'omitted', type: 'adaptive' },
+      });
+      expect(omitted.thinking).toEqual({ display: 'omitted', type: 'adaptive' });
+    },
+  );
+
+  it('NEVER attaches display when thinking.type is between_tools (Anthropic rejects display on between_tools with HTTP 400)', async () => {
+    const result = await buildDefaultAnthropicPayload({
+      model: 'claude-sonnet-5-5',
+      messages: [{ role: 'user', content: 'Run tools' }],
+      thinking: { budget_tokens: 0, display: 'summarized', type: 'between_tools' },
+    });
+    expect(result.thinking).toEqual({ type: 'between_tools' });
+    expect('display' in (result.thinking as unknown as Record<string, unknown>)).toBe(false);
   });
 
   it('requests summarized adaptive thinking, drops sampling, and strips trailing assistant prefill for Fable 5.2', async () => {
@@ -403,5 +440,111 @@ describe('Anthropic 1h prompt cache TTL', () => {
     expect(resolveDefaultAnthropicPricingOptions(thinkingLastPayload, thinkingResult)).toEqual({
       lookupParams: { ttl: '1h' },
     });
+  });
+
+  it('preserves byte-identical Anthropic cache prefix on forceFinish with preserved tools, unchanged system, and trailing user prompt after tool_result', async () => {
+    const systemMsg = { content: 'System prompt for agent session.', role: 'system' as const };
+    const priorHistory = [
+      systemMsg,
+      { content: 'Analyze all project modules.', role: 'user' as const },
+      {
+        content: '',
+        role: 'assistant' as const,
+        tool_calls: [
+          {
+            function: { arguments: '{"fileId":"f1"}', name: 'readKnowledge' },
+            id: 'toolu_step_1',
+            type: 'function' as const,
+          },
+        ],
+      },
+      {
+        content: 'Module 1 contents: ' + 'x'.repeat(130_000),
+        role: 'tool' as const,
+        tool_call_id: 'toolu_step_1',
+      },
+    ];
+
+    const stepN = await buildDefaultAnthropicPayload({
+      enabledSearch: true,
+      messages: priorHistory,
+      model: 'claude-sonnet-5-5',
+      tools: sampleTools,
+    });
+
+    const nextStepMessages = [
+      ...priorHistory,
+      {
+        content: '',
+        role: 'assistant' as const,
+        tool_calls: [
+          {
+            function: { arguments: '{"fileId":"f2"}', name: 'readKnowledge' },
+            id: 'toolu_step_2',
+            type: 'function' as const,
+          },
+        ],
+      },
+      {
+        content: 'Module 2 contents: ' + 'y'.repeat(60_000),
+        role: 'tool' as const,
+        tool_call_id: 'toolu_step_2',
+      },
+    ];
+
+    const forceFinishInstruction =
+      'You have reached the maximum step limit for this turn. Summarize progress without calling tools.';
+
+    const stepNPlus1Normal = await buildDefaultAnthropicPayload({
+      enabledSearch: true,
+      messages: nextStepMessages,
+      model: 'claude-sonnet-5-5',
+      tools: sampleTools,
+    });
+
+    const stepNPlus1ForceFinish = await buildDefaultAnthropicPayload({
+      enabledSearch: true,
+      messages: [...nextStepMessages, { content: forceFinishInstruction, role: 'user' as const }],
+      model: 'claude-sonnet-5-5',
+      tools: sampleTools,
+    });
+
+    // 1) system and tools (including web_search + cache_control breakpoints) are 100% byte-identical
+    expect(stepNPlus1ForceFinish.system).toEqual(stepN.system);
+    expect(stepNPlus1ForceFinish.tools).toEqual(stepN.tools);
+    expect(stepNPlus1ForceFinish.system).toEqual(stepNPlus1Normal.system);
+    expect(stepNPlus1ForceFinish.tools).toEqual(stepNPlus1Normal.tools);
+
+    // 2) Every prior message prefix up to step N is byte-identical once step N's moving tail cache_control is ignored
+    const stripCacheControl = (value: unknown) =>
+      JSON.parse(JSON.stringify(value, (key, val) => (key === 'cache_control' ? undefined : val)));
+    expect(stepNPlus1ForceFinish.messages.slice(0, stepN.messages.length)).toEqual(
+      stripCacheControl(stepN.messages),
+    );
+
+    // 3) Consecutive tool_result + trailing user forceFinish message merge into a single user message
+    //    with tool_result strictly first and the forceFinish instruction text block trailing with cache_control
+    expect(stepNPlus1ForceFinish.messages).toHaveLength(stepNPlus1Normal.messages.length);
+    const mergedLastMessage = stepNPlus1ForceFinish.messages.at(-1)!;
+    expect(mergedLastMessage.role).toBe('user');
+    const lastBlocks = mergedLastMessage.content as unknown as Array<Record<string, unknown>>;
+    expect(lastBlocks).toHaveLength(2);
+    expect(lastBlocks[0]).toEqual(
+      stripCacheControl((stepNPlus1Normal.messages.at(-1)!.content as Array<unknown>)[0]),
+    );
+    expect(lastBlocks[0].type).toBe('tool_result');
+    expect(lastBlocks[1]).toEqual({
+      cache_control: { ttl: '1h', type: 'ephemeral' },
+      text: forceFinishInstruction,
+      type: 'text',
+    });
+
+    // 4) Uniform cache TTL and <= 4 total cache_control blocks across system + tools + messages
+    const controls = collectAllCacheControls(stepNPlus1ForceFinish);
+    expect(controls).toEqual([
+      { location: 'system', value: { ttl: '1h', type: 'ephemeral' } },
+      { location: 'tools', value: { ttl: '1h', type: 'ephemeral' } },
+      { location: 'messages', value: { ttl: '1h', type: 'ephemeral' } },
+    ]);
   });
 });

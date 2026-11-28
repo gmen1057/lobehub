@@ -134,14 +134,14 @@ describe('buildStepToolDelta', () => {
   });
 
   describe('forceFinish', () => {
-    it('should set deactivatedToolIds to wildcard when forceFinish is true', () => {
+    it('should keep tools intact (no wildcard deactivation) when forceFinish is true to preserve prompt cache', () => {
       const delta = buildStepToolDelta({
         enabledToolIds: [],
         forceFinish: true,
         operationManifestMap: {},
       });
 
-      expect(delta.deactivatedToolIds).toEqual(['*']);
+      expect(delta.deactivatedToolIds).toBeUndefined();
     });
 
     it('should not set deactivatedToolIds when forceFinish is false', () => {
@@ -156,7 +156,7 @@ describe('buildStepToolDelta', () => {
   });
 
   describe('combined signals', () => {
-    it('should handle device + mentions + forceFinish together', () => {
+    it('should handle device + mentions + forceFinish together without stripping tools', () => {
       const delta = buildStepToolDelta({
         activeDeviceId: 'device-123',
         enabledToolIds: [],
@@ -167,7 +167,7 @@ describe('buildStepToolDelta', () => {
       });
 
       expect(delta.activatedTools).toHaveLength(2); // local-system + tool-a
-      expect(delta.deactivatedToolIds).toEqual(['*']);
+      expect(delta.deactivatedToolIds).toBeUndefined();
     });
 
     it('should return empty delta when no signals', () => {

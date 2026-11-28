@@ -985,16 +985,22 @@ describe('RuntimeExecutors', () => {
         vi.mocked(initModelRuntimeFromDB).mockResolvedValue({ chat: mockChat } as any);
       });
 
-      it('should strip tools when state.forceFinish is true', async () => {
+      it('should preserve operation/state tools when state.forceFinish is true (prompt cache preservation)', async () => {
         const executors = createRuntimeExecutors(ctx);
-        const state = createMockState({ forceFinish: true });
+        const stateTools = [
+          {
+            function: { description: 'Search the web', name: 'search' },
+            type: 'function' as const,
+          },
+        ];
+        const state = createMockState({ forceFinish: true, tools: stateTools as any });
 
         const instruction = {
           payload: {
             messages: [{ content: 'Hello', role: 'user' }],
             model: 'gpt-4',
             provider: 'openai',
-            tools: [{ description: 'Search the web', name: 'search' }],
+            tools: stateTools,
           },
           type: 'call_llm' as const,
         };
@@ -1002,7 +1008,7 @@ describe('RuntimeExecutors', () => {
         await executors.call_llm!(instruction, state);
 
         expect(mockChat).toHaveBeenCalledWith(
-          expect.objectContaining({ tools: undefined }),
+          expect.objectContaining({ tools: stateTools }),
           expect.anything(),
         );
       });
@@ -1061,16 +1067,17 @@ describe('RuntimeExecutors', () => {
         );
       });
 
-      it('should strip state.tools too when forceFinish is true', async () => {
+      it('should preserve state.tools too when forceFinish is true', async () => {
         const executors = createRuntimeExecutors(ctx);
+        const stateTools = [
+          {
+            function: { description: 'State tool', name: 'state-tool' },
+            type: 'function' as const,
+          },
+        ];
         const state = createMockState({
           forceFinish: true,
-          tools: [
-            {
-              function: { description: 'State tool', name: 'state-tool' },
-              type: 'function' as const,
-            },
-          ] as any,
+          tools: stateTools as any,
         });
 
         const instruction = {
@@ -1085,7 +1092,7 @@ describe('RuntimeExecutors', () => {
         await executors.call_llm!(instruction, state);
 
         expect(mockChat).toHaveBeenCalledWith(
-          expect.objectContaining({ tools: undefined }),
+          expect.objectContaining({ tools: stateTools }),
           expect.anything(),
         );
       });
@@ -1171,7 +1178,7 @@ describe('RuntimeExecutors', () => {
         );
       });
 
-      it('should pass forceFinish flag to serverMessagesEngine and inject summary', async () => {
+      it('should pass forceFinish flag to serverMessagesEngine and append trailing user summary prompt without mutating system', async () => {
         const ctxWithConfig: RuntimeExecutorContext = {
           ...ctx,
           agentConfig: { plugins: [], systemRole: 'test' },
@@ -1193,23 +1200,32 @@ describe('RuntimeExecutors', () => {
         // forceFinish should be passed to the engine
         expect(engineSpy).toHaveBeenCalledWith(expect.objectContaining({ forceFinish: true }));
 
-        // The engine's ForceFinishSummaryInjector should inject a summary system message
+        // The engine's ForceFinishSummaryInjector should append a trailing user message
+        // while keeping the leading system message free of force-finish instructions
         const chatMessages = mockChat.mock.calls[0][0].messages;
-        const hasForceFinishMessage = chatMessages.some(
-          (m: any) =>
-            m.role === 'system' &&
-            m.content.includes('maximum step limit') &&
-            m.content.includes('Do not attempt to use any tools'),
+        const systemMessage = chatMessages.find((m: any) => m.role === 'system');
+        expect(systemMessage?.content).not.toContain('maximum step limit');
+        expect(chatMessages.at(-1)).toEqual(
+          expect.objectContaining({
+            content: expect.stringContaining('maximum step limit'),
+            role: 'user',
+          }),
         );
-        expect(hasForceFinishMessage).toBe(true);
+        expect(chatMessages.at(-1).content).toContain('Do not attempt to use any tools');
       });
 
-      it('should inject tool-error circuit breaker prompt and strip tools when breaker tripped', async () => {
+      it('should append tool-error circuit breaker prompt as trailing user message and preserve tools when breaker tripped', async () => {
         const ctxWithConfig: RuntimeExecutorContext = {
           ...ctx,
           agentConfig: { plugins: [], systemRole: 'test' },
         };
         const executors = createRuntimeExecutors(ctxWithConfig);
+        const breakerTools = [
+          {
+            function: { description: 'Create 3D', name: 'mcp-arckep-studio-3d____create_3d' },
+            type: 'function' as const,
+          },
+        ];
         const state = createMockState({
           forceFinish: true,
           toolErrorCircuitBreaker: {
@@ -1217,12 +1233,7 @@ describe('RuntimeExecutors', () => {
             toolKey: 'mcp-arckep-studio-3d::create_3d',
             tripped: true,
           },
-          tools: [
-            {
-              function: { description: 'Create 3D', name: 'mcp-arckep-studio-3d____create_3d' },
-              type: 'function' as const,
-            },
-          ] as any,
+          tools: breakerTools as any,
         });
 
         const instruction = {
@@ -1244,24 +1255,25 @@ describe('RuntimeExecutors', () => {
         );
         expect(mockChat).toHaveBeenCalledWith(
           expect.objectContaining({
-            tools: undefined,
+            tools: breakerTools,
           }),
           expect.anything(),
         );
-        expect(mockChat.mock.calls[0][0].enabledSearch).toBeUndefined();
 
         const chatMessages = mockChat.mock.calls[0][0].messages;
-        const hasBreakerPrompt = chatMessages.some(
-          (m: any) =>
-            m.role === 'system' &&
-            m.content.includes('mcp-arckep-studio-3d::create_3d') &&
-            m.content.includes('4 times in a row') &&
-            m.content.includes('Do not attempt to call any tools'),
+        const systemMessage = chatMessages.find((m: any) => m.role === 'system');
+        expect(systemMessage?.content).not.toContain('mcp-arckep-studio-3d::create_3d');
+        expect(chatMessages.at(-1)).toEqual(
+          expect.objectContaining({
+            content: expect.stringContaining('mcp-arckep-studio-3d::create_3d'),
+            role: 'user',
+          }),
         );
-        expect(hasBreakerPrompt).toBe(true);
+        expect(chatMessages.at(-1).content).toContain('4 times in a row');
+        expect(chatMessages.at(-1).content).toContain('Do not attempt to call any tools');
         expect(
           chatMessages.some(
-            (m: any) => m.role === 'system' && m.content.includes('maximum step limit'),
+            (m: any) => typeof m.content === 'string' && m.content.includes('maximum step limit'),
           ),
         ).toBe(false);
 

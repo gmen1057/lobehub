@@ -155,7 +155,8 @@ export interface ChatStreamPayload {
    */
   thinking?: {
     budget_tokens: number;
-    type?: 'enabled' | 'disabled' | 'adaptive';
+    display?: 'summarized' | 'omitted';
+    type?: 'enabled' | 'disabled' | 'adaptive' | 'between_tools';
   };
   thinkingBudget?: number;
   /**
@@ -240,6 +241,7 @@ export interface OnFinishData {
   error?: any;
   grounding?: any;
   speed?: ModelPerformance;
+  stopReason?: string;
   text: string;
   thinking?: string;
   toolsCalling?: MessageToolCall[];

@@ -16,7 +16,7 @@ export const DEFAULT_FORCE_FINISH_PROMPT =
 
 export interface ForceFinishSummaryInjectorConfig {
   enabled: boolean;
-  /** Optional custom force-finish system prompt (defaults to max-steps summary prompt) */
+  /** Optional custom force-finish instruction prompt (defaults to max-steps summary prompt) */
   prompt?: string;
 }
 
@@ -24,8 +24,12 @@ export interface ForceFinishSummaryInjectorConfig {
  * Force Finish Summary Injector
  *
  * When the agent reaches the maximum step limit (forceFinish mode),
- * this processor appends a system message instructing the LLM to
+ * this processor appends a trailing user message instructing the LLM to
  * summarize progress and produce a final text response without using tools.
+ *
+ * Appending a trailing user message instead of mutating the leading system
+ * message preserves the provider prompt-cache prefix (system + tools + prior
+ * messages stay byte-identical to the preceding step).
  *
  * Should run near the end of the pipeline (before MessageCleanup).
  */
@@ -44,25 +48,15 @@ export class ForceFinishSummaryInjector extends BaseProvider {
       return this.markAsExecuted(context);
     }
 
-    log('Injecting force-finish summary prompt');
+    log('Injecting force-finish summary prompt as trailing user message');
 
     const clonedContext = this.cloneContext(context);
     const prompt = this.config.prompt || DEFAULT_FORCE_FINISH_PROMPT;
-    const systemMsgIndex = clonedContext.messages.findIndex((m) => m.role === 'system');
 
-    if (systemMsgIndex >= 0) {
-      const existing = clonedContext.messages[systemMsgIndex];
-      const existingContent = typeof existing.content === 'string' ? existing.content : '';
-      clonedContext.messages[systemMsgIndex] = {
-        ...existing,
-        content: [existingContent, prompt].filter(Boolean).join('\n\n'),
-      };
-    } else {
-      clonedContext.messages.push({
-        content: prompt,
-        role: 'system' as const,
-      });
-    }
+    clonedContext.messages.push({
+      content: prompt,
+      role: 'user' as const,
+    });
 
     clonedContext.metadata.forceFinishInjected = true;
 

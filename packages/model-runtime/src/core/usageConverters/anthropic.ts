@@ -41,7 +41,10 @@ const mergeDeltaUsage = (
   }
 
   const base: ModelUsage = previousUsage ? { ...previousUsage } : {};
-  const totalOutputTokens = (previousUsage?.totalOutputTokens || 0) + deltaOutputTokens;
+  // Anthropic's message_delta.usage.output_tokens is cumulative for the entire message
+  // (not incremental on top of message_start.message.usage.output_tokens).
+  const totalOutputTokens =
+    deltaOutputTokens > 0 ? deltaOutputTokens : previousUsage?.totalOutputTokens || 0;
   const totalInputTokens = previousUsage?.totalInputTokens || 0;
   const totalTokens = totalInputTokens + totalOutputTokens;
 

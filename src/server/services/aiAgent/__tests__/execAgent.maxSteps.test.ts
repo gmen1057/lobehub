@@ -173,14 +173,14 @@ describe('AiAgentService.execAgent — default maxSteps', () => {
     vi.unstubAllEnvs();
   });
 
-  it('exports DEFAULT_CHAT_MAX_STEPS = 24 and applies it when maxSteps is omitted', async () => {
-    expect(DEFAULT_CHAT_MAX_STEPS).toBe(24);
+  it('exports DEFAULT_CHAT_MAX_STEPS = 100 and applies it when maxSteps is omitted', async () => {
+    expect(DEFAULT_CHAT_MAX_STEPS).toBe(100);
 
     await service.execAgent({ agentId: 'agent-1', prompt: 'Run multi-step task' });
 
     expect(mockCreateOperation).toHaveBeenCalledWith(
       expect.objectContaining({
-        maxSteps: 24,
+        maxSteps: 100,
       }),
     );
   });
@@ -194,11 +194,11 @@ describe('AiAgentService.execAgent — default maxSteps', () => {
       }),
     );
 
-    await service.execAgent({ agentId: 'agent-1', maxSteps: 40, prompt: 'Run long task' });
+    await service.execAgent({ agentId: 'agent-1', maxSteps: 150, prompt: 'Run long task' });
 
     expect(mockCreateOperation).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        maxSteps: 40,
+        maxSteps: 150,
       }),
     );
   });
@@ -228,7 +228,7 @@ describe('AiAgentService.execAgent — default maxSteps', () => {
     );
   });
 
-  it('enters forceFinish after DEFAULT_CHAT_MAX_STEPS (24 = 12 LLM+tool rounds), strips tools, and finishes with max_steps_completed', async () => {
+  it('enters forceFinish after DEFAULT_CHAT_MAX_STEPS (100 = 50 LLM+tool rounds), preserves tools for prompt cache, and finishes with max_steps_completed', async () => {
     const agent = new GeneralChatAgent({
       agentConfig: { maxSteps: DEFAULT_CHAT_MAX_STEPS },
       modelRuntimeConfig: { model: 'gpt-4', provider: 'openai' },
@@ -336,7 +336,7 @@ describe('AiAgentService.execAgent — default maxSteps', () => {
       },
     };
 
-    // 12 full LLM + tool rounds = 24 steps
+    // 50 full LLM + tool rounds = 100 steps
     for (let i = 0; i < DEFAULT_CHAT_MAX_STEPS; i++) {
       const res = await runtime.step(state, context);
       state = res.newState;
@@ -345,17 +345,17 @@ describe('AiAgentService.execAgent — default maxSteps', () => {
       expect(state.status).toBe('running');
     }
 
-    expect(state.stepCount).toBe(24);
-    expect(observedLlmPayloads).toHaveLength(12);
+    expect(state.stepCount).toBe(100);
+    expect(observedLlmPayloads).toHaveLength(50);
     expect(observedLlmPayloads.every((p) => p.tools.length === 1 && !p.forceFinish)).toBe(true);
 
-    // Step 25 exceeds DEFAULT_CHAT_MAX_STEPS (24): runtime sets forceFinish=true and strips tools
+    // Step 101 exceeds DEFAULT_CHAT_MAX_STEPS (100): runtime sets forceFinish=true while preserving tools for prompt cache
     const forceFinishLlmStep = await runtime.step(state, context);
-    expect(forceFinishLlmStep.newState.stepCount).toBe(25);
+    expect(forceFinishLlmStep.newState.stepCount).toBe(101);
     expect(forceFinishLlmStep.newState.forceFinish).toBe(true);
     expect(forceFinishLlmStep.newState.status).toBe('running');
-    expect(observedLlmPayloads).toHaveLength(13);
-    expect(observedLlmPayloads[12]).toEqual({ forceFinish: true, tools: [] });
+    expect(observedLlmPayloads).toHaveLength(51);
+    expect(observedLlmPayloads[50]).toEqual({ forceFinish: true, tools: [dummyTool] });
 
     // Final step completes with reason='max_steps_completed'
     const finishStep = await runtime.step(

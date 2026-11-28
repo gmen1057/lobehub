@@ -30,7 +30,7 @@ describe('convertAnthropicUsage', () => {
     });
   });
 
-  it('should accumulate output tokens on message_delta', () => {
+  it('should treat message_delta output_tokens as cumulative rather than adding to message_start', () => {
     const previousUsage = {
       inputCacheMissTokens: 100,
       inputCachedTokens: 10,
@@ -56,8 +56,55 @@ describe('convertAnthropicUsage', () => {
       inputCachedTokens: 10,
       inputWriteCacheTokens: 20,
       totalInputTokens: 130,
-      totalOutputTokens: 13,
-      totalTokens: 143,
+      totalOutputTokens: 8,
+      totalTokens: 138,
+    });
+  });
+
+  it('should take latest cumulative output_tokens across multiple message_delta events', () => {
+    const startUsage = convertAnthropicUsage({
+      type: 'message_start',
+      message: {
+        id: 'msg_multi',
+        usage: {
+          input_tokens: 200,
+          output_tokens: 4,
+        },
+      },
+    } as unknown as Anthropic.MessageStreamEvent);
+
+    const delta1 = convertAnthropicUsage(
+      {
+        type: 'message_delta',
+        delta: { stop_reason: null },
+        usage: { output_tokens: 40 },
+      } as unknown as Anthropic.MessageStreamEvent,
+      startUsage,
+    );
+    const delta2 = convertAnthropicUsage(
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn' },
+        usage: { output_tokens: 120 },
+      } as unknown as Anthropic.MessageStreamEvent,
+      delta1,
+    );
+
+    expect(delta1).toEqual({
+      inputCacheMissTokens: 200,
+      inputCachedTokens: undefined,
+      inputWriteCacheTokens: undefined,
+      totalInputTokens: 200,
+      totalOutputTokens: 40,
+      totalTokens: 240,
+    });
+    expect(delta2).toEqual({
+      inputCacheMissTokens: 200,
+      inputCachedTokens: undefined,
+      inputWriteCacheTokens: undefined,
+      totalInputTokens: 200,
+      totalOutputTokens: 120,
+      totalTokens: 320,
     });
   });
 
