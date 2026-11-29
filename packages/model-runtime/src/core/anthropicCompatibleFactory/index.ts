@@ -27,7 +27,10 @@ import { StreamingResponse } from '../../utils/response';
 import type { LobeRuntimeAI } from '../BaseAI';
 import {
   ANTHROPIC_MAX_CACHE_CONTROL_BLOCKS,
+  ANTHROPIC_REQUEST_LIMIT_BYTES,
   type AnthropicCacheControlOptions,
+  AnthropicRequestTooLarge,
+  assertAnthropicRequestSize,
   buildAnthropicCacheControl,
   buildAnthropicMessages,
   buildAnthropicTools,
@@ -123,6 +126,7 @@ export interface AnthropicCompatibleFactoryOptions<T extends Record<string, any>
     client: Anthropic;
   }) => Promise<ChatModelCard[]>;
   provider: string;
+  requestLimitBytes?: number;
 }
 
 export interface AnthropicCompatibleParamsInput<T extends Record<string, any> = any> extends Omit<
@@ -142,6 +146,7 @@ export const buildDefaultAnthropicPayload = async (
   payload: AnthropicCachePayload,
   _options?: Record<string, any>,
   requestOptions?: Pick<ChatMethodOptions, 'signal'>,
+  directAnthropic = false,
 ): Promise<Anthropic.MessageCreateParams> => {
   const {
     messages,
@@ -193,7 +198,10 @@ export const buildDefaultAnthropicPayload = async (
       ] as Anthropic.TextBlockParam[])
     : undefined;
 
-  const postMessages = await buildAnthropicMessages(userMessages, messageBuildOptions);
+  const postMessages = await buildAnthropicMessages(
+    userMessages,
+    directAnthropic ? { ...messageBuildOptions, directAnthropic } : messageBuildOptions,
+  );
 
   // Claude 4.6+ and Claude 5.x models reject trailing assistant prefill with HTTP 400
   if (
@@ -480,23 +488,36 @@ export const createAnthropicCompatibleParams = <T extends Record<string, any> = 
     ...rest
   } = options;
 
+  const directAnthropic = options.provider === 'anthropic';
+  const directRequestLimit = directAnthropic
+    ? Math.min(
+        options.requestLimitBytes ?? ANTHROPIC_REQUEST_LIMIT_BYTES,
+        ANTHROPIC_REQUEST_LIMIT_BYTES,
+      )
+    : undefined;
+
   return {
     ...rest,
     baseURL,
     chatCompletion: {
       getPricingOptions: resolveDefaultAnthropicPricingOptions,
       handleError: handleDefaultAnthropicError,
-      handlePayload: buildDefaultAnthropicPayload,
+      handlePayload: (payload, clientOptions, requestOptions) =>
+        buildDefaultAnthropicPayload(payload, clientOptions, requestOptions, directAnthropic),
       ...chatCompletion,
     },
     customClient: customClient ?? { createClient: createDefaultAnthropicClient },
-    generateObject: generateObject ?? createAnthropicGenerateObject,
+    generateObject:
+      generateObject ??
+      ((client, payload, objectOptions, pricing) =>
+        createAnthropicGenerateObject(client, payload, objectOptions, pricing, directRequestLimit)),
     models: models ?? createDefaultAnthropicModels,
   } as AnthropicCompatibleFactoryOptions<T>;
 };
 
 export const createAnthropicCompatibleRuntime = <T extends Record<string, any> = any>({
   provider,
+  requestLimitBytes = ANTHROPIC_REQUEST_LIMIT_BYTES,
   baseURL: DEFAULT_BASE_URL = DEFAULT_ANTHROPIC_BASE_URL,
   apiKey: DEFAULT_API_KEY,
   errorType,
@@ -587,7 +608,21 @@ export const createAnthropicCompatibleRuntime = <T extends Record<string, any> =
           options?.signal ? { signal: options.signal } : undefined,
         );
         const shouldStream = postPayload.stream ?? payload.stream ?? true;
-        const finalPayload = { ...postPayload, stream: shouldStream };
+        const finalPayload = {
+          ...postPayload,
+          metadata: options?.user
+            ? { user_id: options.user }
+            : provider === 'anthropic'
+              ? postPayload.metadata
+              : undefined,
+          stream: shouldStream,
+        };
+        if (provider === 'anthropic') {
+          assertAnthropicRequestSize(
+            finalPayload,
+            Math.min(requestLimitBytes, ANTHROPIC_REQUEST_LIMIT_BYTES),
+          );
+        }
 
         if (debugParams?.chatCompletion?.()) {
           // eslint-disable-next-line no-console
@@ -596,16 +631,10 @@ export const createAnthropicCompatibleRuntime = <T extends Record<string, any> =
           console.log(JSON.stringify(finalPayload), '\n');
         }
 
-        const response = await this.client.messages.create(
-          {
-            ...finalPayload,
-            metadata: options?.user ? { user_id: options.user } : undefined,
-          },
-          {
-            headers: options?.requestHeaders,
-            signal: options?.signal,
-          },
-        );
+        const response = await this.client.messages.create(finalPayload, {
+          headers: options?.requestHeaders,
+          signal: options?.signal,
+        });
 
         const pricing = await getModelPricing(payload.model, this.id);
         const pricingOptions = await chatCompletion?.getPricingOptions?.(payload, postPayload);
@@ -756,6 +785,19 @@ export const createAnthropicCompatibleRuntime = <T extends Record<string, any> =
     }
 
     protected handleError(error: any): ChatCompletionErrorPayload {
+      if (error instanceof AnthropicRequestTooLarge) {
+        return AgentRuntimeError.chat({
+          error: {
+            code: 'request_too_large',
+            message: error.message,
+            retrySafe: false,
+            status: error.status,
+          },
+          errorType: AgentRuntimeErrorType.ProviderBizError,
+          provider: this.id,
+          status: error.status,
+        });
+      }
       const log = debug(`${this.logPrefix}:error`);
       log('handling error: %O', error);
 

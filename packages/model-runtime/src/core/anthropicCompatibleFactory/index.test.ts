@@ -548,3 +548,71 @@ describe('Anthropic 1h prompt cache TTL', () => {
     ]);
   });
 });
+
+describe('direct Anthropic payload size', () => {
+  it('returns a permanent local 413 before calling the SDK in either stream mode', async () => {
+    const create = vi.fn();
+    const Runtime = createAnthropicCompatibleRuntime(
+      createAnthropicCompatibleParams({
+        customClient: { createClient: () => ({ messages: { create } }) as unknown as Anthropic },
+        provider: 'anthropic',
+        requestLimitBytes: 800,
+      }),
+    );
+    const runtime = new Runtime({ apiKey: 'test' });
+    for (const stream of [false, true]) {
+      await expect(
+        runtime.chat(
+          {
+            messages: [{ role: 'user', content: 'hello' }],
+            model: 'claude-sonnet-4-5',
+            stream,
+          },
+          { user: 'ю'.repeat(800) },
+        ),
+      ).rejects.toMatchObject({
+        error: { code: 'request_too_large', retrySafe: false, status: 413 },
+        status: 413,
+      });
+    }
+    await expect(
+      runtime.generateObject({
+        messages: [{ role: 'user', content: 'ю'.repeat(800) }],
+        model: 'claude-sonnet-4-5',
+        schema: { name: 'result', schema: { properties: {}, type: 'object' } },
+      }),
+    ).rejects.toMatchObject({ error: { retrySafe: false, status: 413 } });
+    expect(create).not.toHaveBeenCalled();
+  });
+  it('enforces the serialized limit after history pruning while retaining every current attachment', async () => {
+    const inline = {
+      type: 'image_url' as const,
+      image_url: { url: 'data:image/png;base64,' + 'AAAA'.repeat(64) },
+    };
+    const payload = {
+      model: 'claude-sonnet-4-5',
+      messages: [
+        { role: 'user' as const, content: Array.from({ length: 10 }, () => inline) },
+        { role: 'assistant' as const, content: 'ok' },
+        { role: 'user' as const, content: Array.from({ length: 6 }, () => inline) },
+      ],
+    };
+    const params = createAnthropicCompatibleParams({ provider: 'anthropic' });
+    const wire = await params.chatCompletion!.handlePayload!(payload, {});
+    expect(
+      (wire.messages[0].content as Anthropic.ContentBlockParam[]).filter((p) => p.type === 'image'),
+    ).toHaveLength(4);
+    expect(wire.messages[2].content).toHaveLength(6);
+    const create = vi.fn();
+    const Runtime = createAnthropicCompatibleRuntime({
+      ...params,
+      customClient: { createClient: () => ({ messages: { create } }) as unknown as Anthropic },
+      requestLimitBytes: Buffer.byteLength(JSON.stringify({ ...wire, stream: true })) - 1,
+    });
+    await expect(new Runtime({ apiKey: 'test' }).chat(payload)).rejects.toMatchObject({
+      status: 413,
+      error: { retrySafe: false },
+    });
+    expect(create).not.toHaveBeenCalled();
+  });
+});
