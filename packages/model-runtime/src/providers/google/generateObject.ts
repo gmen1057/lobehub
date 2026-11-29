@@ -6,6 +6,7 @@ import type { Pricing } from 'model-bank';
 import { buildGoogleTool } from '../../core/contextBuilders/google';
 import { convertGoogleAIUsage } from '../../core/usageConverters/google-ai';
 import type { ChatCompletionTool, GenerateObjectOptions, GenerateObjectSchema } from '../../types';
+import { assertGoogleRequestSize } from './requestSize';
 
 const debug = Debug('lobe-mode-runtime:google:generateObject');
 
@@ -160,11 +161,9 @@ export const createGoogleGenerateObject = async (
     responseMimeType: config.responseMimeType,
   });
 
-  const response = await client.models.generateContent({
-    config,
-    contents,
-    model,
-  });
+  const request = { config, contents, model };
+  if (!client.vertexai) assertGoogleRequestSize(request);
+  const response = await client.models.generateContent(request);
 
   debug('API response received', { hasText: !!response.text, textLength: response.text?.length });
 
@@ -248,11 +247,9 @@ export const createGoogleGenerateObjectWithTools = async (
     model,
   });
 
-  const response = await client.models.generateContent({
-    config,
-    contents,
-    model,
-  });
+  const request = { config, contents, model };
+  if (!client.vertexai) assertGoogleRequestSize(request);
+  const response = await client.models.generateContent(request);
 
   debug('API response received', {
     candidatesCount: response.candidates?.length,

@@ -30,38 +30,45 @@ describe('direct Anthropic history before media loading', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it.each([
-    [106, 1],
-    [10, 0],
-    [10, 6],
-  ])('keeps newest four of %i historical images plus all %i current', async (old, current) => {
-    const history: OpenAIChatMessage[] = Array.from({ length: old }, (_, i) => ({
-      content: [image(i)],
-      role: 'user',
-    }));
-    const result = await buildAnthropicMessages(
-      [
-        ...history,
-        { role: 'assistant', content: 'ok' },
-        {
-          role: 'user',
-          content: current ? Array.from({ length: current }, (_, i) => image(old + i)) : 'continue',
-        },
-      ],
-      { directAnthropic: true },
-    );
-    expect(fetchImage.mock.calls.map(([url]) => url)).toEqual(
-      Array.from({ length: 4 + current }, (_, i) => image(old - 4 + i).image_url.url),
-    );
-    const blocks = result[0].content as Anthropic.ContentBlockParam[];
-    expect(blocks.slice(0, -4)).toEqual(
-      Array.from({ length: old - 4 }, () => ({ text: placeholder, type: 'text' })),
-    );
-    expect(
-      blocks.slice(-4).every((block) => block.type === 'image' && block.source.type === 'base64'),
-    ).toBe(true);
-    expect(Array.isArray(result[2].content) ? result[2].content.length : 0).toBe(current);
-    expect(history[0].content).toEqual([image(0)]);
-  });
+    [106, 1, 6],
+    [9, 0, 5],
+    [11, 6, 3],
+  ])(
+    'budgets %i historical and %i current images, retaining %i historical',
+    async (old, current, kept) => {
+      const history: OpenAIChatMessage[] = Array.from({ length: old }, (_, i) => ({
+        content: [image(i)],
+        role: 'user',
+      }));
+      const result = await buildAnthropicMessages(
+        [
+          ...history,
+          { role: 'assistant', content: 'ok' },
+          {
+            role: 'user',
+            content: current
+              ? Array.from({ length: current }, (_, i) => image(old + i))
+              : 'continue',
+          },
+        ],
+        { directAnthropic: true },
+      );
+      expect(fetchImage.mock.calls.map(([url]) => url)).toEqual(
+        Array.from({ length: kept + current }, (_, i) => image(old - kept + i).image_url.url),
+      );
+      const blocks = result[0].content as Anthropic.ContentBlockParam[];
+      expect(blocks.slice(0, -kept)).toEqual(
+        Array.from({ length: old - kept }, () => ({ text: placeholder, type: 'text' })),
+      );
+      expect(
+        blocks
+          .slice(-kept)
+          .every((block) => block.type === 'image' && block.source.type === 'base64'),
+      ).toBe(true);
+      expect(Array.isArray(result[2].content) ? result[2].content.length : 0).toBe(current);
+      expect(history[0].content).toEqual([image(0)]);
+    },
+  );
 
   it('keeps paired tool outputs in the current turn, signed thinking, order, and the tail TTL', async () => {
     const thinking = { signature: 'signed', thinking: 'thought', type: 'thinking' };
@@ -70,7 +77,7 @@ describe('direct Anthropic history before media loading', () => {
       [
         {
           role: 'user',
-          content: [{ ...image(0), cache_control: cache }, ...[1, 2, 3, 4].map(image)],
+          content: [{ ...image(0), cache_control: cache }, ...[10, 11, 12, 1, 2, 3, 4].map(image)],
         },
         { role: 'assistant', content: 'ok' },
         { role: 'user', content: [image(0)] },
@@ -115,7 +122,7 @@ describe('direct Anthropic history before media loading', () => {
     const inline = { image_url: { url: 'data:image/jpeg;base64,YWJj' }, type: 'image_url' };
     const result = await buildAnthropicMessages(
       [
-        { role: 'user', content: [native, url, inline, image(1), image(2), image(3)] },
+        { role: 'user', content: [native, url, native, url, inline, image(1), image(2), image(3)] },
         { role: 'assistant', content: 'ok' },
         { role: 'user', content: [native, url, pdf, inline, image(4), image(5)] },
         { role: 'assistant', content: [{ type: 'tool_use', id: 'id', input: {}, name: 'tool' }] },
@@ -130,8 +137,7 @@ describe('direct Anthropic history before media loading', () => {
     );
     expect(fetchImage).toHaveBeenCalledTimes(5);
     expect(result[0].content).toMatchObject([
-      { text: placeholder },
-      { text: placeholder },
+      ...Array.from({ length: 4 }).fill({ text: placeholder }),
       ...Array.from({ length: 4 }).fill({ type: 'image' }),
     ]);
     expect(result[2].content).toMatchObject([
