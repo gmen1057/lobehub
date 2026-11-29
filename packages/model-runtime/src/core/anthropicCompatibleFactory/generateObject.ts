@@ -3,7 +3,11 @@ import debug from 'debug';
 import type { Pricing } from 'model-bank';
 
 import type { GenerateObjectOptions, GenerateObjectPayload } from '../../types';
-import { buildAnthropicMessages, buildAnthropicTools } from '../contextBuilders/anthropic';
+import {
+  assertAnthropicRequestSize,
+  buildAnthropicMessages,
+  buildAnthropicTools,
+} from '../contextBuilders/anthropic';
 import { buildAnthropicInitialUsage } from '../usageConverters/anthropic';
 import { withUsageCost } from '../usageConverters/utils/withUsageCost';
 
@@ -17,6 +21,7 @@ export const createAnthropicGenerateObject = async (
   payload: GenerateObjectPayload,
   options?: GenerateObjectOptions,
   pricing?: Pricing,
+  directRequestLimit?: number,
 ) => {
   const { schema, messages, model, tools } = payload;
 
@@ -30,10 +35,10 @@ export const createAnthropicGenerateObject = async (
   const systemPromptText =
     typeof system_message === 'string' && system_message.trim() ? system_message : undefined;
   const user_messages = messages.filter((m) => m.role !== 'system');
-  const anthropicMessages = await buildAnthropicMessages(
-    user_messages,
-    options?.signal ? { signal: options.signal } : undefined,
-  );
+  const anthropicMessages = await buildAnthropicMessages(user_messages, {
+    directAnthropic: directRequestLimit !== undefined,
+    signal: options?.signal,
+  });
 
   log('converted %d messages to Anthropic format', anthropicMessages.length);
 
@@ -70,17 +75,17 @@ export const createAnthropicGenerateObject = async (
   try {
     log('calling Anthropic API with max_tokens: %d', 64_000);
 
-    const response = await client.messages.create(
-      {
-        max_tokens: 64_000,
-        messages: anthropicMessages,
-        model,
-        system: systemPrompts,
-        tool_choice,
-        tools: finalTools,
-      },
-      { signal: options?.signal },
-    );
+    const requestBody: Anthropic.MessageCreateParamsNonStreaming = {
+      max_tokens: 64_000,
+      messages: anthropicMessages,
+      model,
+      system: systemPrompts,
+      tool_choice,
+      tools: finalTools,
+    };
+    if (directRequestLimit !== undefined)
+      assertAnthropicRequestSize(requestBody, directRequestLimit);
+    const response = await client.messages.create(requestBody, { signal: options?.signal });
 
     log('received response with %d content blocks', response.content.length);
     log('response: %O', response);
