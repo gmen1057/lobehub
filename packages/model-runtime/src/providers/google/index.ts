@@ -32,6 +32,7 @@ import { createGoogleImage } from './createImage';
 import { createGoogleVideo, pollGoogleVideoOperation } from './createVideo';
 import { createGoogleGenerateObject, createGoogleGenerateObjectWithTools } from './generateObject';
 import { readInternalProxyError } from './proxyError';
+import { assertGoogleRequestSize, GoogleRequestTooLarge } from './requestSize';
 import { resolveGoogleThinkingConfig } from './thinkingResolver';
 
 const log = debug('model-runtime:google');
@@ -188,7 +189,7 @@ export class LobeGoogleAI implements LobeRuntimeAI {
         thinkingLevel,
       }) as ThinkingConfig;
 
-      const contents = await buildGoogleMessages(payload.messages);
+      const contents = await buildGoogleMessages(payload.messages, !this.isVertexAi);
 
       const controller = new AbortController();
       const originalSignal = options?.signal;
@@ -260,6 +261,7 @@ export class LobeGoogleAI implements LobeRuntimeAI {
       const inputStartAt = Date.now();
 
       const finalPayload = { config, contents, model };
+      if (!this.isVertexAi) assertGoogleRequestSize(finalPayload);
       const key = this.isVertexAi
         ? 'DEBUG_VERTEX_AI_CHAT_COMPLETION'
         : 'DEBUG_GOOGLE_CHAT_COMPLETION';
@@ -290,6 +292,14 @@ export class LobeGoogleAI implements LobeRuntimeAI {
       // Respond with the stream
       return StreamingResponse(stream, { headers: options?.headers });
     } catch (e) {
+      if (e instanceof GoogleRequestTooLarge) {
+        throw AgentRuntimeError.chat({
+          error: { code: e.code, message: e.message, retrySafe: false, status: e.status },
+          errorType: AgentRuntimeErrorType.ProviderBizError,
+          provider: this.provider,
+          status: e.status,
+        });
+      }
       const err = e as Error;
 
       // Remove previous silent handling, throw error uniformly
@@ -347,7 +357,7 @@ export class LobeGoogleAI implements LobeRuntimeAI {
    */
   async generateObject(payload: GenerateObjectPayload, options?: GenerateObjectOptions) {
     // Convert OpenAI messages to Google format
-    const contents = await buildGoogleMessages(payload.messages);
+    const contents = await buildGoogleMessages(payload.messages, !this.isVertexAi);
     const pricing = await getModelPricing(payload.model, this.provider);
 
     // Handle tools-based structured output

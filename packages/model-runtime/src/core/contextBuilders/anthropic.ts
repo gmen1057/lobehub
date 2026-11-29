@@ -6,6 +6,8 @@ import type OpenAI from 'openai';
 
 import type { OpenAIChatMessage, UserMessageContentPart } from '../../types';
 import { parseDataUri } from '../../utils/uriParser';
+import { limitHistoricalImages } from './historicalImages';
+import { assertJsonRequestSize } from './jsonRequestSize';
 
 type AnthropicMediaType = Anthropic.Base64ImageSource['media_type'];
 
@@ -679,97 +681,10 @@ export class AnthropicRequestTooLarge extends Error {
   }
 }
 
-// The SDK uses compact JSON.stringify. Count the same UTF-8 bytes without
-// serializing a second full copy of a potentially media-heavy request.
-export const assertAnthropicRequestSize = (payload: unknown, limit: number): void => {
-  let remaining = limit;
-  const use = (bytes: number) => {
-    remaining -= bytes;
-    if (remaining < 0) throw new AnthropicRequestTooLarge(limit);
-  };
-  const encoder = new TextEncoder();
-  const string = (value: string) => {
-    use(2 + value.length); // quotes and at least one wire byte per UTF-16 unit
-    if (/^[\x20\x21\x23-\x5B\x5D-\x7E]*$/.test(value)) return; // includes base64
-    for (let start = 0; start < value.length;) {
-      let end = Math.min(start + 8192, value.length);
-      // Never split a valid surrogate pair into two escaped lone surrogates.
-      const last = value.charCodeAt(end - 1);
-      const next = value.charCodeAt(end);
-      if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end++;
-      const chunk = value.slice(start, end);
-      use(encoder.encode(JSON.stringify(chunk)).length - 2 - chunk.length);
-      start = end;
-    }
-  };
-  const visit = (value: unknown): void => {
-    if (typeof value === 'string') return string(value);
-    if (Array.isArray(value)) {
-      use(2 + Math.max(0, value.length - 1));
-      for (const item of value) visit(item);
-    } else if (value && typeof value === 'object') {
-      use(2);
-      let comma = 0;
-      for (const [key, item] of Object.entries(value)) {
-        if (item === undefined || typeof item === 'function' || typeof item === 'symbol') continue;
-        use(comma + 1); // comma and colon
-        comma = 1;
-        string(key);
-        visit(item);
-      }
-    } else {
-      use((JSON.stringify(value) ?? 'null').length);
-    }
-  };
-  visit(payload);
-};
+export const assertAnthropicRequestSize = (payload: unknown, limit: number): void =>
+  assertJsonRequestSize(payload, limit, () => new AnthropicRequestTooLarge(limit));
 
 type InputBlock = UserMessageContentPart | Anthropic.Messages.ContentBlockParam;
-
-const OMITTED_IMAGE_TEXT =
-  '[Изображение убрано из контекста: лимит провайдера на размер картинок в длинном чате. ' +
-  'Нужный референс прикрепите заново в новом сообщении или начните новый чат.]';
-
-// Walk historical occurrences newest first, including tool outputs. Copy the
-// arrays before editing: the same block/URL can appear in history and again now.
-const limitHistoricalImages = (messages: OpenAIChatMessage[]): OpenAIChatMessage[] => {
-  const current = messages.findLastIndex(
-    ({ role, content }) =>
-      role === 'user' &&
-      !(
-        Array.isArray(content) &&
-        content.length &&
-        (content as InputBlock[]).every((block) => block.type === 'tool_result')
-      ),
-  );
-  let remaining = 4;
-  const visit = (parts: InputBlock[]): InputBlock[] => {
-    const result = [...parts];
-    for (let i = result.length - 1; i >= 0; i--) {
-      const block = result[i];
-      if (block.type === 'tool_result' && Array.isArray(block.content)) {
-        result[i] = { ...block, content: visit(block.content) as typeof block.content };
-      } else if (block.type === 'image_url' || block.type === 'image') {
-        if (remaining > 0) remaining--;
-        else
-          result[i] = {
-            ...('cache_control' in block ? { cache_control: block.cache_control } : {}),
-            text: OMITTED_IMAGE_TEXT,
-            type: 'text',
-          };
-      }
-    }
-    return result;
-  };
-  const result = [...messages];
-  for (let i = current - 1; i >= 0; i--) {
-    const message = result[i];
-    if (Array.isArray(message.content)) {
-      result[i] = { ...message, content: visit(message.content) as UserMessageContentPart[] };
-    }
-  }
-  return result;
-};
 
 interface AnthropicBuildContext {
   directAnthropic?: boolean;

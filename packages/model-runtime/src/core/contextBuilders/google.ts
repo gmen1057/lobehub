@@ -10,6 +10,7 @@ import { imageUrlToBase64 } from '@lobechat/utils';
 import type { ChatCompletionTool, OpenAIChatMessage, UserMessageContentPart } from '../../types';
 import { safeParseJSON } from '../../utils/safeParseJSON';
 import { parseDataUri } from '../../utils/uriParser';
+import { limitHistoricalImages } from './historicalImages';
 
 const GOOGLE_SUPPORTED_IMAGE_TYPES = new Set([
   'image/jpeg',
@@ -169,7 +170,11 @@ export const buildGoogleMessage = async (
 /**
  * Convert messages from the OpenAI format to Google GenAI SDK format
  */
-export const buildGoogleMessages = async (messages: OpenAIChatMessage[]): Promise<Content[]> => {
+export const buildGoogleMessages = async (
+  input: OpenAIChatMessage[],
+  budgetHistory = true,
+): Promise<Content[]> => {
+  const messages = budgetHistory ? limitHistoricalImages(input) : input;
   const toolCallNameMap = new Map<string, string>();
 
   // Build tool call id to name mapping

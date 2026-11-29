@@ -601,7 +601,7 @@ describe('direct Anthropic payload size', () => {
     const wire = await params.chatCompletion!.handlePayload!(payload, {});
     expect(
       (wire.messages[0].content as Anthropic.ContentBlockParam[]).filter((p) => p.type === 'image'),
-    ).toHaveLength(4);
+    ).toHaveLength(6);
     expect(wire.messages[2].content).toHaveLength(6);
     const create = vi.fn();
     const Runtime = createAnthropicCompatibleRuntime({
