@@ -1665,11 +1665,15 @@ describe('RuntimeExecutors', () => {
           activatedAtStep: 0,
           id: 'mcp-arckep-studio-images',
           manifest: studioImages,
+          seededFromHistory: true,
           source: 'discovery' as const,
         },
       ];
 
-      const callLlm = (overrides?: Partial<AgentState>) =>
+      const callLlm = (
+        overrides?: Partial<AgentState>,
+        payloadOverrides?: Record<string, unknown>,
+      ) =>
         createRuntimeExecutors({
           ...ctx,
           agentConfig: { plugins: [], systemRole: 'test' },
@@ -1679,6 +1683,7 @@ describe('RuntimeExecutors', () => {
               messages: [{ content: 'Теперь собаку', role: 'user' }],
               model: 'gpt-4',
               provider: 'openai',
+              ...payloadOverrides,
             },
             type: 'call_llm' as const,
           },
@@ -1723,6 +1728,116 @@ describe('RuntimeExecutors', () => {
         expect(
           engineSpy.mock.calls[0][0].toolsConfig.manifests.map((m: any) => m.identifier),
         ).toContain('mcp-arckep-studio-images');
+      });
+
+      it('на тёплом кэше восстановленные инструкции остаются в хвосте, а не в system', async () => {
+        await callLlm({
+          activatedStepTools: seeded,
+          metadata: {
+            agentId: 'agent-123',
+            threadId: 'thread-123',
+            topicCacheWarm: true,
+            topicId: 'topic-123',
+          },
+        });
+
+        expect(functionNames().some((name) => name.includes('mcp-arckep-studio-images'))).toBe(
+          true,
+        );
+        expect(
+          engineSpy.mock.calls[0][0].toolsConfig.manifests.map((m: any) => m.identifier),
+        ).not.toContain('mcp-arckep-studio-images');
+      });
+
+      it('mid-turn activateTools не меняет system/available_tools и уходит в additional_tools для GPT-6', async () => {
+        const activatedAtFirstStep = [
+          {
+            activatedAtStep: 0,
+            id: 'mcp-arckep-studio-images',
+            manifest: studioImages,
+            source: 'discovery' as const,
+          },
+        ];
+        const activationToolMessage = {
+          content: 'Activated tools',
+          pluginState: {
+            activatedTools: [{ identifier: 'mcp-arckep-studio-images', name: 'Images' }],
+          },
+          role: 'tool',
+          tool_call_id: 'call_activate_1',
+        };
+
+        await callLlm(
+          {
+            activatedStepTools: activatedAtFirstStep,
+            messages: [{ content: 'Нарисуй собаку', role: 'user' }, activationToolMessage] as any,
+            metadata: {
+              agentId: 'agent-123',
+              cacheTTLEstimatedInputTokens: 45_000,
+              threadId: 'thread-123',
+              topicCacheWarm: false,
+              topicId: 'topic-123',
+            },
+          },
+          { model: 'gpt-6.2-sol' },
+        );
+
+        const payload = mockChat.mock.calls[0][0];
+        expect(payload.cacheTTLEstimatedInputTokens).toBeUndefined();
+
+        // Текущий вызов видит новую функцию, но operation-start snapshot остаётся прежним.
+        expect(
+          (payload.tools as any[]).some((tool) =>
+            tool.function.name.includes('mcp-arckep-studio-images'),
+          ),
+        ).toBe(true);
+        expect(
+          (payload.operationStartTools as any[]).some((tool) =>
+            tool.function.name.includes('mcp-arckep-studio-images'),
+          ),
+        ).toBe(false);
+        expect(payload.additionalTools).toEqual([
+          {
+            afterToolCallId: 'call_activate_1',
+            tools: [
+              expect.objectContaining({
+                function: expect.objectContaining({
+                  name: expect.stringContaining('mcp-arckep-studio-images'),
+                }),
+              }),
+            ],
+          },
+        ]);
+
+        const engineInput = engineSpy.mock.calls[0][0];
+        // <available_tools> в первом user-сообщении не должен меняться mid-turn.
+        expect(engineInput.toolDiscoveryConfig.availableTools).toEqual([
+          expect.objectContaining({ identifier: 'mcp-arckep-studio-images' }),
+        ]);
+        // system/ToolSystemRoleProvider тоже остаётся operation-start.
+        expect(engineInput.toolsConfig.manifests.map((m: any) => m.identifier)).not.toContain(
+          'mcp-arckep-studio-images',
+        );
+        expect(engineInput.toolsConfig.tools).not.toContain('mcp-arckep-studio-images');
+      });
+
+      it('передаёт cache TTL hints только Anthropic-семейству', async () => {
+        await callLlm(
+          {
+            messages: [{ content: 'Теперь собаку', role: 'user' }] as any,
+            metadata: {
+              agentId: 'agent-123',
+              cacheTTLEstimatedInputTokens: 45_000,
+              threadId: 'thread-123',
+              topicId: 'topic-123',
+            },
+          },
+          { model: 'claude-sonnet-5-5', provider: 'anthropic' },
+        );
+
+        const payload = mockChat.mock.calls[0][0];
+        expect(payload.cacheTTLEstimatedInputTokens).toBe(45_000);
+        expect(payload.cacheTTLUserTurnCount).toBe(1);
       });
 
       it('вызов восстановленного инструмента исполняется по его манифесту с параметрами MCP', async () => {

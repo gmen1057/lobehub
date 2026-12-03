@@ -9,6 +9,7 @@ export const MAX_OLD_TOOL_CONTENT_CHARS = 4000;
 export const MAX_OLD_TOOL_ARGUMENTS_CHARS = 4000;
 export const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000;
 export const LONG_CACHE_TTL_MS = 60 * 60 * 1000;
+export const LONG_CACHE_TTL_THRESHOLD_MS = 30 * 60 * 1000;
 export const IMAGE_EQUIV_CHARS = 6400; // ~1,600 tokens * 4 chars/token (matches IMAGE_TOKEN_ESTIMATE in resolveCacheTTL.ts)
 
 const TOOL_CONTENT_HEAD_CHARS = 1200;
@@ -113,6 +114,7 @@ interface ResolvedToolCallInfo {
 
 interface IndexedToolMessage {
   activateSkillName?: string;
+  activateToolIds?: string[];
   agentDocFilename?: string;
   agentDocId?: string;
   agentDocMutation?: boolean;
@@ -1015,6 +1017,23 @@ const extractActivateSkillName = (
   return undefined;
 };
 
+const extractActivateToolIds = (msg: any, args: Record<string, unknown> | null): string[] => {
+  const state = msg?.pluginState && typeof msg.pluginState === 'object' ? msg.pluginState : null;
+  const fromState = Array.isArray(state?.activatedTools)
+    ? (state.activatedTools as Array<{ identifier?: unknown }>)
+        .map((tool) => (typeof tool?.identifier === 'string' ? tool.identifier : undefined))
+        .filter((id): id is string => Boolean(id))
+    : [];
+  if (fromState.length > 0) return [...new Set(fromState)];
+
+  const fromArgs = Array.isArray(args?.identifiers)
+    ? (args.identifiers as unknown[]).filter(
+        (id): id is string => typeof id === 'string' && id.length > 0,
+      )
+    : [];
+  return [...new Set(fromArgs)];
+};
+
 const areEvaluatedMessagesEqual = (a: Message, b: Message): boolean => {
   if (a === b) return true;
   if (!a || !b || a.role !== b.role) return false;
@@ -1105,7 +1124,7 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
       this.config.recentUserTurns ?? RECENT_UNCOMPACTED_USER_TURNS,
     );
     const cacheTtlMs = this.config.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
-    const isLongCacheTtl = cacheTtlMs >= LONG_CACHE_TTL_MS;
+    const isLongCacheTtl = cacheTtlMs >= LONG_CACHE_TTL_THRESHOLD_MS;
     const warmMinSavedChars = this.config.warmMinSavedChars ?? DEFAULT_WARM_MIN_SAVED_CHARS;
     const warmBreakEvenRatio =
       this.config.warmBreakEvenRatio ??
@@ -1175,6 +1194,7 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
         baselineDedupBound,
         indexedTools,
         artifactMap,
+        warm,
       );
       const candEval = this.evaluatePrefix(
         messages,
@@ -1183,6 +1203,7 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
         curUserIndex,
         indexedTools,
         artifactMap,
+        warm,
       );
 
       const deltaSavedChars = candEval.savedChars - oldEval.savedChars;
@@ -1246,6 +1267,7 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
       effectiveDedupBound,
       indexedTools,
       artifactMap,
+      finalCacheWarm,
     );
 
     const outputMessages = [...finalEval.messages, ...messages.slice(lastUserIndex + 1)];
@@ -1445,6 +1467,8 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
           }
         } else if (identifier === 'lobe-activator' && apiName === 'activateSkill') {
           entry.activateSkillName = extractActivateSkillName(msg, parsedArgs);
+        } else if (identifier === 'lobe-activator' && apiName === 'activateTools') {
+          entry.activateToolIds = extractActivateToolIds(msg, parsedArgs);
         } else if (identifier.startsWith('mcp-arckep-studio') && apiName === 'list_models') {
           entry.listModelsKey = `${identifier}::${JSON.stringify(canonicalizeJson(parsedArgs ?? {}))}`;
         }
@@ -1497,6 +1521,7 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
     dedupBound: number,
     indexedTools: Map<number, IndexedToolMessage>,
     artifactMap: Map<number, { blocks: ParsedArtifactBlock[]; partIndex: number }[]>,
+    cacheWarm: boolean,
   ): PrefixEvalResult {
     const clampedDedupBound = Math.min(dedupBound, boundIndex);
     const clampedCutoff = Math.min(cutoffIndex, boundIndex + 1);
@@ -1518,6 +1543,7 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
     const canonicalRankByMsgIndex = new Map<number, number>();
     const latestReadKnowledge = new Map<string, number>();
     const latestActivateSkill = new Map<string, number>();
+    const latestActivateTool = new Map<string, number>();
     const latestListModels = new Map<string, number>();
     const docEventsInBound: IndexedToolMessage[] = [];
     const workspaceEventsInBound: IndexedToolMessage[] = [];
@@ -1529,6 +1555,11 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
       }
       if (info.activateSkillName) {
         latestActivateSkill.set(info.activateSkillName, rank);
+      }
+      if (info.activateToolIds?.length) {
+        for (const id of info.activateToolIds) {
+          latestActivateTool.set(id, rank);
+        }
       }
       if (info.listModelsKey) {
         latestListModels.set(info.listModelsKey, rank);
@@ -1926,6 +1957,30 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
             }
           }
           // Never fall through to > 4000 truncation for successful activateSkill!
+        }
+        // Rule (4b): lobe-activator / activateTools — compact old activation payloads
+        // once the cache is cold. The bulky systemRole/instructions were delivered at
+        // activation time and are promoted into system on cold turns, so keeping the
+        // full tool result forever would only bloat history.
+        else if (identifier === 'lobe-activator' && apiName === 'activateTools' && !info.isError) {
+          if (!cacheWarm) {
+            const ids = info.activateToolIds ?? [];
+            const hasLaterActivation =
+              myRank >= 0 && ids.some((id) => (latestActivateTool.get(id) ?? -1) > myRank);
+
+            if (toolIsOld || hasLaterActivation) {
+              const idList = ids.length > 0 ? ids.join(', ') : 'unknown';
+              const stub = hasLaterActivation
+                ? `Tools activated earlier: ${idList}. A newer activation result is retained later in the conversation.`
+                : `Tools activated earlier: ${idList}. Full instructions were applied at activation; current tool schemas are available in tools[].`;
+
+              if (stub.length < content.length) {
+                replacement = stub;
+                isDeduplicated = hasLaterActivation;
+              }
+            }
+          }
+          // Never fall through to > 4000 truncation for successful activateTools!
         }
         // Rule (1): lobe-knowledge-base / readKnowledge
         else if (identifier === 'lobe-knowledge-base' && apiName === 'readKnowledge') {

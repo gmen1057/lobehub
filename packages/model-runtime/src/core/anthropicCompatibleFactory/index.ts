@@ -174,11 +174,21 @@ export const buildDefaultAnthropicPayload = async (
   // Anthropic never rejects a request for placing a '1h' breakpoint after '5m'.
   const cacheTTL = selectAnthropicCacheTTL({ ...payload, enabledContextCaching });
   const cacheControl = cacheTTL ? buildAnthropicCacheControl(cacheTTL) : undefined;
+  const lastMessage = messages.at(-1);
+  const isToolLoopContinuation =
+    lastMessage?.role === 'tool' ||
+    (Array.isArray(lastMessage?.content) &&
+      lastMessage.content.some((part: any) => part?.type === 'tool_result'));
+  const hasExplicitCacheTTL = payload.cacheTTL === '5m' || payload.cacheTTL === '1h';
+  const tailCacheTTL =
+    !hasExplicitCacheTTL && cacheTTL === '1h' && isToolLoopContinuation ? '5m' : undefined;
   const cacheOptions: AnthropicCacheControlOptions =
     cacheTTL === '1h' ? { cacheTTL, enabledContextCaching } : { enabledContextCaching };
-  const messageBuildOptions: AnthropicCacheControlOptions = requestOptions?.signal
-    ? { ...cacheOptions, signal: requestOptions.signal }
-    : cacheOptions;
+  const messageBuildOptions: AnthropicCacheControlOptions = {
+    ...cacheOptions,
+    ...(tailCacheTTL ? { tailCacheTTL } : {}),
+    ...(requestOptions?.signal ? { signal: requestOptions.signal } : {}),
+  };
 
   // Filter out empty/whitespace-only system prompts — Anthropic API rejects them
   const systemMessage = messages.find((message) => message.role === 'system');

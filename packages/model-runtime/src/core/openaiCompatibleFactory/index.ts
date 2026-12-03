@@ -428,6 +428,12 @@ export const createOpenAICompatibleRuntime = <T extends Record<string, any> = an
           return await this.handleResponseAPIMode(processedPayload, options);
         }
 
+        // Internal runtime-only fields must never reach a provider API.
+        delete (handledPayload as any).additionalTools;
+        delete (handledPayload as any).cacheTTLEstimatedInputTokens;
+        delete (handledPayload as any).cacheTTLUserTurnCount;
+        delete (handledPayload as any).operationStartTools;
+
         // Sanitize temperature/top_p conflict for Claude 4+ models routed via OpenAI-compatible API.
         // normalizeTemperature is false here because OpenAI-compatible providers use the raw range.
         const postPayload = {
@@ -1113,6 +1119,7 @@ export const createOpenAICompatibleRuntime = <T extends Record<string, any> = an
         reasoning,
         responseMode,
         max_tokens,
+        additionalTools,
         ...res
       } = responses?.handlePayload
         ? (responses?.handlePayload(payload, this._options) as ChatStreamPayload)
@@ -1124,12 +1131,17 @@ export const createOpenAICompatibleRuntime = <T extends Record<string, any> = an
       delete res.apiMode;
       delete res.frequency_penalty;
       delete res.presence_penalty;
+      // Internal runtime-only fields must never reach the Responses API.
+      delete res.cacheTTLEstimatedInputTokens;
+      delete res.cacheTTLUserTurnCount;
+      delete res.operationStartTools;
 
-      const input = await convertOpenAIResponseInputs(messages as any, {
+      const baseInput = await convertOpenAIResponseInputs(messages as any, {
         forceImageBase64: chatCompletion?.forceImageBase64,
         forceVideoBase64: chatCompletion?.forceVideoBase64,
         strictToolPairing: true,
       });
+      const input = this.insertAdditionalTools(baseInput, additionalTools);
 
       const isStreaming = payload.stream !== false;
       log(
@@ -1252,6 +1264,71 @@ export const createOpenAICompatibleRuntime = <T extends Record<string, any> = an
         ...tool.function,
         ...(strict !== undefined ? { strict } : {}),
       } as OpenAI.Responses.Tool;
+    };
+
+    /**
+     * Replay append-only `additional_tools` items at the position where each
+     * activation happened. Keeping the item in its original input position is
+     * what preserves the OpenAI prefix cache across turns.
+     *
+     * Wire format (OpenAI Responses, GPT-6+):
+     * `{ type: 'additional_tools', role: 'developer', tools: [...] }`.
+     * @see https://developers.openai.com/api/docs/guides/tools-tool-search#add-tools-at-a-specific-point-in-the-input
+     */
+    private insertAdditionalTools = (
+      input: OpenAI.Responses.ResponseInputItem[],
+      additionalTools: ChatStreamPayload['additionalTools'],
+    ): OpenAI.Responses.ResponseInputItem[] => {
+      if (!additionalTools?.length) return input;
+
+      const groups = new Map<string | undefined, OpenAI.Responses.Tool[]>();
+
+      for (const group of additionalTools) {
+        const converted = group.tools.map((tool) =>
+          this.convertChatCompletionToolToResponseTool(tool),
+        );
+        if (converted.length === 0) continue;
+
+        const key = group.afterToolCallId?.slice(0, 64);
+        const existing = groups.get(key);
+        if (existing) {
+          existing.push(...converted);
+        } else {
+          groups.set(key, converted);
+        }
+      }
+
+      if (groups.size === 0) return input;
+
+      const result: OpenAI.Responses.ResponseInputItem[] = [];
+
+      for (const item of input) {
+        result.push(item);
+
+        if (item.type !== 'function_call_output') continue;
+
+        const tools = groups.get(item.call_id);
+        if (!tools) continue;
+
+        result.push({
+          role: 'developer',
+          tools,
+          type: 'additional_tools',
+        } as unknown as OpenAI.Responses.ResponseInputItem);
+        groups.delete(item.call_id);
+      }
+
+      // Activations whose original tool result is no longer in context still
+      // need their schemas; append them at the end.
+      for (const tools of groups.values()) {
+        result.push({
+          role: 'developer',
+          tools,
+          type: 'additional_tools',
+        } as unknown as OpenAI.Responses.ResponseInputItem);
+      }
+
+      return result;
     };
 
     private async generateObjectWithTools(

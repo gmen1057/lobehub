@@ -24,6 +24,11 @@ const ACTIVATOR_IDENTIFIERS = new Set<string>([LobeActivatorIdentifier, 'lobe-to
  */
 export const RECENT_ACTIVE_TOOL_USER_MESSAGES = 4;
 
+export interface ActivatedToolsHistoryOptions {
+  /** Keep tools attached while the provider prompt cache is warm. */
+  topicCacheWarm?: boolean;
+}
+
 interface HistoryMessageLike {
   content?: unknown;
   plugin?: { identifier?: string | null } | null;
@@ -53,6 +58,14 @@ const extractActivatedFromToolMessage = (message: HistoryMessageLike | undefined
   return result;
 };
 
+const hasHistoryCompression = (messages: ReadonlyArray<HistoryMessageLike>): boolean =>
+  messages.some(
+    (message) =>
+      message?.role === 'compressedGroup' ||
+      (typeof message?.content === 'string' &&
+        message.content.startsWith('<compressed_history_summary>')),
+  );
+
 /**
  * Идентификаторы инструментов, подключённых шагами активатора в истории темы, без повторов, в порядке
  * первого подключения. Если в истории больше RECENT_ACTIVE_TOOL_USER_MESSAGES сообщений человека,
@@ -60,6 +73,7 @@ const extractActivatedFromToolMessage = (message: HistoryMessageLike | undefined
  */
 export const collectActivatedToolIdsFromMessages = (
   messages: ReadonlyArray<HistoryMessageLike> | undefined,
+  options?: ActivatedToolsHistoryOptions,
 ): string[] => {
   const list = messages ?? [];
   const ids = new Set<string>();
@@ -71,6 +85,13 @@ export const collectActivatedToolIdsFromMessages = (
   }
 
   if (ids.size === 0) return [];
+
+  // A warm provider cache makes detaching tools counterproductive: removing a
+  // schema changes the prefix and invalidates the very cache we are preserving.
+  // Keep everything attached until the cache goes cold or history is compressed.
+  if (options?.topicCacheWarm === true && !hasHistoryCompression(list)) {
+    return [...ids];
+  }
 
   const userIndices: number[] = [];
   for (let i = 0; i < list.length; i++) {
@@ -116,6 +137,7 @@ export const collectActivatedToolIdsFromMessages = (
 export const seedActivatedStepToolsFromHistory = (
   messages: ReadonlyArray<HistoryMessageLike> | undefined,
   toolSet: SeedToolSetLike | undefined,
+  options?: ActivatedToolsHistoryOptions,
 ): ActivatedStepTool[] => {
   if (!toolSet?.manifestMap) return [];
 
@@ -129,10 +151,16 @@ export const seedActivatedStepToolsFromHistory = (
     if (!manifest) return;
 
     seededIds.add(id);
-    seeded.push({ activatedAtStep: 0, id, manifest, source: 'discovery' });
+    seeded.push({
+      activatedAtStep: 0,
+      id,
+      manifest,
+      seededFromHistory: true,
+      source: 'discovery',
+    });
   };
 
-  for (const id of collectActivatedToolIdsFromMessages(messages)) {
+  for (const id of collectActivatedToolIdsFromMessages(messages, options)) {
     const manifest = toolSet.manifestMap[id];
     if (!manifest) continue;
 

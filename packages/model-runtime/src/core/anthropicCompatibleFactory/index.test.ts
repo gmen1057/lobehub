@@ -251,6 +251,8 @@ describe('Anthropic 1h prompt cache TTL', () => {
       enabledSearch: true,
       messages: [
         { content: 'System prompt for a long session.', role: 'system' as const },
+        { content: 'Earlier question', role: 'user' as const },
+        { content: 'Earlier answer', role: 'assistant' as const },
         { content: 'a'.repeat(120_000), role: 'user' as const },
       ],
       model: 'claude-sonnet-5-5',
@@ -270,10 +272,12 @@ describe('Anthropic 1h prompt cache TTL', () => {
     });
   });
 
-  it('applies ttl: "1h" uniformly when the last message is a paired tool_result block', async () => {
+  it('keeps a 1h prefix and marks only the moving tool_result tail at 5m on tool-loop continuation', async () => {
     const requestPayload = {
       messages: [
         { content: 'Long system prompt', role: 'system' as const },
+        { content: 'Earlier question', role: 'user' as const },
+        { content: 'Earlier answer', role: 'assistant' as const },
         { content: 'Read the document', role: 'user' as const },
         {
           content: '',
@@ -303,7 +307,16 @@ describe('Anthropic 1h prompt cache TTL', () => {
       { location: 'system', value: { ttl: '1h', type: 'ephemeral' } },
       { location: 'tools', value: { ttl: '1h', type: 'ephemeral' } },
       { location: 'messages', value: { ttl: '1h', type: 'ephemeral' } },
+      { location: 'messages', value: { type: 'ephemeral' } },
     ]);
+
+    // Anthropic requires monotonically non-increasing TTL: 1h may be followed by
+    // 5m, but a 1h marker must never appear after a 5m marker.
+    const ttlSequence = controls.map((entry) => entry.value.ttl ?? '5m');
+    expect(ttlSequence).toEqual(['1h', '1h', '1h', '5m']);
+    const firstFiveMinuteIndex = ttlSequence.indexOf('5m');
+    expect(ttlSequence.slice(firstFiveMinuteIndex)).not.toContain('1h');
+
     expect(resolveDefaultAnthropicPricingOptions(requestPayload, result)).toEqual({
       lookupParams: { ttl: '1h' },
     });
@@ -398,6 +411,8 @@ describe('Anthropic 1h prompt cache TTL', () => {
     const prefillPayload = {
       messages: [
         { content: 'System prompt', role: 'system' as const },
+        { content: 'Earlier question', role: 'user' as const },
+        { content: 'Earlier answer', role: 'assistant' as const },
         { content: 'a'.repeat(120_000), role: 'user' as const },
         { content: 'Draft prefill:', role: 'assistant' as const },
       ],
@@ -418,6 +433,8 @@ describe('Anthropic 1h prompt cache TTL', () => {
     const thinkingLastPayload = {
       messages: [
         { content: 'System prompt', role: 'system' as const },
+        { content: 'Earlier question', role: 'user' as const },
+        { content: 'Earlier answer', role: 'assistant' as const },
         { content: 'a'.repeat(120_000), role: 'user' as const },
         {
           content: [
@@ -446,6 +463,8 @@ describe('Anthropic 1h prompt cache TTL', () => {
     const systemMsg = { content: 'System prompt for agent session.', role: 'system' as const };
     const priorHistory = [
       systemMsg,
+      { content: 'Earlier question', role: 'user' as const },
+      { content: 'Earlier answer', role: 'assistant' as const },
       { content: 'Analyze all project modules.', role: 'user' as const },
       {
         content: '',

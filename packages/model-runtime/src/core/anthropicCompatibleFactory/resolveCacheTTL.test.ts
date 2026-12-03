@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { ChatStreamPayload } from '../../types';
 import {
+  countAnthropicUserTurns,
   estimateAnthropicInputTokens,
   IMAGE_TOKEN_ESTIMATE,
   LONG_CONTEXT_CACHE_TTL_THRESHOLD_TOKENS,
@@ -220,7 +221,7 @@ describe('estimateAnthropicInputTokens', () => {
 });
 
 describe('selectAnthropicCacheTTL', () => {
-  it('returns "5m" below the 30K threshold and "1h" at or above 30K', () => {
+  it('returns "5m" below the 30K threshold and "1h" at or above 30K for multi-turn conversations', () => {
     // 4 tokens overhead + 119_980 / 4 = 29_999 tokens -> '5m'
     expect(
       selectAnthropicCacheTTL({
@@ -228,10 +229,22 @@ describe('selectAnthropicCacheTTL', () => {
       }),
     ).toBe('5m');
 
-    // 4 tokens overhead + 119_984 / 4 = 30_000 tokens -> '1h'
+    // 4 tokens overhead + 119_984 / 4 = 30_000 tokens, but a single user turn
+    // is a cold one-off request -> stay on '5m'.
     expect(
       selectAnthropicCacheTTL({
         messages: [{ content: 'a'.repeat(119_984), role: 'user' }],
+      }),
+    ).toBe('5m');
+
+    // Same 30K payload with a prior user turn -> '1h'.
+    expect(
+      selectAnthropicCacheTTL({
+        messages: [
+          { content: 'earlier question', role: 'user' },
+          { content: 'earlier answer', role: 'assistant' },
+          { content: 'a'.repeat(119_984), role: 'user' },
+        ],
       }),
     ).toBe('1h');
   });
@@ -275,6 +288,55 @@ describe('selectAnthropicCacheTTL', () => {
       selectAnthropicCacheTTL({
         cacheTTL: '5m',
         messages: [{ content: 'a'.repeat(200_000), role: 'user' }],
+      }),
+    ).toBe('5m');
+  });
+
+  it('does not count synthetic repair/system-injection user messages as real turns', () => {
+    const messages = [
+      { content: 'Real question', role: 'user' as const },
+      { content: 'Draft answer', role: 'assistant' as const },
+      {
+        content: 'Fix the artifact',
+        metadata: { internalRepairAttempt: true },
+        role: 'user' as const,
+      },
+      { content: 'a'.repeat(120_000), role: 'user' as const },
+    ];
+
+    expect(countAnthropicUserTurns(messages)).toBe(2);
+    expect(selectAnthropicCacheTTL({ messages })).toBe('1h');
+
+    const singleRealTurn = [
+      {
+        content: 'Synthetic force-finish',
+        metadata: { systemInjection: true },
+        role: 'user' as const,
+      },
+      { content: 'a'.repeat(120_000), role: 'user' as const },
+    ];
+
+    expect(countAnthropicUserTurns(singleRealTurn)).toBe(1);
+    expect(selectAnthropicCacheTTL({ messages: singleRealTurn })).toBe('5m');
+  });
+
+  it('uses the aiAgent pre-computed token estimate so topicCacheTtlMs matches the wire TTL', () => {
+    const messages = [
+      { content: 'Earlier question', role: 'user' as const },
+      { content: 'Earlier answer', role: 'assistant' as const },
+      { content: 'short current turn', role: 'user' as const },
+    ];
+
+    expect(
+      selectAnthropicCacheTTL({
+        cacheTTLEstimatedInputTokens: 30_000,
+        messages,
+      }),
+    ).toBe('1h');
+    expect(
+      selectAnthropicCacheTTL({
+        cacheTTLEstimatedInputTokens: 29_999,
+        messages,
       }),
     ).toBe('5m');
   });

@@ -100,6 +100,32 @@ describe('collectActivatedToolIdsFromMessages', () => {
     // mcp-arckep-studio-images не вызывался с 1-го хода — отцепляется; arckep-sites вызывался на 3-м ходе — остаётся
     expect(collectActivatedToolIdsFromMessages(messages)).toEqual(['arckep-sites']);
   });
+
+  it('на тёплом кэше не отцепляет инструменты по окну ходов, но после компрессии снова чистит', () => {
+    const messages = [
+      { content: 'Ход 1: нарисуй и сделай сайт', role: 'user' },
+      activatorMessage(['mcp-arckep-studio-images', 'arckep-sites']),
+      { content: 'Готово', role: 'assistant' },
+      { content: 'Ход 2', role: 'user' },
+      { content: 'Ответ 2', role: 'assistant' },
+      { content: 'Ход 3', role: 'user' },
+      { content: 'Ответ 3', role: 'assistant' },
+      { content: 'Ход 4', role: 'user' },
+      { content: 'Ответ 4', role: 'assistant' },
+      { content: 'Ход 5 (текущий)', role: 'user' },
+    ];
+
+    expect(collectActivatedToolIdsFromMessages(messages, { topicCacheWarm: true })).toEqual([
+      'mcp-arckep-studio-images',
+      'arckep-sites',
+    ]);
+
+    const compressed = [
+      { content: '<compressed_history_summary>старое</compressed_history_summary>', role: 'user' },
+      ...messages,
+    ];
+    expect(collectActivatedToolIdsFromMessages(compressed, { topicCacheWarm: true })).toEqual([]);
+  });
 });
 
 describe('seedActivatedStepToolsFromHistory', () => {
@@ -124,6 +150,7 @@ describe('seedActivatedStepToolsFromHistory', () => {
         activatedAtStep: 0,
         id: 'mcp-arckep-studio-images',
         manifest: toolSet.manifestMap['mcp-arckep-studio-images'],
+        seededFromHistory: true,
         source: 'discovery',
       },
     ]);

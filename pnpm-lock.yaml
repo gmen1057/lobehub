@@ -1216,10 +1216,11 @@ importers:
         version: link:../types
 
   packages/builtin-tool-activator:
-    devDependencies:
+    dependencies:
       '@lobechat/prompts':
         specifier: workspace:*
         version: link:../prompts
+    devDependencies:
       '@lobechat/types':
         specifier: workspace:*
         version: link:../types

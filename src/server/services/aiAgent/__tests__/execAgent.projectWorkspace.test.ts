@@ -609,6 +609,15 @@ describe('Project Workspace integration: execAgent, RuntimeExecutors, projectWor
           pinnedTokens: 31_000,
         }),
       );
+      mockMessageQuery.mockResolvedValue([
+        {
+          content: 'Earlier question',
+          createdAt: new Date('2026-11-22T15:00:00.000Z'),
+          id: 'u-prev',
+          role: 'user',
+          updatedAt: new Date('2026-11-22T15:00:00.000Z'),
+        },
+      ]);
 
       await service.execAgent({
         agentId: 'agent-1',

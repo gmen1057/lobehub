@@ -39,6 +39,7 @@ import { LOADING_FLAT } from '@lobechat/const';
 import type { LobeToolManifest, ToolSource } from '@lobechat/context-engine';
 import { SkillEngine } from '@lobechat/context-engine';
 import type { LobeChatDatabase } from '@lobechat/database';
+import { resolveTopicCacheTtlMs } from '@lobechat/model-runtime';
 import { FILE_PREVIEW_CHARS, type LayoutInfo } from '@lobechat/prompts';
 import type {
   ChatTopicBotContext,
@@ -2292,7 +2293,7 @@ export class AiAgentService {
     const operationId = `op_${timestamp}_${resolvedAgentId}_${topicId}_${nanoid(8)}`;
 
     const isAnthropicFamily = provider === 'anthropic' || model.toLowerCase().includes('claude');
-    let isLongContextAnthropic = false;
+    let estimatedAnthropicInputTokens: number | undefined;
     if (isAnthropicFamily) {
       let estimatedInputTokens =
         (workspaceSnapshot?.pinnedTokens ?? 0) +
@@ -2343,9 +2344,15 @@ export class AiAgentService {
           estimatedInputTokens += estimateWorkspaceTokens(JSON.stringify(m.tools));
         }
       }
-      isLongContextAnthropic = estimatedInputTokens >= LONG_CONTEXT_CACHE_TTL_THRESHOLD_TOKENS;
+      estimatedAnthropicInputTokens = estimatedInputTokens;
     }
-    const topicCacheTtlMs = isLongContextAnthropic ? 60 * 60 * 1000 : 5 * 60 * 1000;
+    const topicCacheTtlMs = resolveTopicCacheTtlMs({
+      estimatedInputTokens: estimatedAnthropicInputTokens,
+      messages: allMessages as any,
+      model,
+      provider,
+      tools,
+    });
     const priorMessages = resume ? historyMessages.slice(0, -1) : historyMessages;
     let lastActivityMs = 0;
     for (const m of priorMessages) {
@@ -2473,6 +2480,9 @@ export class AiAgentService {
           topicCacheWarm,
           topicId,
           trigger,
+          ...(estimatedAnthropicInputTokens !== undefined
+            ? { cacheTTLEstimatedInputTokens: estimatedAnthropicInputTokens }
+            : {}),
           ...(workspaceActive ? { workspaceActive: true } : {}),
           workspaceIndexBlock:
             workspaceActive && workspaceSnapshot?.indexBlock

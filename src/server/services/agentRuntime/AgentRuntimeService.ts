@@ -463,6 +463,7 @@ export class AgentRuntimeService {
       const seededActivatedTools = seedActivatedStepToolsFromHistory(
         initialMessages as any[],
         operationToolSet,
+        { topicCacheWarm: appContext?.topicCacheWarm },
       );
       if (seededActivatedTools.length > 0) {
         log(

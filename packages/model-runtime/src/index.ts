@@ -1,6 +1,7 @@
 export * from './const/models';
 export * from './const/timeout';
 export * from './core/BaseAI';
+export * from './core/cacheTtl';
 export { pruneReasoningPayload } from './core/contextBuilders/openai';
 export type { ModelRuntimeHooks } from './core/ModelRuntime';
 export { ModelRuntime } from './core/ModelRuntime';
@@ -33,7 +34,7 @@ export { LobeNebiusAI } from './providers/nebius';
 export { LobeNewAPIAI } from './providers/newapi';
 export { LobeOllamaAI } from './providers/ollama';
 export { LobeOllamaCloudAI } from './providers/ollamacloud';
-export { LobeOpenAI } from './providers/openai';
+export { LobeOpenAI, supportsOpenAIAdditionalTools } from './providers/openai';
 export { LobeOpenRouterAI } from './providers/openrouter';
 export { LobePerplexityAI } from './providers/perplexity';
 export { LobeQwenAI } from './providers/qwen';

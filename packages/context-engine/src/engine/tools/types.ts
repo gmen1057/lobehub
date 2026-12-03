@@ -210,6 +210,8 @@ export interface ActivatedStepTool {
   activatedAtStep: number;
   id: string;
   manifest?: LobeToolManifest;
+  /** Restored from topic history at operation start (not activated in this operation). */
+  seededFromHistory?: boolean;
   source: ActivationSource;
 }
 

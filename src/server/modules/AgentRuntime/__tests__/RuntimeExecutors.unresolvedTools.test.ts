@@ -259,6 +259,7 @@ describe('RuntimeExecutors — unresolved tool calls, diagnostics, feedback & 2-
         activatedAtStep: 0,
         id: LobeActivatorIdentifier,
         manifest: activatorManifest,
+        seededFromHistory: true,
         source: 'discovery',
       },
     ];

@@ -102,6 +102,7 @@ describe('AgentRuntimeService.createOperation — подключённое ос�
         activatedAtStep: 0,
         id: 'mcp-arckep-studio-images',
         manifest: toolSet.manifestMap['mcp-arckep-studio-images'],
+        seededFromHistory: true,
         source: 'discovery',
       },
     ]);
