@@ -28,7 +28,7 @@ export interface ArckepStudioReasoningSpec {
   levels: readonly ArckepReasoningLevel[];
 }
 
-export const ARCKEP_STUDIO_MODEL_COUNT = 33;
+export const ARCKEP_STUDIO_MODEL_COUNT = 34;
 
 export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, AIChatModelCard[]> = {
   anthropic: [
@@ -712,6 +712,30 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, AIChatMod
       },
       type: 'chat',
     },
+    {
+      abilities: {
+        functionCall: true,
+        reasoning: true,
+        search: false,
+        structuredOutput: true,
+        video: false,
+        vision: false,
+      },
+      contextWindowTokens: 1_048_576,
+      description:
+        'Amazon Ergo — модель Amazon для сложного кода, аналитики и длинных документов, 1M контекст',
+      displayName: 'Amazon Ergo',
+      enabled: true,
+      id: 'amazon/ergo-1.0',
+      maxOutput: 131_072,
+      pricing: {
+        units: [
+          { name: 'textInput', rate: 1, strategy: 'fixed', unit: 'millionTokens' },
+          { name: 'textOutput', rate: 3, strategy: 'fixed', unit: 'millionTokens' },
+        ],
+      },
+      type: 'chat',
+    },
   ],
   qwen: [
     {
@@ -947,6 +971,7 @@ export const ARCKEP_STUDIO_CHAT_MODEL_STRINGS: Record<ArckepStudioProviderId, re
     '+xiaomi/mimo-v2.6-pro=MiMo V2.6 Pro<1048576:fc>',
     '+xiaomi/mimo-v2.6-flash=MiMo V2.6 Flash<1048576:fc>',
     '+tencent/hy4=Hunyuan 4<1048576:fc:vision:reasoning>',
+    '+amazon/ergo-1.0=Amazon Ergo<1048576:fc:reasoning>',
   ],
   qwen: [
     '+qwen4-max=Qwen4 Max<1000000:fc:vision:reasoning>',
@@ -1031,6 +1056,11 @@ export const ARCKEP_STUDIO_REASONING_SPECS: Record<
     },
   },
   openrouter: {
+    'amazon/ergo-1.0': {
+      auto: 'high',
+      kind: 'reasoningEffort',
+      levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    },
     'meta/muse-wonder': {
       auto: 'auto',
       kind: 'reasoningEffort',
