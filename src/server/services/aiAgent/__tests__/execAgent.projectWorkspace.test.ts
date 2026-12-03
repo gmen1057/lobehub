@@ -749,6 +749,24 @@ describe('Project Workspace integration: execAgent, RuntimeExecutors, projectWor
         prompt: 'Follow up',
       });
       expect(mockCreateOperation.mock.calls[0][0].appContext.topicCacheTtlMs).toBe(5 * 60 * 1000);
+
+      // 5. Inline data:...;base64 payloads are neutralized, not counted as prompt text.
+      const inlineDataUri = `data:image/png;base64,${'A'.repeat(2_000_000)}`;
+      setupAnthropicMocks([
+        {
+          content: `${text20kTokens}\n${inlineDataUri}`,
+          createdAt: tenMinutesAgo,
+          id: 'u-1',
+          role: 'user',
+          updatedAt: tenMinutesAgo,
+        },
+      ]);
+      await service.execAgent({
+        agentId: 'agent-1',
+        appContext: { topicId: 'topic-claude-inline-base64' },
+        prompt: 'Follow up',
+      });
+      expect(mockCreateOperation.mock.calls[0][0].appContext.topicCacheTtlMs).toBe(5 * 60 * 1000);
     });
   });
 

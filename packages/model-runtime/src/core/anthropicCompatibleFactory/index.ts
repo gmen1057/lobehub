@@ -175,17 +175,25 @@ export const buildDefaultAnthropicPayload = async (
   const cacheTTL = selectAnthropicCacheTTL({ ...payload, enabledContextCaching });
   const cacheControl = cacheTTL ? buildAnthropicCacheControl(cacheTTL) : undefined;
   const lastMessage = messages.at(-1);
-  const isToolLoopContinuation =
-    lastMessage?.role === 'tool' ||
-    (Array.isArray(lastMessage?.content) &&
-      lastMessage.content.some((part: any) => part?.type === 'tool_result'));
+  const isToolResultMessage = (message: (typeof messages)[number] | undefined) =>
+    message?.role === 'tool' ||
+    (Array.isArray(message?.content) &&
+      message.content.some((part: any) => part?.type === 'tool_result'));
+  const isToolLoopContinuation = isToolResultMessage(lastMessage);
+  const isToolLoopFollowUp =
+    !isToolLoopContinuation && lastMessage?.role === 'user' && isToolResultMessage(messages.at(-2));
   const hasExplicitCacheTTL = payload.cacheTTL === '5m' || payload.cacheTTL === '1h';
   const tailCacheTTL =
     !hasExplicitCacheTTL && cacheTTL === '1h' && isToolLoopContinuation ? '5m' : undefined;
+  const anchorCacheTTL =
+    !hasExplicitCacheTTL && cacheTTL === '1h' && (isToolLoopContinuation || isToolLoopFollowUp)
+      ? '1h'
+      : undefined;
   const cacheOptions: AnthropicCacheControlOptions =
     cacheTTL === '1h' ? { cacheTTL, enabledContextCaching } : { enabledContextCaching };
   const messageBuildOptions: AnthropicCacheControlOptions = {
     ...cacheOptions,
+    ...(anchorCacheTTL ? { anchorCacheTTL } : {}),
     ...(tailCacheTTL ? { tailCacheTTL } : {}),
     ...(requestOptions?.signal ? { signal: requestOptions.signal } : {}),
   };

@@ -29,7 +29,21 @@ export interface ActivatedToolsHistoryOptions {
   topicCacheWarm?: boolean;
 }
 
+interface HistoryToolLike {
+  id?: string | null;
+  identifier?: string | null;
+  result?: {
+    pluginState?: { activatedTools?: unknown } | null;
+    state?: { activatedTools?: unknown } | null;
+  } | null;
+}
+
+interface HistoryChildLike {
+  tools?: HistoryToolLike[] | null;
+}
+
 interface HistoryMessageLike {
+  children?: HistoryChildLike[] | null;
   content?: unknown;
   plugin?: { identifier?: string | null } | null;
   pluginState?: { activatedTools?: unknown } | null;
@@ -43,12 +57,10 @@ interface SeedToolSetLike {
   manifestMap?: Record<string, LobeToolManifest>;
 }
 
-const extractActivatedFromToolMessage = (message: HistoryMessageLike | undefined): string[] => {
-  if (message?.role !== 'tool') return [];
-  const activator = message.plugin?.identifier;
-  if (!activator || !ACTIVATOR_IDENTIFIERS.has(activator)) return [];
-
-  const activated = message.pluginState?.activatedTools;
+const extractActivatedFromState = (
+  state: { activatedTools?: unknown } | null | undefined,
+): string[] => {
+  const activated = state?.activatedTools;
   if (!Array.isArray(activated)) return [];
 
   const result: string[] = [];
@@ -58,13 +70,74 @@ const extractActivatedFromToolMessage = (message: HistoryMessageLike | undefined
   return result;
 };
 
-const hasHistoryCompression = (messages: ReadonlyArray<HistoryMessageLike>): boolean =>
-  messages.some(
-    (message) =>
-      message?.role === 'compressedGroup' ||
-      (typeof message?.content === 'string' &&
-        message.content.startsWith('<compressed_history_summary>')),
-  );
+interface ActivationHit {
+  id: string;
+  index: number;
+}
+
+/**
+ * Extract activations from both flat tool rows and the assistantGroup /
+ * supervisor shape written by call_tools_batch (children[].tools[]).
+ */
+const extractActivationsFromMessage = (
+  message: HistoryMessageLike | undefined,
+  index: number,
+): ActivationHit[] => {
+  const hits: ActivationHit[] = [];
+
+  if (message?.role === 'tool') {
+    const activator = message.plugin?.identifier;
+    if (activator && ACTIVATOR_IDENTIFIERS.has(activator)) {
+      for (const id of extractActivatedFromState(message.pluginState)) {
+        hits.push({ id, index });
+      }
+    }
+  }
+
+  if (
+    (message?.role === 'assistantGroup' || message?.role === 'supervisor') &&
+    Array.isArray(message.children)
+  ) {
+    for (const child of message.children) {
+      for (const tool of child?.tools ?? []) {
+        if (typeof tool?.identifier !== 'string' || !ACTIVATOR_IDENTIFIERS.has(tool.identifier)) {
+          continue;
+        }
+        const state = tool.result?.state ?? tool.result?.pluginState;
+        for (const id of extractActivatedFromState(state)) {
+          hits.push({ id, index });
+        }
+      }
+    }
+  }
+
+  return hits;
+};
+
+const isCompressedSummaryContent = (content: unknown): boolean => {
+  if (typeof content === 'string') {
+    return content.startsWith('<compressed_history_summary>');
+  }
+  if (Array.isArray(content)) {
+    return content.some(
+      (part: any) =>
+        part?.type === 'text' &&
+        typeof part.text === 'string' &&
+        part.text.startsWith('<compressed_history_summary>'),
+    );
+  }
+  return false;
+};
+
+const findLastCompressionIndex = (messages: ReadonlyArray<HistoryMessageLike>): number => {
+  let last = -1;
+  for (const [index, message] of messages.entries()) {
+    if (message?.role === 'compressedGroup' || isCompressedSummaryContent(message?.content)) {
+      last = index;
+    }
+  }
+  return last;
+};
 
 /**
  * Идентификаторы инструментов, подключённых шагами активатора в истории темы, без повторов, в порядке
@@ -77,19 +150,24 @@ export const collectActivatedToolIdsFromMessages = (
 ): string[] => {
   const list = messages ?? [];
   const ids = new Set<string>();
+  const lastActivationIndex = new Map<string, number>();
 
-  for (const message of list) {
-    for (const id of extractActivatedFromToolMessage(message)) {
-      ids.add(id);
+  for (const [index, message] of list.entries()) {
+    for (const hit of extractActivationsFromMessage(message, index)) {
+      ids.add(hit.id);
+      lastActivationIndex.set(hit.id, hit.index);
     }
   }
 
   if (ids.size === 0) return [];
 
+  const warm = options?.topicCacheWarm === true;
+  const lastCompressionIndex = findLastCompressionIndex(list);
+
   // A warm provider cache makes detaching tools counterproductive: removing a
   // schema changes the prefix and invalidates the very cache we are preserving.
   // Keep everything attached until the cache goes cold or history is compressed.
-  if (options?.topicCacheWarm === true && !hasHistoryCompression(list)) {
+  if (warm && lastCompressionIndex < 0) {
     return [...ids];
   }
 
@@ -106,8 +184,8 @@ export const collectActivatedToolIdsFromMessages = (
   const recentActive = new Set<string>();
   for (let i = recentStart; i < list.length; i++) {
     const msg = list[i];
-    for (const id of extractActivatedFromToolMessage(msg)) {
-      recentActive.add(id);
+    for (const hit of extractActivationsFromMessage(msg, i)) {
+      recentActive.add(hit.id);
     }
     if (
       msg?.role === 'tool' &&
@@ -123,9 +201,29 @@ export const collectActivatedToolIdsFromMessages = (
         }
       }
     }
+    if (
+      (msg?.role === 'assistantGroup' || msg?.role === 'supervisor') &&
+      Array.isArray(msg.children)
+    ) {
+      for (const child of msg.children) {
+        for (const tool of child?.tools ?? []) {
+          if (typeof tool?.identifier === 'string' && tool.identifier) {
+            recentActive.add(tool.identifier);
+          }
+        }
+      }
+    }
   }
 
-  return [...ids].filter((id) => recentActive.has(id));
+  return [...ids].filter((id) => {
+    // Compression invalidates the prefix only for tools activated before it.
+    // Tools activated afterwards on a warm streak must stay attached.
+    if (warm && lastCompressionIndex >= 0) {
+      const activationIndex = lastActivationIndex.get(id) ?? -1;
+      if (activationIndex > lastCompressionIndex) return true;
+    }
+    return recentActive.has(id);
+  });
 };
 
 /**

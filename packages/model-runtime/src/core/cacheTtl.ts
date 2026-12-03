@@ -2,6 +2,8 @@ import type { ChatStreamPayload } from '../types';
 import type { CacheTTL } from './anthropicCompatibleFactory/resolveCacheTTL';
 import { selectAnthropicCacheTTL } from './anthropicCompatibleFactory/resolveCacheTTL';
 
+export { countAnthropicUserTurns } from './anthropicCompatibleFactory/resolveCacheTTL';
+
 export const TOPIC_CACHE_TTL_MS = {
   '5m': 5 * 60 * 1000,
   '10m': 10 * 60 * 1000,

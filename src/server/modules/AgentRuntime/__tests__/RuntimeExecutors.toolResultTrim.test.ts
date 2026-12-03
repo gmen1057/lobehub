@@ -24,8 +24,11 @@ vi.mock('../llmTrace', () => ({
   createEngineTraceCallbacks: vi.fn(),
   withEngineTrace: (_trace: unknown, callbacks: unknown) => callbacks,
 }));
-vi.mock('@lobechat/model-runtime', () => ({
+vi.mock('@lobechat/model-runtime', async () => ({
   consumeStreamUntilDone: vi.fn().mockResolvedValue(undefined),
+  countAnthropicUserTurns: (
+    await import('../../../../../packages/model-runtime/src/core/anthropicCompatibleFactory/resolveCacheTTL')
+  ).countAnthropicUserTurns,
 }));
 vi.mock('model-bank', () => ({
   LOBE_DEFAULT_MODEL_LIST: [

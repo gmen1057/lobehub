@@ -3,7 +3,7 @@ import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import debug from 'debug';
 import type { AiModelType } from 'model-bank';
-import { LOBE_DEFAULT_MODEL_LIST } from 'model-bank';
+import { LOBE_DEFAULT_MODEL_LIST, ModelProvider } from 'model-bank';
 import type { ClientOptions } from 'openai';
 import OpenAI from 'openai';
 import type { Stream } from 'openai/streaming';
@@ -1141,7 +1141,12 @@ export const createOpenAICompatibleRuntime = <T extends Record<string, any> = an
         forceVideoBase64: chatCompletion?.forceVideoBase64,
         strictToolPairing: true,
       });
-      const input = this.insertAdditionalTools(baseInput, additionalTools);
+      // `additional_tools` is an OpenAI Responses extension. Other providers
+      // (e.g. xAI) may use Responses mode but must not receive these items.
+      const input =
+        this.id === ModelProvider.OpenAI
+          ? this.insertAdditionalTools(baseInput, additionalTools)
+          : baseInput;
 
       const isStreaming = payload.stream !== false;
       log(

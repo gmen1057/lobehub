@@ -48,6 +48,31 @@ describe('collectActivatedToolIdsFromMessages', () => {
     ).toEqual(['lobe-calculator']);
   });
 
+  it('собирает активации из assistantGroup children tools после call_tools_batch', () => {
+    const group = {
+      children: [
+        {
+          tools: [
+            {
+              apiName: 'activateTools',
+              id: 'call_activate_1',
+              identifier: 'lobe-activator',
+              result: {
+                state: {
+                  activatedTools: [{ identifier: 'arckep-sites', name: 'Sites' }],
+                },
+              },
+            },
+          ],
+        },
+      ],
+      content: '',
+      role: 'assistantGroup',
+    };
+
+    expect(collectActivatedToolIdsFromMessages([group])).toEqual(['arckep-sites']);
+  });
+
   it('игнорирует чужие инструменты, не-tool сообщения и сообщения без activatedTools', () => {
     const ids = collectActivatedToolIdsFromMessages([
       // результат другого инструмента с таким же полем состояния
@@ -120,11 +145,40 @@ describe('collectActivatedToolIdsFromMessages', () => {
       'arckep-sites',
     ]);
 
-    const compressed = [
+    // Компрессия до активации: инструмент подключён уже после сжатия на тёплой серии — остаётся.
+    const compressedBeforeActivation = [
       { content: '<compressed_history_summary>старое</compressed_history_summary>', role: 'user' },
       ...messages,
     ];
-    expect(collectActivatedToolIdsFromMessages(compressed, { topicCacheWarm: true })).toEqual([]);
+    expect(
+      collectActivatedToolIdsFromMessages(compressedBeforeActivation, { topicCacheWarm: true }),
+    ).toEqual(['mcp-arckep-studio-images', 'arckep-sites']);
+
+    // Компрессия после активации: префикс инвалидирован, старый инструмент снова чистится.
+    const compressedAfterActivation = [
+      messages[0],
+      messages[1],
+      { content: 'summary', role: 'compressedGroup' },
+      ...messages.slice(2),
+    ];
+    expect(
+      collectActivatedToolIdsFromMessages(compressedAfterActivation, { topicCacheWarm: true }),
+    ).toEqual([]);
+
+    // Повторная активация после компрессии защищает инструмент, даже если она вне recent-окна.
+    const reactivatedAfterCompression = [
+      { content: 'Ход 1', role: 'user' },
+      activatorMessage(['mcp-arckep-studio-images']),
+      { content: 'summary', role: 'compressedGroup' },
+      activatorMessage(['mcp-arckep-studio-images']),
+      { content: 'Ход 2', role: 'user' },
+      { content: 'Ход 3', role: 'user' },
+      { content: 'Ход 4', role: 'user' },
+      { content: 'Ход 5', role: 'user' },
+    ];
+    expect(
+      collectActivatedToolIdsFromMessages(reactivatedAfterCompression, { topicCacheWarm: true }),
+    ).toEqual(['mcp-arckep-studio-images']);
   });
 });
 

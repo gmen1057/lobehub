@@ -1168,6 +1168,9 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
     let effectiveDedupBound = -1;
     let deferredTurns = 0;
     let finalCacheWarm = false;
+    // Monotonic boundary: once a cold turn follows an activateTools result, that
+    // result may be compacted and must stay compacted on later warm turns.
+    let lastColdUserIndex = -1;
 
     for (let m = 1; m <= totalRealTurns; m++) {
       const curUserIndex = realUserIndices[m - 1];
@@ -1180,6 +1183,7 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
       if (!warm) {
         appliedCutoff = Math.max(appliedCutoff, candidateCutoff);
         effectiveDedupBound = curUserIndex;
+        lastColdUserIndex = Math.max(lastColdUserIndex, curUserIndex);
         deferredTurns = 0;
         continue;
       }
@@ -1194,7 +1198,7 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
         baselineDedupBound,
         indexedTools,
         artifactMap,
-        warm,
+        lastColdUserIndex,
       );
       const candEval = this.evaluatePrefix(
         messages,
@@ -1203,7 +1207,7 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
         curUserIndex,
         indexedTools,
         artifactMap,
-        warm,
+        lastColdUserIndex,
       );
 
       const deltaSavedChars = candEval.savedChars - oldEval.savedChars;
@@ -1267,7 +1271,7 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
       effectiveDedupBound,
       indexedTools,
       artifactMap,
-      finalCacheWarm,
+      lastColdUserIndex,
     );
 
     const outputMessages = [...finalEval.messages, ...messages.slice(lastUserIndex + 1)];
@@ -1521,7 +1525,7 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
     dedupBound: number,
     indexedTools: Map<number, IndexedToolMessage>,
     artifactMap: Map<number, { blocks: ParsedArtifactBlock[]; partIndex: number }[]>,
-    cacheWarm: boolean,
+    lastColdUserIndex: number,
   ): PrefixEvalResult {
     const clampedDedupBound = Math.min(dedupBound, boundIndex);
     const clampedCutoff = Math.min(cutoffIndex, boundIndex + 1);
@@ -1958,12 +1962,13 @@ export class ArckepToolResultTrimProcessor extends BaseProcessor {
           }
           // Never fall through to > 4000 truncation for successful activateSkill!
         }
-        // Rule (4b): lobe-activator / activateTools — compact old activation payloads
-        // once the cache is cold. The bulky systemRole/instructions were delivered at
-        // activation time and are promoted into system on cold turns, so keeping the
-        // full tool result forever would only bloat history.
+        // Rule (4b): lobe-activator / activateTools — compact activation payloads
+        // only after a cold turn has followed the activation (the same point where
+        // RuntimeExecutors promotes the tool into system). Once compacted, the
+        // monotonic cold-turn boundary keeps it compacted on later warm turns.
         else if (identifier === 'lobe-activator' && apiName === 'activateTools' && !info.isError) {
-          if (!cacheWarm) {
+          const coldTurnAfterActivation = lastColdUserIndex > info.assistantIndex;
+          if (coldTurnAfterActivation) {
             const ids = info.activateToolIds ?? [];
             const hasLaterActivation =
               myRank >= 0 && ids.some((id) => (latestActivateTool.get(id) ?? -1) > myRank);

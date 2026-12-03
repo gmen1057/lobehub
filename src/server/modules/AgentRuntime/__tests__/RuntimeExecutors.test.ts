@@ -64,8 +64,11 @@ vi.mock('@/envs/file', () => ({
 
 // @lobechat/model-runtime resolves to @cloud/business-model-runtime which has
 // cloud-specific dependencies that are unavailable in the test environment
-vi.mock('@lobechat/model-runtime', () => ({
+vi.mock('@lobechat/model-runtime', async () => ({
   consumeStreamUntilDone: vi.fn().mockResolvedValue(undefined),
+  countAnthropicUserTurns: (
+    await import('../../../../../packages/model-runtime/src/core/anthropicCompatibleFactory/resolveCacheTTL')
+  ).countAnthropicUserTurns,
 }));
 
 // model-bank is a TypeScript source file that cannot be dynamically imported in vitest
@@ -1731,11 +1734,26 @@ describe('RuntimeExecutors', () => {
       });
 
       it('на тёплом кэше восстановленные инструкции остаются в хвосте, а не в system', async () => {
+        const t0 = 1_760_000_000_000;
         await callLlm({
           activatedStepTools: seeded,
+          messages: [
+            { content: 'Ход 1', createdAt: t0, role: 'user' },
+            {
+              content: 'Activated tools',
+              createdAt: t0 + 1000,
+              pluginState: {
+                activatedTools: [{ identifier: 'mcp-arckep-studio-images', name: 'Images' }],
+              },
+              role: 'tool',
+              tool_call_id: 'call_seed_1',
+            },
+            { content: 'Ход 2', createdAt: t0 + 60_000, role: 'user' },
+          ] as any,
           metadata: {
             agentId: 'agent-123',
             threadId: 'thread-123',
+            topicCacheTtlMs: 300_000,
             topicCacheWarm: true,
             topicId: 'topic-123',
           },
@@ -1747,6 +1765,185 @@ describe('RuntimeExecutors', () => {
         expect(
           engineSpy.mock.calls[0][0].toolsConfig.manifests.map((m: any) => m.identifier),
         ).not.toContain('mcp-arckep-studio-images');
+        // <available_tools> остаётся как на ходе активации — тёплый префикс не меняется.
+        expect(engineSpy.mock.calls[0][0].toolDiscoveryConfig.availableTools).toEqual([
+          expect.objectContaining({ identifier: 'mcp-arckep-studio-images' }),
+        ]);
+      });
+
+      it('после холодного хода промоушен остаётся и на следующем тёплом', async () => {
+        const t0 = 1_760_000_000_000;
+        const activationMessage = {
+          content: 'Activated tools',
+          createdAt: t0 + 1000,
+          pluginState: {
+            activatedTools: [{ identifier: 'mcp-arckep-studio-images', name: 'Images' }],
+          },
+          role: 'tool',
+          tool_call_id: 'call_seed_1',
+        };
+        const turn1 = { content: 'Ход 1', createdAt: t0, role: 'user' };
+        const coldTurn2 = {
+          content: 'Ход 2 после перерыва',
+          createdAt: t0 + 1000 + 600_000,
+          role: 'user',
+        };
+        const warmTurn3 = {
+          content: 'Ход 3',
+          createdAt: t0 + 1000 + 600_000 + 60_000,
+          role: 'user',
+        };
+        const metadata = {
+          agentId: 'agent-123',
+          threadId: 'thread-123',
+          topicCacheTtlMs: 300_000,
+          topicId: 'topic-123',
+        };
+
+        await callLlm(
+          {
+            activatedStepTools: seeded,
+            messages: [turn1, activationMessage, coldTurn2] as any,
+            metadata: { ...metadata, topicCacheWarm: false },
+          },
+          {},
+        );
+        const coldInput = engineSpy.mock.calls.at(-1)[0];
+        expect(coldInput.toolsConfig.manifests.map((m: any) => m.identifier)).toContain(
+          'mcp-arckep-studio-images',
+        );
+        expect(coldInput.toolDiscoveryConfig).toBeUndefined();
+
+        await callLlm(
+          {
+            activatedStepTools: seeded,
+            messages: [turn1, activationMessage, coldTurn2, warmTurn3] as any,
+            metadata: { ...metadata, topicCacheWarm: true },
+          },
+          {},
+        );
+        const warmInput = engineSpy.mock.calls.at(-1)[0];
+        expect(warmInput.toolsConfig).toEqual(coldInput.toolsConfig);
+        expect(warmInput.toolDiscoveryConfig).toBeUndefined();
+      });
+
+      it('тёплый ход после активации сохраняет system и available_tools активационного хода', async () => {
+        const t0 = 1_760_000_000_000;
+        const activationMessage = {
+          content: 'Activated tools',
+          createdAt: t0 + 1000,
+          pluginState: {
+            activatedTools: [{ identifier: 'mcp-arckep-studio-images', name: 'Images' }],
+          },
+          role: 'tool',
+          tool_call_id: 'call_seed_1',
+        };
+        const turn1 = { content: 'Ход 1', createdAt: t0, role: 'user' };
+        const warmTurn2 = { content: 'Ход 2', createdAt: t0 + 60_000, role: 'user' };
+        const metadata = {
+          agentId: 'agent-123',
+          threadId: 'thread-123',
+          topicCacheTtlMs: 300_000,
+          topicCacheWarm: true,
+          topicId: 'topic-123',
+        };
+
+        await callLlm(
+          {
+            activatedStepTools: [
+              {
+                activatedAtStep: 0,
+                id: 'mcp-arckep-studio-images',
+                manifest: studioImages,
+                source: 'discovery' as const,
+              },
+            ],
+            messages: [turn1, activationMessage] as any,
+            metadata,
+          },
+          {},
+        );
+        const activationInput = engineSpy.mock.calls.at(-1)[0];
+
+        await callLlm(
+          {
+            activatedStepTools: seeded,
+            messages: [turn1, activationMessage, warmTurn2] as any,
+            metadata,
+          },
+          {},
+        );
+        const warmInput = engineSpy.mock.calls.at(-1)[0];
+
+        expect(warmInput.toolsConfig).toEqual(activationInput.toolsConfig);
+        expect(warmInput.toolDiscoveryConfig).toEqual(activationInput.toolDiscoveryConfig);
+      });
+
+      it('находит anchor activateTools в assistantGroup после call_tools_batch', async () => {
+        const activatedAtFirstStep = [
+          {
+            activatedAtStep: 0,
+            id: 'mcp-arckep-studio-images',
+            manifest: studioImages,
+            source: 'discovery' as const,
+          },
+        ];
+        const assistantGroup = {
+          children: [
+            {
+              content: 'Activating tools',
+              id: 'child-1',
+              tools: [
+                {
+                  apiName: 'activateTools',
+                  id: 'call_activate_group',
+                  identifier: 'lobe-activator',
+                  result: {
+                    state: {
+                      activatedTools: [{ identifier: 'mcp-arckep-studio-images', name: 'Images' }],
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+          content: '',
+          id: 'group-1',
+          role: 'assistantGroup',
+        };
+
+        await callLlm(
+          {
+            activatedStepTools: activatedAtFirstStep,
+            messages: [{ content: 'Нарисуй собаку', role: 'user' }, assistantGroup] as any,
+            metadata: {
+              agentId: 'agent-123',
+              threadId: 'thread-123',
+              topicCacheWarm: false,
+              topicId: 'topic-123',
+            },
+          },
+          { model: 'gpt-6.2-sol' },
+        );
+
+        const payload = mockChat.mock.calls[0][0];
+        expect(payload.additionalTools).toEqual([
+          {
+            afterToolCallId: 'call_activate_group',
+            tools: [
+              expect.objectContaining({
+                function: expect.objectContaining({
+                  name: expect.stringContaining('mcp-arckep-studio-images'),
+                }),
+              }),
+            ],
+          },
+        ]);
+        expect(
+          (payload.operationStartTools as any[]).some((tool) =>
+            tool.function.name.includes('mcp-arckep-studio-images'),
+          ),
+        ).toBe(false);
       });
 
       it('mid-turn activateTools не меняет system/available_tools и уходит в additional_tools для GPT-6', async () => {

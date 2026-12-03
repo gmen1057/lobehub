@@ -31,6 +31,9 @@ vi.mock('@lobechat/model-runtime', async () => ({
   consumeStreamUntilDone: (
     await import('../../../../../packages/model-runtime/src/utils/consumeStream')
   ).consumeStreamUntilDone,
+  countAnthropicUserTurns: (
+    await import('../../../../../packages/model-runtime/src/core/anthropicCompatibleFactory/resolveCacheTTL')
+  ).countAnthropicUserTurns,
 }));
 
 const instruction = {

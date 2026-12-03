@@ -322,6 +322,109 @@ describe('Anthropic 1h prompt cache TTL', () => {
     });
   });
 
+  it('keeps the 1h message breakpoint anchored on the turn-start user message across a multi-step tool loop', async () => {
+    const systemMsg = { content: 'Long system prompt', role: 'system' as const };
+    const turnStartUser = { content: 'Read the document', role: 'user' as const };
+    const toolResult = (id: string, char: string) => ({
+      content: char.repeat(130_000),
+      role: 'tool' as const,
+      tool_call_id: id,
+    });
+    const toolCall = (id: string) => ({
+      content: '',
+      role: 'assistant' as const,
+      tool_calls: [
+        {
+          function: { arguments: '{"fileId":"f1}"}', name: 'readKnowledge' },
+          id,
+          type: 'function' as const,
+        },
+      ],
+    });
+
+    const step1Messages = [
+      systemMsg,
+      { content: 'Earlier question', role: 'user' as const },
+      { content: 'Earlier answer', role: 'assistant' as const },
+      turnStartUser,
+      toolCall('toolu_step_1'),
+      toolResult('toolu_step_1', 'a'),
+    ];
+    const step2Messages = [
+      ...step1Messages,
+      toolCall('toolu_step_2'),
+      toolResult('toolu_step_2', 'b'),
+    ];
+    const step3Messages = [
+      ...step2Messages,
+      toolCall('toolu_step_3'),
+      toolResult('toolu_step_3', 'c'),
+    ];
+
+    const messageTtlEntries = (payload: any) =>
+      payload.messages.flatMap((message: any, index: number) => {
+        if (!Array.isArray(message.content)) return [];
+        return message.content
+          .filter((block: any) => block?.cache_control)
+          .map((block: any) => ({
+            index,
+            role: message.role,
+            ttl: block.cache_control.ttl ?? '5m',
+          }));
+      });
+
+    const results = [];
+    for (const messages of [step1Messages, step2Messages, step3Messages]) {
+      results.push(
+        await buildDefaultAnthropicPayload({
+          messages,
+          model: 'claude-haiku-5-5',
+          tools: sampleTools,
+        }),
+      );
+    }
+
+    const anchorIndices = results.map(
+      (result) => messageTtlEntries(result).find((entry: any) => entry.ttl === '1h')?.index,
+    );
+
+    // The 1h message breakpoint stays on the turn-start user message (index 2),
+    // never shifting forward onto intermediate tool_result messages.
+    expect(anchorIndices).toEqual([2, 2, 2]);
+
+    for (const result of results) {
+      const entries = messageTtlEntries(result);
+      expect(entries.filter((entry: any) => entry.ttl === '1h')).toHaveLength(1);
+      expect(entries.at(-1)).toMatchObject({
+        index: result.messages.length - 1,
+        ttl: '5m',
+      });
+
+      const controls = collectAllCacheControls(result);
+      expect(controls).toEqual([
+        { location: 'system', value: { ttl: '1h', type: 'ephemeral' } },
+        { location: 'tools', value: { ttl: '1h', type: 'ephemeral' } },
+        { location: 'messages', value: { ttl: '1h', type: 'ephemeral' } },
+        { location: 'messages', value: { type: 'ephemeral' } },
+      ]);
+
+      // No intermediate tool_result (steps 1..N-1) is re-written at 1h.
+      const intermediateToolResults = result.messages
+        .slice(0, -1)
+        .filter(
+          (message: any) =>
+            message.role === 'user' &&
+            Array.isArray(message.content) &&
+            message.content.some((block: any) => block?.type === 'tool_result'),
+        );
+      for (const message of intermediateToolResults) {
+        expect((message.content as any[]).some((block) => block?.cache_control?.ttl === '1h')).toBe(
+          false,
+        );
+      }
+    }
+  });
+
   it('does not upgrade to 1h on a short chat carrying a large 2MB base64 image', async () => {
     const twoMbBase64 = 'A'.repeat(2_000_000);
     const requestPayload = {
@@ -537,9 +640,9 @@ describe('Anthropic 1h prompt cache TTL', () => {
     // 2) Every prior message prefix up to step N is byte-identical once step N's moving tail cache_control is ignored
     const stripCacheControl = (value: unknown) =>
       JSON.parse(JSON.stringify(value, (key, val) => (key === 'cache_control' ? undefined : val)));
-    expect(stepNPlus1ForceFinish.messages.slice(0, stepN.messages.length)).toEqual(
-      stripCacheControl(stepN.messages),
-    );
+    expect(
+      stripCacheControl(stepNPlus1ForceFinish.messages.slice(0, stepN.messages.length)),
+    ).toEqual(stripCacheControl(stepN.messages));
 
     // 3) Consecutive tool_result + trailing user forceFinish message merge into a single user message
     //    with tool_result strictly first and the forceFinish instruction text block trailing with cache_control
@@ -563,6 +666,7 @@ describe('Anthropic 1h prompt cache TTL', () => {
     expect(controls).toEqual([
       { location: 'system', value: { ttl: '1h', type: 'ephemeral' } },
       { location: 'tools', value: { ttl: '1h', type: 'ephemeral' } },
+      { location: 'messages', value: { ttl: '1h', type: 'ephemeral' } },
       { location: 'messages', value: { ttl: '1h', type: 'ephemeral' } },
     ]);
   });

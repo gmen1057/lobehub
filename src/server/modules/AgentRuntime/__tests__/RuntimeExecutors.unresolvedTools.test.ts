@@ -30,8 +30,11 @@ vi.mock('@/server/services/agentDocuments', () => ({
     getAgentDocuments: vi.fn().mockResolvedValue([]),
   })),
 }));
-vi.mock('@lobechat/model-runtime', () => ({
+vi.mock('@lobechat/model-runtime', async () => ({
   consumeStreamUntilDone: vi.fn().mockResolvedValue(undefined),
+  countAnthropicUserTurns: (
+    await import('../../../../../packages/model-runtime/src/core/anthropicCompatibleFactory/resolveCacheTTL')
+  ).countAnthropicUserTurns,
 }));
 vi.mock('model-bank', () => ({
   LOBE_DEFAULT_MODEL_LIST: [
