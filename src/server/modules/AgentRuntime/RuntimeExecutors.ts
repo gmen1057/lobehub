@@ -3562,6 +3562,7 @@ export const createRuntimeExecutors = (
             sandboxAllowInternet,
             serverDB: ctx.serverDB,
             taskId: state.metadata?.taskId,
+            threadId: state.metadata?.threadId,
             toolManifestMap: effectiveManifestMap,
             operationId,
             dataGuardProtected: toolDataGuardProtected,
@@ -3571,6 +3572,7 @@ export const createRuntimeExecutors = (
             studioTextFileContinueId: state.metadata?.studioTextFileContinueId,
             toolResultMaxLength,
             topicId: ctx.topicId,
+            trigger: state.metadata?.trigger,
             userId: ctx.userId,
           });
         },
@@ -3941,6 +3943,7 @@ export const createRuntimeExecutors = (
                 sandboxAllowInternet,
                 serverDB: ctx.serverDB,
                 taskId: state.metadata?.taskId,
+                threadId: state.metadata?.threadId,
                 toolManifestMap: batchManifestMap,
                 operationId,
                 dataGuardProtected: batchDataGuardProtected,
@@ -3950,6 +3953,7 @@ export const createRuntimeExecutors = (
                 studioTextFileContinueId: state.metadata?.studioTextFileContinueId,
                 toolResultMaxLength: batchAgentConfig?.chatConfig?.toolResultMaxLength,
                 topicId: ctx.topicId,
+                trigger: state.metadata?.trigger,
                 userId: ctx.userId,
               });
             },

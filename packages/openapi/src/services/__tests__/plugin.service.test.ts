@@ -705,7 +705,7 @@ describe('PluginService (arckep: подключения по REST)', () => {
       'X-MCP-User': 'corp_b_user',
     });
 
-    // Single-secret коннекторы (Figma / Google Sheets) вычищают любые старые посторонние публичные поля
+    // Single-secret коннекторы (Figma / Google Sheets / GitHub) вычищают любые старые посторонние публичные поля
     store.rows.set('mcp-arckep-figma', {
       identifier: 'mcp-arckep-figma',
       manifest: { api: [{ name: 'whoami' }], meta: { title: 'Figma' } },
@@ -722,5 +722,67 @@ describe('PluginService (arckep: подключения по REST)', () => {
         'X-MCP-Password': 'enc:v1:figma-user-bound',
       },
     });
+
+    // GitHub — single-secret: сохраняет только X-MCP-Password и вычищает посторонние поля (включая X-MCP-Host)
+    store.rows.set('mcp-arckep-github', {
+      identifier: 'mcp-arckep-github',
+      manifest: { api: [{ name: 'whoami' }], meta: { title: 'GitHub' } },
+      settings: {
+        'X-MCP-Host': 'stale-github.example.com',
+        'customKey': 'stale',
+      },
+    });
+    const updatedGithub = await service.updateSettings('mcp-arckep-github', {
+      'X-MCP-Host': 'ignored.example.com',
+      'X-MCP-Password': 'enc:v1:github-user-bound',
+    });
+    expect(mockUpdate).toHaveBeenLastCalledWith('mcp-arckep-github', {
+      settings: {
+        'X-MCP-Password': 'enc:v1:github-user-bound',
+      },
+    });
+    expect(updatedGithub?.publicSettings).toEqual({});
+    expect(updatedGithub?.secretFilled).toBe(true);
+    expect(JSON.stringify(updatedGithub)).not.toContain('github-user-bound');
+
+    // GitLab — НЕ single-secret: сохраняет и отдаёт публичный X-MCP-Host, и умеет очищать его через ''/null
+    store.rows.set('mcp-arckep-gitlab', {
+      identifier: 'mcp-arckep-gitlab',
+      manifest: { api: [{ name: 'whoami' }], meta: { title: 'GitLab' } },
+      settings: {},
+    });
+    const updatedGitlab = await service.updateSettings('mcp-arckep-gitlab', {
+      'X-MCP-Host': 'gitlab.company.ru',
+      'X-MCP-Password': 'enc:v1:gitlab-corp-token',
+    });
+    expect(mockUpdate).toHaveBeenLastCalledWith('mcp-arckep-gitlab', {
+      settings: {
+        'X-MCP-Host': 'gitlab.company.ru',
+        'X-MCP-Password': 'enc:v1:gitlab-corp-token',
+      },
+    });
+    expect(updatedGitlab?.publicSettings).toEqual({ 'X-MCP-Host': 'gitlab.company.ru' });
+    expect(updatedGitlab?.secretFilled).toBe(true);
+    expect(JSON.stringify(updatedGitlab)).not.toContain('gitlab-corp-token');
+
+    store.rows.set('mcp-arckep-gitlab', {
+      identifier: 'mcp-arckep-gitlab',
+      manifest: { api: [{ name: 'whoami' }], meta: { title: 'GitLab' } },
+      settings: {
+        'X-MCP-Host': 'gitlab.company.ru',
+        'X-MCP-Password': 'enc:v1:gitlab-corp-token',
+      },
+    });
+    const clearedGitlabHost = await service.updateSettings('mcp-arckep-gitlab', {
+      'X-MCP-Host': '',
+      'X-MCP-Password': 'enc:v1:gitlab-cloud-token',
+    });
+    expect(mockUpdate).toHaveBeenLastCalledWith('mcp-arckep-gitlab', {
+      settings: {
+        'X-MCP-Password': 'enc:v1:gitlab-cloud-token',
+      },
+    });
+    expect(clearedGitlabHost?.publicSettings).toEqual({});
+    expect(clearedGitlabHost?.secretFilled).toBe(true);
   });
 });

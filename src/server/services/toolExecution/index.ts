@@ -37,7 +37,12 @@ import type { BuiltinToolsExecutor } from './builtin';
 import { classifyToolError } from './errorClassification';
 import { assertMcpConnectionAllowed, getStudioMcpUrl, isInternalConnectorUrl } from './mcpPolicy';
 import { userOwnsTopic } from './topicOwnership';
-import { gatePaidToolCall, markTopicUntrusted } from './topicTrust';
+import {
+  ARCKEP_REPO_WRITE_DATA_GUARD_MESSAGE,
+  gatePaidToolCall,
+  isArckepAlwaysConfirmWriteTool,
+  markTopicUntrusted,
+} from './topicTrust';
 import type {
   ToolExecutionContext,
   ToolExecutionResult,
@@ -204,25 +209,86 @@ export class ToolExecutionService {
   }
 
   /**
-   * arckep (19.10.2026, этап 3 «свои инструменты», п. 3.Д): ворота платных запусков студии и вызовов, открывающих
-   * страницу по адресу (`web_fetch`, чтение страниц, импорт навыка по ссылке). В теме, где работает чужой
-   * инструмент (`umcp-*`, метка темы), такой вызов не выполняется сразу: движок записывает
-   * запрос подтверждения в метаданные темы, а модель получает просьбу дождаться человека (`ARCKEP_CONFIRM`).
-   * Повтор того же вызова после «Подтвердить» гасит одобрение и выполняется. Не платный инструмент, тема без
-   * метки или вызов без темы — ворот нет (см. ./topicTrust).
+   * arckep (19.10.2026, этап 3 «свои инструменты», п. 3.Д; 03.12.2026 — запись в GitHub/GitLab):
+   *  - пишущие инструменты `mcp-arckep-github` / `mcp-arckep-gitlab` (`isArckepAlwaysConfirmWriteTool`)
+   *    всегда ждут подтверждения в основном чате (`ARCKEP_CONFIRM`) и fail-closed блокируются без `ARCKEP_CONFIRM`
+   *    в фоновых задачах (`cron`), ботах (`bot`), субагентах (`threadId`), без контекста темы/БД и при Data Guard;
+   *  - в теме с чужим инструментом (`umcp-*`, метка темы) платные запуски студии и вызовы, открывающие
+   *    страницу по адресу (`web_fetch`, чтение страниц, импорт навыка по ссылке), также ждут подтверждения.
+   * Повтор того же вызова после «Подтвердить» гасит одобрение и выполняется (см. ./topicTrust).
    */
   private async gatePaidCall(
     payload: ChatToolPayload,
     context: ToolExecutionContext,
   ): Promise<ToolExecutionResult | undefined> {
     const { identifier, apiName } = payload;
-    if (
-      !isArckepPaidStudioTool(identifier, apiName) &&
-      !isArckepPageOpeningTool(identifier, apiName)
-    ) {
+    const alwaysConfirmWrite = isArckepAlwaysConfirmWriteTool(identifier, apiName);
+    const paidOrPage =
+      !alwaysConfirmWrite &&
+      (isArckepPaidStudioTool(identifier, apiName) || isArckepPageOpeningTool(identifier, apiName));
+    if (!alwaysConfirmWrite && !paidOrPage) {
       return undefined;
     }
-    if (!context.serverDB || !context.userId || !context.topicId) return undefined;
+
+    if (alwaysConfirmWrite) {
+      const normalizedTrigger = context.trigger?.trim().toLowerCase();
+      if (
+        Boolean(context.threadId?.trim()) ||
+        normalizedTrigger === 'cron' ||
+        normalizedTrigger === 'bot'
+      ) {
+        log(
+          'Repo write tool %s:%s blocked in non-interactive context (threadId=%s, trigger=%s)',
+          identifier,
+          apiName,
+          context.threadId ?? '-',
+          context.trigger ?? '-',
+        );
+        return {
+          content:
+            'Запись в GitHub/GitLab недоступна в фоновых задачах, ботах и подзадачах — выполните действие в основном чате с подтверждением. Вызов НЕ выполнен. Подготовь черновик изменений текстом, чтобы человек мог выполнить его в основном чате.',
+          error: {
+            code: 'ARCKEP_WRITE_REQUIRES_DIRECT_CHAT',
+            message: 'Запись в GitHub/GitLab недоступна в фоновых задачах, ботах и подзадачах',
+          },
+          success: false,
+        };
+      }
+
+      if (context.dataGuardProtected) {
+        log('Repo write tool %s:%s blocked by Data Guard (context flag)', identifier, apiName);
+        return {
+          content: ARCKEP_REPO_WRITE_DATA_GUARD_MESSAGE,
+          error: {
+            code: 'ARCKEP_WRITE_BLOCKED_BY_DATA_GUARD',
+            message: 'В чате с защитой данных запись во внешние репозитории отключена',
+          },
+          success: false,
+        };
+      }
+
+      if (!context.serverDB || !context.userId || !context.topicId) {
+        log(
+          'Repo write tool %s:%s blocked: missing context (db=%s, user=%s, topic=%s)',
+          identifier,
+          apiName,
+          Boolean(context.serverDB),
+          Boolean(context.userId),
+          Boolean(context.topicId),
+        );
+        return {
+          content:
+            'Запись в GitHub/GitLab не выполнена: подтверждение сейчас недоступно вне активного чата. Выполните действие в основном чате.',
+          error: {
+            code: 'ARCKEP_CONFIRMATION_UNAVAILABLE',
+            message: 'Подтверждение записи сейчас недоступно',
+          },
+          success: false,
+        };
+      }
+    } else if (!context.serverDB || !context.userId || !context.topicId) {
+      return undefined;
+    }
 
     const gate = await gatePaidToolCall(context.serverDB, context.userId, context.topicId, {
       apiName,
@@ -231,17 +297,23 @@ export class ToolExecutionService {
     });
     if (gate.action === 'proceed') return undefined;
 
-    log('Paid tool %s:%s held: %s', identifier, apiName, gate.code);
+    log('Gated tool %s:%s held: %s', identifier, apiName, gate.code);
     // Короткий текст без служебных слов («timeout», «network»…): ошибка не должна попасть под повтор
     // инструмента (errorClassification); полный текст для модели — в content.
     const message =
-      gate.code === 'ARCKEP_CONFIRMATION_REJECTED'
-        ? 'Человек отказался от запуска'
-        : gate.code === 'ARCKEP_CONFIRMATION_REQUIRED'
-          ? 'Нужно подтверждение человека'
-          : gate.code === 'ARCKEP_CONFIRMATION_UNSUPPORTED'
-            ? 'Этот вызов нельзя подтвердить'
-            : 'Подтверждение сейчас недоступно';
+      gate.code === 'ARCKEP_WRITE_BLOCKED_BY_DATA_GUARD'
+        ? 'В чате с защитой данных запись во внешние репозитории отключена'
+        : gate.code === 'ARCKEP_CONFIRMATION_REJECTED'
+          ? alwaysConfirmWrite
+            ? 'Человек отказался от записи'
+            : 'Человек отказался от запуска'
+          : gate.code === 'ARCKEP_CONFIRMATION_REQUIRED'
+            ? 'Нужно подтверждение человека'
+            : gate.code === 'ARCKEP_CONFIRMATION_UNSUPPORTED'
+              ? 'Этот вызов нельзя подтвердить'
+              : alwaysConfirmWrite
+                ? 'Подтверждение записи сейчас недоступно'
+                : 'Подтверждение сейчас недоступно';
     return { content: gate.content, error: { code: gate.code, message }, success: false };
   }
 

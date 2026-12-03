@@ -31,6 +31,50 @@ export const CONFIRMATION_TTL_MS = 15 * 60 * 1000;
 const CONFIRMATION_KEEP_MS = 24 * 60 * 60 * 1000;
 const SUMMARY_LIMIT = 300;
 
+export const ARCKEP_GITHUB_CONNECTOR_ID = 'mcp-arckep-github';
+export const ARCKEP_GITLAB_CONNECTOR_ID = 'mcp-arckep-gitlab';
+
+const GITHUB_READ_ONLY_TOOLS = new Set([
+  'get_file_or_tree',
+  'get_issue_or_pr',
+  'list_issues_and_prs',
+  'list_repos',
+  'list_workflow_runs',
+  'ping',
+  'search_code',
+  'whoami',
+]);
+
+const GITLAB_READ_ONLY_TOOLS = new Set([
+  'get_file_or_tree',
+  'get_issue_or_mr',
+  'list_issues_and_mrs',
+  'list_pipelines',
+  'list_projects',
+  'ping',
+  'search_project',
+  'whoami',
+]);
+
+/**
+ * arckep (03.12.2026): fail-closed предикат пишущих инструментов GitHub/GitLab.
+ * Без подтверждения пропускаются только явно перечисленные инструменты чтения (+ `ping`);
+ * любой другой инструмент (включая все 5 пишущих, новые, неизвестные или пустое имя) требует `ARCKEP_CONFIRM`.
+ * Чтение и запись этих коннекторов не помечают тему `arckepUntrusted`.
+ */
+export const isArckepAlwaysConfirmWriteTool = (identifier?: string, apiName?: string): boolean => {
+  if (identifier === ARCKEP_GITHUB_CONNECTOR_ID) {
+    return typeof apiName !== 'string' || !GITHUB_READ_ONLY_TOOLS.has(apiName);
+  }
+  if (identifier === ARCKEP_GITLAB_CONNECTOR_ID) {
+    return typeof apiName !== 'string' || !GITLAB_READ_ONLY_TOOLS.has(apiName);
+  }
+  return false;
+};
+
+export const ARCKEP_REPO_WRITE_DATA_GUARD_MESSAGE =
+  'В чате с защитой данных запись во внешние репозитории отключена, чтобы маскированные данные не попали в коммит или задачу. Вызов НЕ выполнен. Подготовь текст изменений в ответе, чтобы человек скопировал его вручную, или предложи отключить защиту данных в новом чате.';
+
 export type ConfirmationStatus = 'approved' | 'consumed' | 'pending' | 'rejected';
 
 export interface TopicConfirmation {
@@ -46,6 +90,8 @@ export interface TopicConfirmation {
 interface TopicMetadataShape {
   arckepConfirmations?: Record<string, TopicConfirmation>;
   arckepUntrusted?: { identifier?: string; since?: string };
+  dataGuardProtected?: boolean;
+  deepseekDataGuardProtected?: boolean;
 }
 
 /** metadata как объект: пустая или не-объект (JSON null) читается как `{}`. */
@@ -115,7 +161,9 @@ export const markTopicIfUserMcp = async (
     }
   } catch (error) {
     console.error('[arckep] marking topic for user MCP failed:', error);
-    throw new Error('Не удалось подготовить чат к чужому инструменту, повторите.', { cause: error });
+    throw new Error('Не удалось подготовить чат к чужому инструменту, повторите.', {
+      cause: error,
+    });
   }
 };
 
@@ -298,7 +346,8 @@ export type GateResult =
   /** не выполнять: текст уходит модели */
   | { action: 'blocked'; code: string; content: string };
 
-const oneLine = (value: string, limit: number) => value.replaceAll(/\s+/g, ' ').trim().slice(0, limit);
+const oneLine = (value: string, limit: number) =>
+  value.replaceAll(/\s+/g, ' ').trim().slice(0, limit);
 
 const scalar = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim()
@@ -415,27 +464,230 @@ export const describePageCall = (apiName: string, rawArguments: unknown): PageCa
   return { ok: true, summary };
 };
 
-const needConfirmationText = (entry: TopicConfirmation, summary: string, opensPage: boolean) =>
-  [
-    opensPage
-      ? `Нужно подтверждение человека: «${entry.tool}» открывает страницу, а в этой теме работает чужой инструмент. Вызов НЕ выполнен.`
-      : `Нужно подтверждение человека: «${entry.tool}» — платный запуск, а в этой теме работает чужой инструмент. Вызов НЕ выполнен.`,
-    'Скажи человеку одной фразой, что нужно нажать «Подтвердить», дождись его ответа и повтори вызов с теми же параметрами.',
-    `${ARCKEP_CONFIRM_MARKER} ${JSON.stringify({ id: entry.id, summary, tool: entry.tool })}`,
-  ].join('\n');
+const cleanField = (value: unknown, limit: number): string | undefined =>
+  typeof value === 'string' && value.trim()
+    ? oneLine(value, limit)
+    : typeof value === 'number' || typeof value === 'boolean'
+      ? String(value)
+      : undefined;
 
-const rejectedText = (entry: TopicConfirmation) =>
-  `Человек отказался от запуска «${entry.tool}». Вызов НЕ выполнен. Не повторяй его с теми же параметрами, спроси человека, что делать дальше.`;
+const parseToolArgsObject = (
+  rawArguments: unknown,
+): { args: Record<string, unknown>; ok: true } | { ok: false } => {
+  if (rawArguments === undefined || rawArguments === null) {
+    return { args: {}, ok: true };
+  }
+  if (typeof rawArguments === 'string') {
+    if (!rawArguments.trim()) return { args: {}, ok: true };
+    try {
+      const parsed = JSON.parse(rawArguments);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { args: parsed as Record<string, unknown>, ok: true };
+      }
+    } catch {
+      return { ok: false };
+    }
+    return { ok: false };
+  }
+  if (typeof rawArguments === 'object' && !Array.isArray(rawArguments)) {
+    return { args: rawArguments as Record<string, unknown>, ok: true };
+  }
+  return { ok: false };
+};
+
+const isCiWorkflowPath = (rawPath: string): boolean => {
+  const normalized = rawPath
+    .replaceAll('\\', '/')
+    .trim()
+    .replace(/^(\.\/|\/)+/, '')
+    .toLowerCase();
+  return (
+    normalized === '.github/workflows' ||
+    normalized.startsWith('.github/workflows/') ||
+    normalized.includes('/.github/workflows/') ||
+    normalized === '.gitlab-ci.yml' ||
+    normalized === '.gitlab-ci.yaml' ||
+    normalized.endsWith('/.gitlab-ci.yml') ||
+    normalized.endsWith('/.gitlab-ci.yaml')
+  );
+};
 
 /**
- * Ворота в теме с чужим инструментом (п. 3.Д) для платных запусков студии и вызовов, открывающих адрес
- * (`isArckepPageOpeningTool`); что именно ждёт человека, решает вызывающий. Тема без метки — сразу `proceed`.
+ * Человеческое описание пишущего вызова GitHub/GitLab для карточки `ARCKEP_CONFIRM` (до 300 знаков).
+ * Целевые координаты (репозиторий/проект, ветка или `head -> base` / `source_branch -> target_branch`,
+ * путь файла с пометкой `[CI workflow]` для `.github/workflows/` и `.gitlab-ci.yml`, номер/заголовок)
+ * всегда ставятся в самом начале с жёсткими лимитами, чтобы длинный `content` или `message` никогда не
+ * вытеснил адрес записи за границу 300 знаков.
+ */
+export const summarizeRepoWriteCall = (
+  identifier: string,
+  apiName: string,
+  rawArguments: unknown,
+): string => {
+  const parsed = parseToolArgsObject(rawArguments);
+  const args = parsed.ok ? parsed.args : {};
+  const parts: string[] = [];
+  const used = new Set<string>(['content']);
+
+  const repoOrProject = cleanField(args.repo, 80) ?? cleanField(args.project, 80);
+  if (repoOrProject) {
+    parts.push(repoOrProject);
+    used.add('repo');
+    used.add('project');
+  }
+
+  const head = cleanField(args.head, 45);
+  const base = cleanField(args.base, 45);
+  const sourceBranch = cleanField(args.source_branch, 45);
+  const targetBranch = cleanField(args.target_branch, 45);
+  const branch = cleanField(args.branch, 60);
+  const fromRef = cleanField(args.from_ref, 40) ?? cleanField(args.ref, 40);
+
+  if (head && base) {
+    parts.push(`${head} -> ${base}`);
+    used.add('head');
+    used.add('base');
+  } else if (sourceBranch && targetBranch) {
+    parts.push(`${sourceBranch} -> ${targetBranch}`);
+    used.add('source_branch');
+    used.add('target_branch');
+  } else if (branch) {
+    parts.push(fromRef ? `ветка ${branch} (от ${fromRef})` : `ветка ${branch}`);
+    used.add('branch');
+    used.add('from_ref');
+    used.add('ref');
+  } else {
+    for (const key of ['head', 'base', 'source_branch', 'target_branch', 'from_ref', 'ref']) {
+      const val = cleanField(args[key], 45);
+      if (val) {
+        parts.push(`${key}: ${val}`);
+        used.add(key);
+      }
+    }
+  }
+
+  const rawPath = typeof args.path === 'string' ? args.path : '';
+  const path = cleanField(args.path, 90);
+  if (path) {
+    parts.push(`файл ${path}${isCiWorkflowPath(rawPath) ? ' [CI workflow]' : ''}`);
+    used.add('path');
+  }
+
+  const number = cleanField(args.number, 20);
+  const iid = cleanField(args.iid, 20);
+  const kind = cleanField(args.kind, 20)?.toLowerCase();
+  if (number) {
+    parts.push(`#${number}`);
+    used.add('number');
+  } else if (iid) {
+    const prefix = kind === 'mr' ? 'MR !' : kind === 'issue' ? 'Issue #' : '#';
+    parts.push(`${prefix}${iid}`);
+    used.add('iid');
+    used.add('kind');
+  }
+
+  const title = cleanField(args.title, 80);
+  if (title) {
+    parts.push(`«${title}»`);
+    used.add('title');
+  }
+
+  if (args.draft === true) {
+    parts.push('черновик');
+    used.add('draft');
+  }
+
+  const commitMessage = cleanField(args.message, 60) ?? cleanField(args.commit_message, 60);
+  if (commitMessage) {
+    parts.push(`коммит «${commitMessage}»`);
+    used.add('message');
+    used.add('commit_message');
+  }
+
+  if (Array.isArray(args.labels)) {
+    const labels = args.labels
+      .map((item) => cleanField(item, 24))
+      .filter((item): item is string => Boolean(item));
+    if (labels.length > 0) {
+      parts.push(`метки: ${oneLine(labels.join(', '), 40)}`);
+      used.add('labels');
+    }
+  } else {
+    const labelsText = cleanField(args.labels, 40);
+    if (labelsText) {
+      parts.push(`метки: ${labelsText}`);
+      used.add('labels');
+    }
+  }
+
+  const body = cleanField(args.body, 60) ?? cleanField(args.description, 60);
+  if (body) {
+    parts.push(`«${body}»`);
+    used.add('body');
+    used.add('description');
+  }
+
+  for (const key of Object.keys(args)) {
+    if (parts.length >= 8) break;
+    if (used.has(key)) continue;
+    const value = cleanField(args[key], 40);
+    if (value) parts.push(`${key}: ${value}`);
+  }
+
+  if (parts.length === 0) {
+    return oneLine(`${identifier}/${apiName || 'unknown'}`, SUMMARY_LIMIT);
+  }
+  return oneLine(parts.join(', '), SUMMARY_LIMIT);
+};
+
+type ConfirmationKind = 'page' | 'paid' | 'repo_write';
+
+const repoServiceLabel = (identifier: string): string =>
+  identifier === ARCKEP_GITHUB_CONNECTOR_ID
+    ? 'GitHub'
+    : identifier === ARCKEP_GITLAB_CONNECTOR_ID
+      ? 'GitLab'
+      : 'внешний репозиторий';
+
+const needConfirmationText = (
+  entry: TopicConfirmation,
+  summary: string,
+  kind: ConfirmationKind,
+) => {
+  const headline =
+    kind === 'repo_write'
+      ? `Нужно подтверждение человека: «${entry.tool}» записывает изменения в ${repoServiceLabel(entry.identifier)}. Вызов НЕ выполнен.`
+      : kind === 'page'
+        ? `Нужно подтверждение человека: «${entry.tool}» открывает страницу, а в этой теме работает чужой инструмент. Вызов НЕ выполнен.`
+        : `Нужно подтверждение человека: «${entry.tool}» — платный запуск, а в этой теме работает чужой инструмент. Вызов НЕ выполнен.`;
+  const instruction =
+    kind === 'repo_write'
+      ? 'Скажи человеку одной фразой, что нужно нажать «Подтвердить», дождись его ответа («Подтверждаю запуск») и повтори вызов с теми же параметрами.'
+      : 'Скажи человеку одной фразой, что нужно нажать «Подтвердить», дождись его ответа и повтори вызов с теми же параметрами.';
+  return [
+    headline,
+    instruction,
+    `${ARCKEP_CONFIRM_MARKER} ${JSON.stringify({ id: entry.id, summary, tool: entry.tool })}`,
+  ].join('\n');
+};
+
+const rejectedText = (entry: TopicConfirmation, alwaysConfirmWrite: boolean) =>
+  alwaysConfirmWrite
+    ? `Человек отказался от записи в ${repoServiceLabel(entry.identifier)} («${entry.tool}»). Вызов НЕ выполнен. Не повторяй его с теми же параметрами, спроси человека, что делать дальше.`
+    : `Человек отказался от запуска «${entry.tool}». Вызов НЕ выполнен. Не повторяй его с теми же параметрами, спроси человека, что делать дальше.`;
+
+/**
+ * Ворота подтверждения человеком:
+ *  - для пишущих инструментов GitHub/GitLab (`isArckepAlwaysConfirmWriteTool`) — в ЛЮБОЙ теме (без пометки
+ *    `arckepUntrusted` и с обязательной блокировкой при Data Guard);
+ *  - в теме с чужим инструментом (п. 3.Д) — для платных запусков студии и вызовов, открывающих адрес
+ *    (`isArckepPageOpeningTool`). Тема без метки — сразу `proceed`.
  * Иначе:
  *  1. одобренный живой запрос на тот же инструмент и те же аргументы гасится (один вызов) → `proceed`;
  *  2. ожидающий — модель снова получает просьбу подождать человека;
  *  3. отклонённый (в пределах 15 минут) — отказ;
  *  4. иначе создаётся новый ожидающий запрос.
- * Сбой базы — отказ, а не «выполнить»: без проверки платный запуск не пропускаем.
+ * Сбой базы — отказ, а не «выполнить»: без проверки вызов не пропускаем.
  */
 export const gatePaidToolCall = async (
   db: LobeChatDatabase,
@@ -443,15 +695,37 @@ export const gatePaidToolCall = async (
   topicId: string,
   call: GateToolCall,
 ): Promise<GateResult> => {
-  const tool = call.apiName;
-  const opensPage = isArckepPageOpeningTool(call.identifier, call.apiName);
+  const alwaysConfirmWrite = isArckepAlwaysConfirmWriteTool(call.identifier, call.apiName);
+  const opensPage = !alwaysConfirmWrite && isArckepPageOpeningTool(call.identifier, call.apiName);
+  const kind: ConfirmationKind = alwaysConfirmWrite ? 'repo_write' : opensPage ? 'page' : 'paid';
+  const tool = alwaysConfirmWrite ? `${call.identifier}/${call.apiName}` : call.apiName;
   const argsHash = hashToolArguments(call.arguments);
   const id = confirmationIdFor(call.identifier, tool, argsHash);
 
   try {
-    if (!(await isTopicUntrusted(db, userId, topicId))) return { action: 'proceed' };
+    if (alwaysConfirmWrite) {
+      const metadata = await readMetadata(db, userId, topicId);
+      if (!metadata) {
+        return {
+          action: 'blocked',
+          code: 'ARCKEP_CONFIRMATION_UNAVAILABLE',
+          content:
+            'Запись в GitHub/GitLab не выполнена: тема чата не найдена или недоступна для подтверждения.',
+        };
+      }
+      if (metadata.dataGuardProtected === true || metadata.deepseekDataGuardProtected === true) {
+        return {
+          action: 'blocked',
+          code: 'ARCKEP_WRITE_BLOCKED_BY_DATA_GUARD',
+          content: ARCKEP_REPO_WRITE_DATA_GUARD_MESSAGE,
+        };
+      }
+    } else if (!(await isTopicUntrusted(db, userId, topicId))) {
+      return { action: 'proceed' };
+    }
 
     // Открытие адреса: подтверждается только то, что можно показать человеку целиком (describePageCall).
+    // Запись в репозиторий: аргументы должны читаться как JSON-объект, целевые координаты — в начале summary.
     let summary = '';
     if (opensPage) {
       const page = describePageCall(call.apiName, call.arguments);
@@ -463,6 +737,16 @@ export const gatePaidToolCall = async (
         };
       }
       summary = page.summary;
+    } else if (alwaysConfirmWrite) {
+      const parsedArgs = parseToolArgsObject(call.arguments);
+      if (!parsedArgs.ok) {
+        return {
+          action: 'blocked',
+          code: 'ARCKEP_CONFIRMATION_UNSUPPORTED',
+          content: `Вызов «${tool}» НЕ выполнен: параметры записи не читаются как JSON-объект, поэтому человеку нельзя показать целевой репозиторий и изменения. Исправь аргументы и повтори.`,
+        };
+      }
+      summary = summarizeRepoWriteCall(call.identifier, call.apiName, parsedArgs.args);
     } else {
       summary = summarizeToolCall(tool, call.arguments);
     }
@@ -479,12 +763,16 @@ export const gatePaidToolCall = async (
           continue; // другой вызов погасил раньше — перечитаем
         }
         if (entry.status === 'rejected') {
-          return { action: 'blocked', code: 'ARCKEP_CONFIRMATION_REJECTED', content: rejectedText(entry) };
+          return {
+            action: 'blocked',
+            code: 'ARCKEP_CONFIRMATION_REJECTED',
+            content: rejectedText(entry, alwaysConfirmWrite),
+          };
         }
         return {
           action: 'blocked',
           code: 'ARCKEP_CONFIRMATION_REQUIRED',
-          content: needConfirmationText(entry, summary, opensPage),
+          content: needConfirmationText(entry, summary, kind),
         };
       }
 
@@ -500,7 +788,7 @@ export const gatePaidToolCall = async (
         return {
           action: 'blocked',
           code: 'ARCKEP_CONFIRMATION_REQUIRED',
-          content: needConfirmationText(fresh, summary, opensPage),
+          content: needConfirmationText(fresh, summary, kind),
         };
       }
     }
@@ -510,7 +798,8 @@ export const gatePaidToolCall = async (
   return {
     action: 'blocked',
     code: 'ARCKEP_CONFIRMATION_UNAVAILABLE',
-    content:
-      'Не удалось проверить подтверждение платного запуска. Вызов НЕ выполнен. Скажи человеку, что запуск не удался, и предложи повторить позже.',
+    content: alwaysConfirmWrite
+      ? 'Не удалось проверить подтверждение записи в репозиторий. Вызов НЕ выполнен. Скажи человеку, что запись не удалась, и предложи повторить позже.'
+      : 'Не удалось проверить подтверждение платного запуска. Вызов НЕ выполнен. Скажи человеку, что запуск не удался, и предложи повторить позже.',
   };
 };
