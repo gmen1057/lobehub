@@ -7,6 +7,10 @@ export type CacheTTL = AnthropicCacheTTL;
 
 export type AnthropicCachePayload = ChatStreamPayload & {
   cacheTTL?: CacheTTL;
+  /** Pre-computed Anthropic input-token estimate from aiAgent. */
+  cacheTTLEstimatedInputTokens?: number;
+  /** Real user turns, excluding synthetic repair/force-finish prompts. */
+  cacheTTLUserTurnCount?: number;
 };
 
 const DEFAULT_CACHE_TTL: CacheTTL = '5m';
@@ -260,15 +264,59 @@ export const estimateAnthropicInputTokens = (
 };
 
 /**
+ * Count real user turns in the conversation history. A compressed group stands for
+ * multiple historical turns, so it counts as at least two. Synthetic repair/force-finish
+ * user messages are not real turns and must not trigger the 1h upgrade.
+ */
+export const countAnthropicUserTurns = (
+  messages: Pick<AnthropicCachePayload, 'messages'>['messages'] | undefined,
+): number => {
+  let count = 0;
+  for (const message of messages ?? []) {
+    if ((message as { role?: string })?.role === 'compressedGroup') {
+      count += 2;
+      continue;
+    }
+    if (message?.role !== 'user') continue;
+
+    const metadata = (message as { metadata?: Record<string, unknown> }).metadata;
+    const meta = (message as { meta?: Record<string, unknown> }).meta;
+    if (metadata?.internalRepairAttempt || metadata?.systemInjection || meta?.systemInjection) {
+      continue;
+    }
+
+    count += 1;
+  }
+  return count;
+};
+
+export interface AnthropicCacheTTLOverrides {
+  /** Pre-computed estimate (e.g. aiAgent includes workspace/system blocks). */
+  estimatedInputTokens?: number;
+  /** Pre-computed user-turn count. */
+  userTurnCount?: number;
+}
+
+/**
  * Select a single uniform cache TTL for all Anthropic cache breakpoints in a request
  * (tools, system, messages) so TTL ordering never violates Anthropic's monotonic rule.
  *
  * - Returns `undefined` when `enabledContextCaching === false`.
  * - Preserves explicit `payload.cacheTTL` (`'5m' | '1h'`) when provided.
- * - Automatically selects `'1h'` when estimated input tokens >= 30K, otherwise `'5m'`.
+ * - Automatically selects `'1h'` only for multi-turn conversations (>= 2 user turns)
+ *   with at least 30K estimated input tokens; a cold single-turn request stays on `'5m'`.
  */
 export const selectAnthropicCacheTTL = (
-  payload: Pick<AnthropicCachePayload, 'cacheTTL' | 'enabledContextCaching' | 'messages' | 'tools'>,
+  payload: Pick<
+    AnthropicCachePayload,
+    | 'cacheTTL'
+    | 'cacheTTLEstimatedInputTokens'
+    | 'cacheTTLUserTurnCount'
+    | 'enabledContextCaching'
+    | 'messages'
+    | 'tools'
+  >,
+  overrides?: AnthropicCacheTTLOverrides,
 ): CacheTTL | undefined => {
   if (payload.enabledContextCaching === false) {
     return undefined;
@@ -278,7 +326,20 @@ export const selectAnthropicCacheTTL = (
     return payload.cacheTTL;
   }
 
-  return estimateAnthropicInputTokens(payload) >= LONG_CONTEXT_CACHE_TTL_THRESHOLD_TOKENS
+  const userTurnCount =
+    overrides?.userTurnCount ??
+    payload.cacheTTLUserTurnCount ??
+    countAnthropicUserTurns(payload.messages);
+  if (userTurnCount < 2) {
+    return DEFAULT_CACHE_TTL;
+  }
+
+  const estimatedInputTokens =
+    overrides?.estimatedInputTokens ??
+    payload.cacheTTLEstimatedInputTokens ??
+    estimateAnthropicInputTokens(payload);
+
+  return estimatedInputTokens >= LONG_CONTEXT_CACHE_TTL_THRESHOLD_TOKENS
     ? LONG_CONTEXT_CACHE_TTL
     : DEFAULT_CACHE_TTL;
 };

@@ -914,11 +914,15 @@ export const ANTHROPIC_MAX_CACHE_CONTROL_BLOCKS = 4;
 export type AnthropicCacheTTL = NonNullable<Anthropic.Messages.CacheControlEphemeral['ttl']>;
 
 export interface AnthropicCacheControlOptions {
+  /** Anchor breakpoint for the turn-start user message before an active tool loop. */
+  anchorCacheTTL?: AnthropicCacheTTL;
   cacheTTL?: AnthropicCacheTTL;
   directAnthropic?: boolean;
   enabledContextCaching?: boolean;
   maxCacheControlBlocks?: number;
   signal?: AbortSignal;
+  /** Moving tail breakpoint for tool-loop continuation turns (1h prefix + 5m tail). */
+  tailCacheTTL?: AnthropicCacheTTL;
 }
 
 export const buildAnthropicCacheControl = (
@@ -1186,28 +1190,80 @@ export const buildAnthropicMessages = async (
     }
   }
 
-  const lastMessage = messages.at(-1);
-  if (options.enabledContextCaching && !!lastMessage) {
-    const cacheControl = buildAnthropicCacheControl(options.cacheTTL);
-    if (typeof lastMessage.content === 'string') {
-      lastMessage.content = [
+  const markMessageCacheControl = (
+    message: Anthropic.Messages.MessageParam | undefined,
+    cacheControl: Anthropic.Messages.CacheControlEphemeral,
+  ): void => {
+    if (!message) return;
+
+    if (typeof message.content === 'string') {
+      message.content = [
         {
           cache_control: cacheControl,
-          text: lastMessage.content as string,
+          text: message.content,
           type: 'text',
         },
       ];
-    } else {
-      const lastContent = lastMessage.content.at(-1);
+      return;
+    }
 
-      if (
-        lastContent &&
-        lastContent.type !== 'thinking' &&
-        lastContent.type !== 'redacted_thinking'
-      ) {
-        lastContent.cache_control = cacheControl;
+    const lastContent = message.content.at(-1);
+    if (
+      lastContent &&
+      lastContent.type !== 'thinking' &&
+      lastContent.type !== 'redacted_thinking'
+    ) {
+      lastContent.cache_control = cacheControl;
+    }
+  };
+
+  const lastMessage = messages.at(-1);
+  if (options.enabledContextCaching && !!lastMessage) {
+    const tailCacheTTL = options.tailCacheTTL ?? options.cacheTTL;
+
+    // Tool-loop continuation: keep the 1h breakpoint on the turn-start user
+    // message (already written at 1h on step 0) and mark only the moving
+    // tool_result tail at 5m. Moving the 1h marker forward to messages.at(-2)
+    // would re-write every intermediate tool_result at 2.0x.
+    if (options.anchorCacheTTL || options.tailCacheTTL) {
+      const isToolResultMessage = (message: Anthropic.Messages.MessageParam | undefined) => {
+        if (!message || message.role !== 'user' || !Array.isArray(message.content)) return false;
+        return message.content.some((part: any) => part?.type === 'tool_result');
+      };
+
+      let anchorIndex = messages.length - 1;
+      let sawToolResult = false;
+      while (anchorIndex >= 0) {
+        const message = messages[anchorIndex];
+        if (isToolResultMessage(message)) {
+          sawToolResult = true;
+          anchorIndex -= 1;
+          continue;
+        }
+        if (message?.role === 'assistant') {
+          anchorIndex -= 1;
+          continue;
+        }
+        break;
+      }
+
+      const turnStartAnchor =
+        sawToolResult &&
+        anchorIndex >= 0 &&
+        messages[anchorIndex]?.role === 'user' &&
+        !isToolResultMessage(messages[anchorIndex])
+          ? messages[anchorIndex]
+          : undefined;
+
+      if (turnStartAnchor && options.anchorCacheTTL) {
+        markMessageCacheControl(
+          turnStartAnchor,
+          buildAnthropicCacheControl(options.anchorCacheTTL),
+        );
       }
     }
+
+    markMessageCacheControl(lastMessage, buildAnthropicCacheControl(tailCacheTTL));
   }
 
   capAnthropicMessageCacheControlBlocks(

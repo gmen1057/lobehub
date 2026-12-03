@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as debugStreamModule from '../../utils/debugStream';
 import officalOpenAIModels from './fixtures/openai-models.json';
-import { LobeOpenAI, params } from './index';
+import { LobeOpenAI, params, supportsOpenAIAdditionalTools } from './index';
 
 // Mock the console.error to avoid polluting test output
 vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -841,6 +841,128 @@ describe('LobeOpenAI', () => {
       const result = params.debug.responses();
       expect(result).toBe(true);
       process.env.DEBUG_OPENAI_RESPONSES = originalEnv;
+    });
+  });
+
+  describe('append-only additional_tools (GPT-6+)', () => {
+    const baseTool = {
+      function: {
+        description: 'Base tool',
+        name: 'base_tool',
+        parameters: { properties: {}, type: 'object' },
+      },
+      type: 'function' as const,
+    };
+    const activatedTool = {
+      function: {
+        description: 'Activated tool',
+        name: 'mcp-arckep-studio-images____create_image',
+        parameters: { properties: {}, type: 'object' },
+      },
+      type: 'function' as const,
+    };
+
+    it('detects GPT-6+ models only', () => {
+      expect(supportsOpenAIAdditionalTools('gpt-6-luna')).toBe(true);
+      expect(supportsOpenAIAdditionalTools('gpt-6.2-sol')).toBe(true);
+      expect(supportsOpenAIAdditionalTools('gpt-6.2-sol-20261117')).toBe(true);
+      expect(supportsOpenAIAdditionalTools('gpt-5.6')).toBe(false);
+      expect(supportsOpenAIAdditionalTools('gpt-5.4')).toBe(false);
+      expect(supportsOpenAIAdditionalTools('gpt-4o')).toBe(false);
+    });
+
+    it('keeps top-level tools stable and replays additional_tools after the activation output', async () => {
+      await instance.chat({
+        additionalTools: [{ afterToolCallId: 'call_activate_1', tools: [activatedTool] }],
+        messages: [
+          { content: 'Activate image tools', role: 'user' },
+          {
+            content: '',
+            role: 'assistant',
+            tool_calls: [
+              {
+                function: { arguments: '{}', name: 'lobe-activator____activateTools' },
+                id: 'call_activate_1',
+                type: 'function',
+              },
+            ],
+          },
+          {
+            content: 'Activated tools',
+            role: 'tool',
+            tool_call_id: 'call_activate_1',
+          },
+        ],
+        model: 'gpt-6.2-sol',
+        operationStartTools: [baseTool],
+        tools: [baseTool, activatedTool],
+      } as any);
+
+      const request = (instance['client'].responses.create as Mock).mock.calls[0][0];
+
+      // Top-level tools must stay byte-identical to the operation-start snapshot.
+      expect(request.tools).toEqual([
+        {
+          description: 'Base tool',
+          name: 'base_tool',
+          parameters: { properties: {}, type: 'object' },
+          strict: false,
+          type: 'function',
+        },
+      ]);
+
+      const outputIndex = request.input.findIndex(
+        (item: any) => item.type === 'function_call_output' && item.call_id === 'call_activate_1',
+      );
+      expect(outputIndex).toBeGreaterThanOrEqual(0);
+      expect(request.input[outputIndex + 1]).toMatchObject({
+        role: 'developer',
+        tools: [
+          expect.objectContaining({
+            name: 'mcp-arckep-studio-images____create_image',
+            type: 'function',
+          }),
+        ],
+        type: 'additional_tools',
+      });
+    });
+
+    it('falls back to the full top-level tools array on unsupported models', () => {
+      const handled = params.responses.handlePayload({
+        additionalTools: [{ afterToolCallId: 'call_activate_1', tools: [activatedTool] }],
+        messages: [{ content: 'Hello', role: 'user' }],
+        model: 'gpt-5.4',
+        operationStartTools: [baseTool],
+        tools: [baseTool, activatedTool],
+      } as any);
+
+      expect(handled.tools).toHaveLength(2);
+      expect(handled).not.toHaveProperty('additionalTools');
+    });
+
+    it('strips internal cache TTL fields before sending provider requests', async () => {
+      const internalFields = {
+        cacheTTLEstimatedInputTokens: 45_000,
+        cacheTTLUserTurnCount: 3,
+      };
+
+      await instance.chat({
+        ...internalFields,
+        messages: [{ content: 'Hello', role: 'user' }],
+        model: 'gpt-6.2-sol',
+      } as any);
+      const responsesRequest = (instance['client'].responses.create as Mock).mock.calls[0][0];
+      expect(responsesRequest).not.toHaveProperty('cacheTTLEstimatedInputTokens');
+      expect(responsesRequest).not.toHaveProperty('cacheTTLUserTurnCount');
+
+      await instance.chat({
+        ...internalFields,
+        messages: [{ content: 'Hello', role: 'user' }],
+        model: 'gpt-4o',
+      } as any);
+      const chatRequest = (instance['client'].chat.completions.create as Mock).mock.calls[0][0];
+      expect(chatRequest).not.toHaveProperty('cacheTTLEstimatedInputTokens');
+      expect(chatRequest).not.toHaveProperty('cacheTTLUserTurnCount');
     });
   });
 });

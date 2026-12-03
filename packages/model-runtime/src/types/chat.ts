@@ -57,10 +57,33 @@ export interface OpenAIChatMessage {
 }
 
 /**
+ * A group of tools activated at a specific point in the conversation.
+ * Used by OpenAI Responses `additional_tools` input items so the top-level
+ * `tools[]` array stays byte-identical for prompt-cache reuse.
+ */
+export interface AdditionalToolGroup {
+  /** Tool result call_id after which this group must be replayed. */
+  afterToolCallId?: string;
+  tools: ChatCompletionTool[];
+}
+
+/**
  * @title Chat Stream Payload
  */
 export interface ChatStreamPayload {
+  /**
+   * Tools activated during the conversation, replayed as append-only
+   * `additional_tools` input items by providers that support them.
+   */
+  additionalTools?: AdditionalToolGroup[];
   apiMode?: 'chatCompletion' | 'responses';
+  /**
+   * Pre-computed Anthropic input-token estimate from aiAgent. Keeps
+   * `topicCacheTtlMs` and the TTL sent to the provider on the same input.
+   */
+  cacheTTLEstimatedInputTokens?: number;
+  /** Real user turns, excluding synthetic repair/force-finish prompts. */
+  cacheTTLUserTurnCount?: number;
   effort?: 'low' | 'medium' | 'high' | 'max';
   /**
    * Enable context caching
@@ -122,6 +145,11 @@ export interface ChatStreamPayload {
    * @title OpenAI image generation size for chat image models
    */
   openaiImageSize?: 'auto' | '1024x1024' | '1024x1536' | '1536x1024';
+  /**
+   * Operation-start top-level tools. Providers with append-only tool support
+   * use this instead of the full `tools` list to keep the prefix stable.
+   */
+  operationStartTools?: ChatCompletionTool[];
   /**
    * @title Penalty coefficient for reducing topic variation in generated text
    * @default 0

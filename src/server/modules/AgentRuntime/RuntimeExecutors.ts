@@ -26,12 +26,15 @@ import { LocalSystemManifest } from '@lobechat/builtin-tool-local-system';
 import { SkillsIdentifier } from '@lobechat/builtin-tool-skills';
 import { TopicReferenceIdentifier } from '@lobechat/builtin-tool-topic-reference';
 import { PROJECT_WORKSPACE_TOOL, TEXT_FILE_TOOL } from '@lobechat/builtin-tools';
+import { LOADING_FLAT } from '@lobechat/const';
 import {
+  type ActivatedStepTool,
   AGENT_DOCUMENT_INJECTION_POSITIONS,
   type AgentContextDocument,
   buildStepSkillDelta,
   buildStepToolDelta,
   extractToolResultImages,
+  generateToolsFromManifest,
   hydrateGroupMessages,
   type LobeToolManifest,
   type OperationToolSet,
@@ -44,7 +47,12 @@ import {
   ToolResolver,
 } from '@lobechat/context-engine';
 import { parse } from '@lobechat/conversation-flow';
-import { type ChatStreamPayload, consumeStreamUntilDone } from '@lobechat/model-runtime';
+import {
+  type AdditionalToolGroup,
+  type ChatStreamPayload,
+  consumeStreamUntilDone,
+  countAnthropicUserTurns,
+} from '@lobechat/model-runtime';
 import {
   chainCompressContext,
   chatHistoryPrompts,
@@ -639,6 +647,222 @@ export const buildToolDiscoveryConfig = (
   return { availableTools };
 };
 
+interface AdditionalToolPlan {
+  groups: AdditionalToolGroup[];
+  /** Tools without a persisted activation anchor; keep them in top-level tools. */
+  unanchoredTools: AdditionalToolGroup['tools'];
+}
+
+interface ToolActivationAnchor {
+  /** Index of the tool/assistantGroup message containing the activation. */
+  index: number;
+  /** Tool call id used to anchor append-only additional_tools replay. */
+  toolCallId: string;
+}
+
+/**
+ * Collect activation anchors from both flat tool rows and the assistantGroup /
+ * supervisor shape produced by call_tools_batch (children[].tools[]).
+ */
+const collectToolActivationAnchors = (
+  messages: any[] | undefined,
+): Map<string, ToolActivationAnchor> => {
+  const anchors = new Map<string, ToolActivationAnchor>();
+
+  const add = (identifier: unknown, toolCallId: unknown, index: number) => {
+    if (typeof identifier !== 'string' || !identifier) return;
+    if (typeof toolCallId !== 'string' || !toolCallId) return;
+    if (!anchors.has(identifier)) anchors.set(identifier, { index, toolCallId });
+  };
+
+  for (const [index, message] of (messages ?? []).entries()) {
+    if (message?.role === 'tool') {
+      const activated = message.pluginState?.activatedTools;
+      if (Array.isArray(activated)) {
+        for (const item of activated) {
+          add(item?.identifier, message.tool_call_id, index);
+        }
+      }
+      continue;
+    }
+
+    if (
+      (message?.role === 'assistantGroup' || message?.role === 'supervisor') &&
+      Array.isArray(message.children)
+    ) {
+      for (const child of message.children) {
+        for (const tool of child?.tools ?? []) {
+          const activated =
+            tool?.result?.state?.activatedTools ?? tool?.result?.pluginState?.activatedTools;
+          if (Array.isArray(activated)) {
+            for (const item of activated) {
+              add(item?.identifier, tool?.id, index);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return anchors;
+};
+
+const parseTimestampMs = (value: unknown): number | undefined => {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  }
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) && ms > 0 ? ms : undefined;
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const asNumber = Number(value);
+    if (Number.isFinite(asNumber) && asNumber > 0) return asNumber;
+    const ms = new Date(value).getTime();
+    return Number.isFinite(ms) && ms > 0 ? ms : undefined;
+  }
+  return undefined;
+};
+
+const getMessageTimestampMs = (message: any, preferCreated: boolean): number | undefined => {
+  if (!message || typeof message !== 'object') return undefined;
+  const primary = preferCreated ? message.createdAt : message.updatedAt;
+  const secondary = preferCreated ? message.updatedAt : message.createdAt;
+  return parseTimestampMs(primary) ?? parseTimestampMs(secondary);
+};
+
+const isLoadingPlaceholder = (message: any): boolean =>
+  message?.role === 'assistant' &&
+  message?.content === LOADING_FLAT &&
+  !(Array.isArray(message.tool_calls) && message.tool_calls.length > 0) &&
+  !(Array.isArray(message.tools) && message.tools.length > 0);
+
+/** Same warm-turn rule as ArckepToolResultTrim: gap from latest prior activity. */
+const isWarmUserTurnAt = (messages: any[], userIndex: number, cacheTtlMs: number): boolean => {
+  const userTs = getMessageTimestampMs(messages[userIndex], true);
+  if (userTs === undefined) return false;
+
+  let maxPrevTs = 0;
+  for (let k = 0; k < userIndex; k++) {
+    const prior = messages[k];
+    if (!prior || prior.role === 'system' || prior.meta?.systemInjection === true) continue;
+    if (isLoadingPlaceholder(prior)) continue;
+    const ts = getMessageTimestampMs(prior, false);
+    if (ts !== undefined && ts > maxPrevTs) maxPrevTs = ts;
+  }
+
+  if (maxPrevTs <= 0) return false;
+  const gap = userTs - maxPrevTs;
+  return gap >= 0 && gap < cacheTtlMs;
+};
+
+/**
+ * True when at least one user turn after the activation anchor was cold. This is
+ * what makes seeded-tool promotion monotonic: once a cold turn promotes a tool
+ * into system, later warm turns must keep it there.
+ */
+const hasColdUserTurnAfter = (
+  messages: any[],
+  anchorIndex: number,
+  cacheTtlMs: number,
+  currentTurnWarm: boolean | undefined,
+): boolean => {
+  const userIndices: number[] = [];
+  for (let i = anchorIndex + 1; i < messages.length; i++) {
+    if (messages[i]?.role === 'user') userIndices.push(i);
+  }
+  if (userIndices.length === 0) return false;
+
+  const currentUserIndex = userIndices.at(-1)!;
+  for (const userIndex of userIndices) {
+    const warm =
+      userIndex === currentUserIndex && typeof currentTurnWarm === 'boolean'
+        ? currentTurnWarm
+        : isWarmUserTurnAt(messages, userIndex, cacheTtlMs);
+    if (!warm) return true;
+  }
+
+  return false;
+};
+
+const isCompressedSummaryContent = (content: unknown): boolean => {
+  if (typeof content === 'string') {
+    return content.startsWith('<compressed_history_summary>');
+  }
+  if (Array.isArray(content)) {
+    return content.some(
+      (part: any) =>
+        part?.type === 'text' &&
+        typeof part.text === 'string' &&
+        part.text.startsWith('<compressed_history_summary>'),
+    );
+  }
+  return false;
+};
+
+const findLastCompressionIndex = (messages: any[]): number => {
+  let last = -1;
+  for (const [index, message] of messages.entries()) {
+    if (message?.role === 'compressedGroup' || isCompressedSummaryContent(message?.content)) {
+      last = index;
+    }
+  }
+  return last;
+};
+
+/**
+ * Build append-only `additional_tools` groups for OpenAI Responses models.
+ * Each group is anchored to the activateTools tool result that introduced the
+ * tools, so replaying the conversation keeps the item in its original position
+ * and preserves the provider prefix cache.
+ */
+const buildAdditionalToolGroups = (
+  messages: any[] | undefined,
+  activatedTools: ActivatedStepTool[],
+  manifestMap: Record<string, LobeToolManifest>,
+  excludeIds: Set<string>,
+): AdditionalToolPlan => {
+  const anchors = collectToolActivationAnchors(messages);
+  const groups = new Map<string, AdditionalToolGroup['tools']>();
+  const unanchoredTools: AdditionalToolGroup['tools'] = [];
+  const seen = new Set<string>();
+
+  for (const tool of activatedTools) {
+    if (excludeIds.has(tool.id) || seen.has(tool.id)) continue;
+
+    const manifest = tool.manifest ?? manifestMap[tool.id];
+    if (!manifest) continue;
+
+    const tools = generateToolsFromManifest(manifest) as AdditionalToolGroup['tools'];
+    if (tools.length === 0) continue;
+
+    seen.add(tool.id);
+
+    const anchor = anchors.get(tool.id)?.toolCallId;
+    if (!anchor) {
+      // Legacy history has no activation anchor. Keep the schema in top-level
+      // tools[] instead of appending a moving additional_tools item every turn.
+      unanchoredTools.push(...tools);
+      continue;
+    }
+
+    const existing = groups.get(anchor);
+    if (existing) {
+      existing.push(...tools);
+    } else {
+      groups.set(anchor, [...tools]);
+    }
+  }
+
+  return {
+    groups: [...groups.entries()].map(([afterToolCallId, tools]) => ({
+      afterToolCallId,
+      tools,
+    })),
+    unanchoredTools,
+  };
+};
+
 const buildUnresolvedToolErrorMessage = (
   unresolvedCall: UnresolvedToolCallItem,
   toolDiscoveryConfig: ReturnType<typeof buildToolDiscoveryConfig>,
@@ -818,9 +1042,69 @@ export const createRuntimeExecutors = (
       stepDelta,
       state.activatedStepTools ?? [],
     );
+    // Operation-start snapshots keep the prompt prefix stable while activateTools
+    // runs mid-turn. Seeded tools are promoted into system (and removed from
+    // <available_tools>) only after a cold turn following their activation; until
+    // then they stay in the same place as on the activation turn.
+    const operationStartResolved = toolResolver.resolve(resolverOperationToolSet, stepDelta, []);
+    const seededActivatedTools = (state.activatedStepTools ?? []).filter(
+      (tool) => tool.seededFromHistory === true,
+    );
+    const activationAnchors = collectToolActivationAnchors(state.messages);
+    const lastCompressionIndex = findLastCompressionIndex(state.messages ?? []);
+    const topicCacheTtlMs = state.metadata?.topicCacheTtlMs ?? 5 * 60 * 1000;
+    const promotedSeededTools: ActivatedStepTool[] = [];
+
+    for (const tool of seededActivatedTools) {
+      const anchor = activationAnchors.get(tool.id);
+      const compressed =
+        !anchor || (lastCompressionIndex >= 0 && anchor.index < lastCompressionIndex);
+      const promoted =
+        compressed ||
+        (anchor
+          ? hasColdUserTurnAfter(
+              state.messages ?? [],
+              anchor.index,
+              topicCacheTtlMs,
+              state.metadata?.topicCacheWarm,
+            )
+          : false);
+
+      if (promoted) promotedSeededTools.push(tool);
+    }
+
+    const systemResolved = toolResolver.resolve(
+      resolverOperationToolSet,
+      stepDelta,
+      promotedSeededTools,
+    );
+    const operationStartActiveIds = [
+      ...new Set([
+        ...operationStartResolved.enabledToolIds,
+        ...promotedSeededTools.map((tool) => tool.id),
+      ]),
+    ];
 
     const tools = resolved.tools.length > 0 ? resolved.tools : undefined;
-    const toolDiscoveryConfig = buildToolDiscoveryConfig(operationToolSet, resolved.enabledToolIds);
+    const toolDiscoveryConfig = buildToolDiscoveryConfig(operationToolSet, operationStartActiveIds);
+    const additionalToolPlan: AdditionalToolPlan =
+      provider === 'openai'
+        ? buildAdditionalToolGroups(
+            state.messages,
+            state.activatedStepTools ?? [],
+            operationToolSet.manifestMap,
+            new Set(operationStartResolved.enabledToolIds),
+          )
+        : { groups: [], unanchoredTools: [] };
+    const operationStartTools = [...operationStartResolved.tools];
+    if (additionalToolPlan.groups.length > 0 && additionalToolPlan.unanchoredTools.length > 0) {
+      const seenToolNames = new Set(operationStartTools.map((tool) => tool.function.name));
+      for (const tool of additionalToolPlan.unanchoredTools) {
+        if (seenToolNames.has(tool.function.name)) continue;
+        seenToolNames.add(tool.function.name);
+        operationStartTools.push(tool);
+      }
+    }
 
     if (stepDelta.activatedTools.length > 0) {
       log(
@@ -1075,8 +1359,8 @@ export const createRuntimeExecutors = (
           toolDiscoveryConfig,
           toolsConfig: {
             ...(disabledToolIdentifiers !== undefined && { disabledToolIdentifiers }),
-            manifests: Object.values(resolved.manifestMap),
-            tools: resolved.enabledToolIds,
+            manifests: Object.values(systemResolved.manifestMap),
+            tools: systemResolved.enabledToolIds,
           },
           // arckep (19.10.2026): картинки из результатов инструментов текущего хода (Figma get_screenshot и т. п.)
           // — моделям со зрением, отдельным user-сообщением после группы tool-сообщений; адрес — подписанная
@@ -1185,6 +1469,7 @@ export const createRuntimeExecutors = (
 
       // Construct ChatStreamPayload
       const stream = ctx.stream ?? true;
+      const isAnthropicFamily = provider === 'anthropic' || model.toLowerCase().includes('claude');
       // arckep: встроенный поиск модели в серверном контуре (REST-движок студии, боты, cron).
       // Клиентский чат включает его через getSearchConfig; здесь те же правила.
       // Keep enabledSearch unchanged on state.forceFinish so the provider tool list (and
@@ -1196,10 +1481,28 @@ export const createRuntimeExecutors = (
       log(`[${operationLogId}] model params: %o`, modelParams);
       let chatPayload = {
         ...(modelParams as unknown as Partial<ChatStreamPayload>),
+        // Anthropic-only cache hints: other providers must not receive these
+        // internal fields in their API payloads.
+        ...(isAnthropicFamily
+          ? {
+              cacheTTLUserTurnCount: countAnthropicUserTurns(state.messages),
+              ...(typeof state.metadata?.cacheTTLEstimatedInputTokens === 'number'
+                ? {
+                    cacheTTLEstimatedInputTokens: state.metadata.cacheTTLEstimatedInputTokens,
+                  }
+                : {}),
+            }
+          : {}),
         messages: processedMessages,
         model,
         stream,
         tools,
+        ...(additionalToolPlan.groups.length > 0
+          ? {
+              additionalTools: additionalToolPlan.groups,
+              operationStartTools,
+            }
+          : {}),
         ...(enabledSearch ? { enabledSearch: true } : {}),
         ...(provider === 'deepseek' && model === 'deepseek-flash'
           ? {
@@ -3348,19 +3651,26 @@ export const createRuntimeExecutors = (
       // а не из базы (как в call_tools_batch), поэтому кладём в pluginState сообщения только сами блоки-картинки,
       // а не весь state инструмента — он бывает большим и раздувает состояние операции.
       const toolImages = extractToolResultImages(executionResult.state);
+      const activatedToolsState = executionResult.state?.activatedTools;
+      const toolPluginState = {
+        ...(toolImages.length > 0
+          ? {
+              content: toolImages.map((image) => ({
+                data: image.url,
+                fileId: image.fileId,
+                mimeType: image.mimeType,
+                type: 'image',
+              })),
+            }
+          : {}),
+        ...(Array.isArray(activatedToolsState) && activatedToolsState.length > 0
+          ? { activatedTools: activatedToolsState }
+          : {}),
+      };
 
       newState.messages.push({
         content: executionResult.content,
-        ...(toolImages.length > 0 && {
-          pluginState: {
-            content: toolImages.map((image) => ({
-              data: image.url,
-              fileId: image.fileId,
-              mimeType: image.mimeType,
-              type: 'image',
-            })),
-          },
-        }),
+        ...(Object.keys(toolPluginState).length > 0 && { pluginState: toolPluginState }),
         role: 'tool',
         tool_call_id: chatToolPayload.id,
       });
@@ -3832,22 +4142,27 @@ export const createRuntimeExecutors = (
       // reload would reintroduce every prior tool dump and discard the exact continuation tail.
       for (const { data, toolCallId } of toolResults) {
         const images = extractToolResultImages(data.state);
+        const activatedTools = Array.isArray(data.state?.activatedTools)
+          ? data.state.activatedTools
+          : [];
+        const pluginState = {
+          ...(images.length
+            ? {
+                content: images.map((image) => ({
+                  type: 'image',
+                  data: image.url,
+                  fileId: image.fileId,
+                  mimeType: image.mimeType,
+                })),
+              }
+            : {}),
+          ...(activatedTools.length > 0 ? { activatedTools } : {}),
+        };
         newState.messages.push({
           role: 'tool',
           tool_call_id: toolCallId,
           content: data.content,
-          ...(images.length
-            ? {
-                pluginState: {
-                  content: images.map((image) => ({
-                    type: 'image',
-                    data: image.url,
-                    fileId: image.fileId,
-                    mimeType: image.mimeType,
-                  })),
-                },
-              }
-            : {}),
+          ...(Object.keys(pluginState).length > 0 ? { pluginState } : {}),
         });
       }
       newState.messages = compactWriterContext(

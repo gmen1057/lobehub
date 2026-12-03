@@ -1409,6 +1409,58 @@ describe('LobeOpenAICompatibleFactory', () => {
         ]);
       });
 
+      it('should not send additional_tools for non-OpenAI Responses providers', async () => {
+        const LobeMockXaiResponses = createOpenAICompatibleRuntime({
+          baseURL: 'https://api.x.ai/v1',
+          chatCompletion: {
+            useResponse: true,
+          },
+          provider: ModelProvider.XAI,
+        });
+
+        const inst = new LobeMockXaiResponses({ apiKey: 'test' });
+        const mockResponsesCreate = vi.spyOn(inst['client'].responses, 'create').mockResolvedValue({
+          tee: () => [
+            new ReadableStream({
+              start(controller) {
+                controller.close();
+              },
+            }),
+            new ReadableStream({
+              start(controller) {
+                controller.close();
+              },
+            }),
+          ],
+        } as any);
+
+        await inst.chat({
+          additionalTools: [
+            {
+              afterToolCallId: 'call_1',
+              tools: [
+                {
+                  function: {
+                    description: 'Activated tool',
+                    name: 'activated_tool',
+                    parameters: { properties: {}, type: 'object' },
+                  },
+                  type: 'function' as const,
+                },
+              ],
+            },
+          ],
+          messages: [{ content: 'hi', role: 'user' }],
+          model: 'grok-4',
+          tools: [],
+        } as any);
+
+        expect(mockResponsesCreate).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(mockResponsesCreate.mock.calls[0][0].input)).not.toContain(
+          'additional_tools',
+        );
+      });
+
       it('should default strict to false on Responses API tools in generateObjectWithTools when responses.defaultToolStrict is false while preserving explicit strict: true', async () => {
         const LobeMockProviderUseResponses = createOpenAICompatibleRuntime({
           baseURL: 'https://api.test.com/v1',

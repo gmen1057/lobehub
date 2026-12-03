@@ -1,3 +1,4 @@
+import { ARCKEP_FIGMA_PLAYBOOK_PROMPT } from '@lobechat/prompts';
 import type { BuiltinServerRuntimeOutput } from '@lobechat/types';
 
 import type { ActivatedToolInfo, ActivateSkillParams, ActivateToolsParams } from '../types';
@@ -86,13 +87,30 @@ export class ActivatorExecutionRuntime {
       // arckep (18.10.2026): инструкция плагина (systemRole) и описания функций сюда не копируются —
       // после подключения они приходят модели в системной части и схемах функций, а копия в ответе
       // оставалась в переписке и оплачивалась в каждом следующем сообщении (16 тыс. знаков у «Мои сайты»).
+      // arckep (03.12.2026): systemRole теперь приходит именно здесь, в хвосте tool-результата. Это
+      // позволяет не менять верхний system-промпт посреди хода (и не сбрасывать префиксный кэш);
+      // на следующем холодном ходе инструкция поднимется в system, а этот результат сожмётся.
       if (activatedTools.length > 0) {
         parts.push(
-          'Activated tools (their functions are now available as native function calls — call them directly, their instructions are in your system context):',
+          'Activated tools (their functions are now available as native function calls — call them directly):',
         );
         for (const manifest of manifests) {
           const names = manifest.apiDescriptions.map((api) => api.name).join(', ');
           parts.push(`- ${manifest.name} (${manifest.identifier})${names ? `: ${names}` : ''}`);
+        }
+
+        const instructionBlocks = manifests
+          .filter((manifest) => manifest.systemRole?.trim())
+          .map(
+            (manifest) =>
+              `<tool_instructions identifier="${manifest.identifier}">\n${manifest.systemRole!.trim()}\n</tool_instructions>`,
+          );
+        if (instructionBlocks.length > 0) {
+          parts.push(`\nTool instructions (now active):\n${instructionBlocks.join('\n')}`);
+        }
+
+        if (manifests.some((manifest) => manifest.identifier === 'mcp-arckep-figma')) {
+          parts.push(`\n${ARCKEP_FIGMA_PLAYBOOK_PROMPT}`);
         }
       }
 

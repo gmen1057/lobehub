@@ -1205,6 +1205,54 @@ describe('anthropicHelpers', () => {
       ]);
     });
 
+    it('should anchor 1h on the turn-start user message and omit it when no user anchor exists', async () => {
+      const toolCall = {
+        content: '',
+        role: 'assistant' as const,
+        tool_calls: [
+          {
+            function: { arguments: '{}', name: 'readKnowledge' },
+            id: 'toolu_1',
+            type: 'function' as const,
+          },
+        ],
+      };
+      const toolResult = {
+        content: 'tool output',
+        role: 'tool' as const,
+        tool_call_id: 'toolu_1',
+      };
+
+      const withUser = await buildAnthropicMessages(
+        [{ content: 'Start', role: 'user' }, toolCall, toolResult],
+        {
+          anchorCacheTTL: '1h',
+          cacheTTL: '1h',
+          enabledContextCaching: true,
+          tailCacheTTL: '5m',
+        },
+      );
+
+      expect(withUser[0].content).toEqual([
+        { cache_control: { ttl: '1h', type: 'ephemeral' }, text: 'Start', type: 'text' },
+      ]);
+      expect((withUser.at(-1)!.content as any[])[0].cache_control).toEqual({
+        type: 'ephemeral',
+      });
+
+      const withoutUser = await buildAnthropicMessages([toolCall, toolResult], {
+        anchorCacheTTL: '1h',
+        cacheTTL: '1h',
+        enabledContextCaching: true,
+        tailCacheTTL: '5m',
+      });
+
+      expect((withoutUser[0].content as any[]).some((block) => block?.cache_control)).toBe(false);
+      expect((withoutUser.at(-1)!.content as any[])[0].cache_control).toEqual({
+        type: 'ephemeral',
+      });
+    });
+
     it('should omit ttl for cacheTTL: "5m" and emit no cache_control when enabledContextCaching is false', async () => {
       const messages: OpenAIChatMessage[] = [{ content: 'Hello', role: 'user' }];
 

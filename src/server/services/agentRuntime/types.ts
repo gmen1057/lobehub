@@ -131,6 +131,7 @@ export interface OperationCreationParams {
   agentConfig?: any;
   appContext: {
     agentId?: string;
+    cacheTTLEstimatedInputTokens?: number;
     dynamicSystemAppend?: string;
     groupId?: string | null;
     studioTextFileCheckpoint?: { documentId: string; part: number; status: string };

@@ -39,6 +39,7 @@ import { LOADING_FLAT } from '@lobechat/const';
 import type { LobeToolManifest, ToolSource } from '@lobechat/context-engine';
 import { SkillEngine } from '@lobechat/context-engine';
 import type { LobeChatDatabase } from '@lobechat/database';
+import { resolveTopicCacheTtlMs } from '@lobechat/model-runtime';
 import { FILE_PREVIEW_CHARS, type LayoutInfo } from '@lobechat/prompts';
 import type {
   ChatTopicBotContext,
@@ -142,6 +143,13 @@ const log = debug('lobe-server:ai-agent-service');
 export const DEFAULT_CHAT_MAX_STEPS = 100;
 export const LONG_CONTEXT_CACHE_TTL_THRESHOLD_TOKENS = 30_000;
 export const IMAGE_TOKEN_ESTIMATE = 1_600; // Matches IMAGE_TOKEN_ESTIMATE in model-runtime resolveCacheTTL.ts
+
+// Inline data URIs (base64 images/files) must not count as prompt text: a single
+// screenshot can otherwise add hundreds of thousands of fake tokens and trigger
+// the Anthropic 1h cache upgrade.
+const INLINE_BASE64_DATA_URI_RE = /data:[^\s"']*?;base64,[A-Za-z0-9+/=]+/g;
+const neutralizeInlineBase64 = (text: string): string =>
+  text.replaceAll(INLINE_BASE64_DATA_URI_RE, '[inline-base64]');
 
 interface FileAttachmentContentLike {
   content?: string | null;
@@ -2292,23 +2300,31 @@ export class AiAgentService {
     const operationId = `op_${timestamp}_${resolvedAgentId}_${topicId}_${nanoid(8)}`;
 
     const isAnthropicFamily = provider === 'anthropic' || model.toLowerCase().includes('claude');
-    let isLongContextAnthropic = false;
+    let estimatedAnthropicInputTokens: number | undefined;
     if (isAnthropicFamily) {
       let estimatedInputTokens =
         (workspaceSnapshot?.pinnedTokens ?? 0) +
         (workspaceSnapshot?.indexBlock
-          ? estimateWorkspaceTokens(workspaceSnapshot.indexBlock)
+          ? estimateWorkspaceTokens(neutralizeInlineBase64(workspaceSnapshot.indexBlock))
           : 0) +
-        (agentConfig.systemRole ? estimateWorkspaceTokens(agentConfig.systemRole) : 0) +
-        (dynamicSystemAppend ? estimateWorkspaceTokens(dynamicSystemAppend) : 0) +
-        (tools?.length ? estimateWorkspaceTokens(JSON.stringify(tools)) : 0);
+        (agentConfig.systemRole
+          ? estimateWorkspaceTokens(neutralizeInlineBase64(agentConfig.systemRole))
+          : 0) +
+        (dynamicSystemAppend
+          ? estimateWorkspaceTokens(neutralizeInlineBase64(dynamicSystemAppend))
+          : 0) +
+        (tools?.length
+          ? estimateWorkspaceTokens(neutralizeInlineBase64(JSON.stringify(tools)))
+          : 0);
 
       for (const m of allMessages) {
         if (estimatedInputTokens >= LONG_CONTEXT_CACHE_TTL_THRESHOLD_TOKENS) break;
         if (!m) continue;
         let contentImageCount = 0;
         if (typeof m.content === 'string') {
-          if (m.content) estimatedInputTokens += estimateWorkspaceTokens(m.content);
+          if (m.content) {
+            estimatedInputTokens += estimateWorkspaceTokens(neutralizeInlineBase64(m.content));
+          }
         } else if (Array.isArray(m.content)) {
           for (const part of m.content) {
             if (!part || typeof part !== 'object') continue;
@@ -2317,15 +2333,21 @@ export class AiAgentService {
               estimatedInputTokens += IMAGE_TOKEN_ESTIMATE;
               contentImageCount += 1;
             } else if (typeof part.text === 'string' && part.text) {
-              estimatedInputTokens += estimateWorkspaceTokens(part.text);
+              estimatedInputTokens += estimateWorkspaceTokens(neutralizeInlineBase64(part.text));
             } else if (typeof part.thinking === 'string' && part.thinking) {
-              estimatedInputTokens += estimateWorkspaceTokens(part.thinking);
+              estimatedInputTokens += estimateWorkspaceTokens(
+                neutralizeInlineBase64(part.thinking),
+              );
             } else {
-              estimatedInputTokens += estimateWorkspaceTokens(JSON.stringify(part));
+              estimatedInputTokens += estimateWorkspaceTokens(
+                neutralizeInlineBase64(JSON.stringify(part)),
+              );
             }
           }
         } else if (m.content) {
-          estimatedInputTokens += estimateWorkspaceTokens(JSON.stringify(m.content));
+          estimatedInputTokens += estimateWorkspaceTokens(
+            neutralizeInlineBase64(JSON.stringify(m.content)),
+          );
         }
         if (contentImageCount === 0 && Array.isArray(m.imageList) && m.imageList.length > 0) {
           estimatedInputTokens += m.imageList.length * IMAGE_TOKEN_ESTIMATE;
@@ -2334,18 +2356,26 @@ export class AiAgentService {
           for (const f of m.fileList) {
             if (typeof f?.content === 'string' && f.content) {
               estimatedInputTokens += estimateWorkspaceTokens(
-                f.content.slice(0, FILE_PREVIEW_CHARS),
+                neutralizeInlineBase64(f.content.slice(0, FILE_PREVIEW_CHARS)),
               );
             }
           }
         }
         if (Array.isArray(m.tools)) {
-          estimatedInputTokens += estimateWorkspaceTokens(JSON.stringify(m.tools));
+          estimatedInputTokens += estimateWorkspaceTokens(
+            neutralizeInlineBase64(JSON.stringify(m.tools)),
+          );
         }
       }
-      isLongContextAnthropic = estimatedInputTokens >= LONG_CONTEXT_CACHE_TTL_THRESHOLD_TOKENS;
+      estimatedAnthropicInputTokens = estimatedInputTokens;
     }
-    const topicCacheTtlMs = isLongContextAnthropic ? 60 * 60 * 1000 : 5 * 60 * 1000;
+    const topicCacheTtlMs = resolveTopicCacheTtlMs({
+      estimatedInputTokens: estimatedAnthropicInputTokens,
+      messages: allMessages as any,
+      model,
+      provider,
+      tools,
+    });
     const priorMessages = resume ? historyMessages.slice(0, -1) : historyMessages;
     let lastActivityMs = 0;
     for (const m of priorMessages) {
@@ -2473,6 +2503,9 @@ export class AiAgentService {
           topicCacheWarm,
           topicId,
           trigger,
+          ...(estimatedAnthropicInputTokens !== undefined
+            ? { cacheTTLEstimatedInputTokens: estimatedAnthropicInputTokens }
+            : {}),
           ...(workspaceActive ? { workspaceActive: true } : {}),
           workspaceIndexBlock:
             workspaceActive && workspaceSnapshot?.indexBlock

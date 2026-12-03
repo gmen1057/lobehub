@@ -47,4 +47,29 @@ describe('availability-scoped activation', () => {
     expect(result.content).toContain('create_image');
     expect(markActivated).toHaveBeenCalledExactlyOnceWith([images]);
   });
+
+  it('delivers systemRole and the Figma playbook in the activation result tail', async () => {
+    const runtime = new ActivatorExecutionRuntime({
+      service: {
+        getActivatedToolIds: () => [],
+        getToolManifests: async () => [
+          {
+            apiDescriptions: [{ description: 'Read a frame', name: 'get_design_context' }],
+            identifier: 'mcp-arckep-figma',
+            name: 'Figma',
+            systemRole: 'Use get_design_context before generating code.',
+          },
+        ],
+        markActivated: vi.fn(),
+      },
+    });
+
+    const result = await runtime.activateTools({ identifiers: ['mcp-arckep-figma'] });
+
+    expect(result.success).toBe(true);
+    expect(result.content).toContain(
+      '<tool_instructions identifier="mcp-arckep-figma">\nUse get_design_context before generating code.\n</tool_instructions>',
+    );
+    expect(result.content).toContain('<figma_playbook>');
+  });
 });

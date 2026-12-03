@@ -79,6 +79,26 @@ const supportsFlexTier = (model: string) => {
   return flexSupportedModels.some((supportedModel) => model.startsWith(supportedModel));
 };
 
+/**
+ * OpenAI Responses models that support append-only `additional_tools` input items.
+ * GPT-6+ can add tool schemas without rewriting the top-level `tools[]` prefix.
+ */
+export const supportsOpenAIAdditionalTools = (model: string): boolean =>
+  /^gpt-6(?:\D|$)/.test(model);
+
+const excludeAdditionalTools = (
+  tools: ChatStreamPayload['tools'],
+  additionalTools: ChatStreamPayload['additionalTools'],
+) => {
+  if (!additionalTools?.length) return tools;
+
+  const additionalNames = new Set(
+    additionalTools.flatMap((group) => group.tools.map((tool) => tool.function.name)),
+  );
+
+  return tools?.filter((tool) => !additionalNames.has(tool.function.name));
+};
+
 export const params = {
   baseURL: 'https://api.openai.com/v1',
   chatCompletion: {
@@ -86,7 +106,16 @@ export const params = {
     // user 53, 2026-09-05). Send images as data URLs instead.
     forceImageBase64: true,
     handlePayload: (payload) => {
-      const { enabledSearch, model, openaiImageQuality, openaiImageSize, tools, ...rest } = payload;
+      const {
+        additionalTools: _additionalTools,
+        operationStartTools: _operationStartTools,
+        enabledSearch,
+        model,
+        openaiImageQuality,
+        openaiImageSize,
+        tools,
+        ...rest
+      } = payload;
       const openAIImageTools = mergeOpenAIImageGenerationTool({
         model,
         openaiImageQuality,
@@ -105,7 +134,15 @@ export const params = {
       }
 
       if (prunePrefixes.some((prefix) => model.startsWith(prefix))) {
-        return pruneReasoningPayload(payload) as any;
+        return pruneReasoningPayload({
+          ...rest,
+          apiMode: payload.apiMode,
+          enabledSearch,
+          model,
+          openaiImageQuality,
+          openaiImageSize,
+          tools,
+        }) as any;
       }
 
       if (model.includes('-search-')) {
@@ -151,6 +188,8 @@ export const params = {
     defaultToolStrict: false,
     handlePayload: (payload) => {
       const {
+        additionalTools,
+        operationStartTools,
         enabledSearch,
         model,
         tools,
@@ -159,11 +198,16 @@ export const params = {
         openaiImageSize,
         ...rest
       } = payload;
+      const useAdditionalTools =
+        supportsOpenAIAdditionalTools(model) && (additionalTools?.length ?? 0) > 0;
+      const topLevelTools = useAdditionalTools
+        ? (operationStartTools ?? excludeAdditionalTools(tools, additionalTools))
+        : tools;
       const openAIImageTools = mergeOpenAIImageGenerationTool({
         model,
         openaiImageQuality,
         openaiImageSize,
-        tools,
+        tools: topLevelTools,
       });
 
       const openaiTools = enabledSearch
@@ -199,6 +243,7 @@ export const params = {
         }
         return pruneReasoningPayload({
           ...rest,
+          ...(useAdditionalTools ? { additionalTools } : {}),
           model,
           reasoning,
           // The factory otherwise lets the stale top-level value override normalization.
@@ -214,6 +259,7 @@ export const params = {
 
       return {
         ...rest,
+        ...(useAdditionalTools ? { additionalTools } : {}),
         model,
         ...(enableServiceTierFlex && supportsFlexTier(model) && { service_tier: 'flex' }),
         stream: payload.stream ?? true,

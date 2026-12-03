@@ -6,6 +6,7 @@ import {
   DEFAULT_CACHE_TTL_MS,
   IMAGE_EQUIV_CHARS,
   LONG_CACHE_TTL_MS,
+  LONG_CACHE_TTL_THRESHOLD_MS,
   MAX_OLD_TOOL_ARGUMENTS_CHARS,
   MAX_OLD_TOOL_CONTENT_CHARS,
   MIN_ARTIFACT_BODY_TO_COMPACT,
@@ -520,6 +521,123 @@ describe('ArckepToolResultTrimProcessor', () => {
       expect(out.messages[4].content).toBe(chartsSkillBody);
       // Latest call to Artifacts (in Turn 2, >3 turns ago, 12 KB) is 100% untouched!
       expect(out.messages[7].content).toBe(artifactsSkillBody);
+    });
+  });
+
+  describe('Rule 4b: lobe-activator / activateTools', () => {
+    const activationBody = `Activated tools:\n${'I'.repeat(12_000)}`;
+    const activationPair = (params: {
+      assistantId: string;
+      content?: string;
+      toolCallId: string;
+      toolMsgId: string;
+    }) =>
+      makeToolPair({
+        apiName: 'activateTools',
+        args: { identifiers: ['mcp-arckep-studio-images'] },
+        assistantId: params.assistantId,
+        content: params.content ?? activationBody,
+        identifier: 'lobe-activator',
+        pluginState: {
+          activatedTools: [{ identifier: 'mcp-arckep-studio-images', name: 'Images' }],
+        },
+        toolCallId: params.toolCallId,
+        toolMsgId: params.toolMsgId,
+      });
+
+    it('compacts old activateTools instructions on a cold cache and keeps them on a warm cache', async () => {
+      const t0 = 1_760_000_000_000;
+      const messages = [
+        { content: 'u1', createdAt: t0, id: 'u1', role: 'user' },
+        ...activationPair({
+          assistantId: 'a1',
+          toolCallId: 'tc-act-1',
+          toolMsgId: 't-act-1',
+        }).map((message) => ({ ...message, createdAt: t0 + 1000 })),
+        { content: 'u2', createdAt: t0 + 60_000, id: 'u2', role: 'user' },
+        { content: 'a2', createdAt: t0 + 61_000, id: 'a2', role: 'assistant' },
+        { content: 'u3', createdAt: t0 + 120_000, id: 'u3', role: 'user' },
+        { content: 'a3', createdAt: t0 + 121_000, id: 'a3', role: 'assistant' },
+        { content: 'u4', createdAt: t0 + 180_000, id: 'u4', role: 'user' },
+        { content: 'a4', createdAt: t0 + 181_000, id: 'a4', role: 'assistant' },
+        { content: 'u5', createdAt: t0 + 240_000, id: 'u5', role: 'user' },
+      ];
+
+      const coldOut = await new ArckepToolResultTrimProcessor({ cacheWarm: false }).process(
+        makeContext(messages),
+      );
+      expect(coldOut.messages[2].content).toBe(
+        'Tools activated earlier: mcp-arckep-studio-images. Full instructions were applied at activation; current tool schemas are available in tools[].',
+      );
+
+      const warmOut = await new ArckepToolResultTrimProcessor({ cacheWarm: true }).process(
+        makeContext(messages),
+      );
+      expect(warmOut.messages[2].content).toBe(activationBody);
+    });
+
+    it('keeps activateTools compacted on a warm turn after a cold turn compacted it', async () => {
+      const t0 = 1_760_000_000_000;
+      const coldTurnTs = t0 + 180_000 + 600_000;
+      const warmTurnTs = coldTurnTs + 60_000;
+      const messages = [
+        { content: 'u1', createdAt: t0, id: 'u1', role: 'user' },
+        ...activationPair({
+          assistantId: 'a1',
+          toolCallId: 'tc-act-1',
+          toolMsgId: 't-act-1',
+        }).map((message) => ({ ...message, createdAt: t0 + 1000 })),
+        { content: 'u2', createdAt: t0 + 60_000, id: 'u2', role: 'user' },
+        { content: 'a2', createdAt: t0 + 61_000, id: 'a2', role: 'assistant' },
+        { content: 'u3', createdAt: t0 + 120_000, id: 'u3', role: 'user' },
+        { content: 'a3', createdAt: t0 + 121_000, id: 'a3', role: 'assistant' },
+        { content: 'u4', createdAt: t0 + 180_000, id: 'u4', role: 'user' },
+        { content: 'a4', createdAt: t0 + 181_000, id: 'a4', role: 'assistant' },
+        // Cold turn: 10 minutes after the previous activity.
+        { content: 'u5', createdAt: coldTurnTs, id: 'u5', role: 'user' },
+        { content: 'a5', createdAt: coldTurnTs + 1000, id: 'a5', role: 'assistant' },
+        // Warm follow-up: must not re-expand the activation payload.
+        { content: 'u6', createdAt: warmTurnTs, id: 'u6', role: 'user' },
+      ];
+
+      const coldOut = await new ArckepToolResultTrimProcessor().process(
+        makeContext(messages.slice(0, 11)),
+      );
+      expect(coldOut.metadata.arckepToolResultTrim?.cacheWarm).toBe(false);
+      expect(coldOut.messages[2].content).toBe(
+        'Tools activated earlier: mcp-arckep-studio-images. Full instructions were applied at activation; current tool schemas are available in tools[].',
+      );
+
+      const out = await new ArckepToolResultTrimProcessor().process(makeContext(messages));
+
+      expect(out.metadata.arckepToolResultTrim?.cacheWarm).toBe(true);
+      expect(out.messages[2].content).toBe(coldOut.messages[2].content);
+    });
+
+    it('collapses an earlier activation when the same tool is activated again later', async () => {
+      const messages = [
+        { content: 'u1', id: 'u1', role: 'user' },
+        ...activationPair({ assistantId: 'a1', toolCallId: 'tc-act-1', toolMsgId: 't-act-1' }),
+        { content: 'u2', id: 'u2', role: 'user' },
+        ...activationPair({
+          assistantId: 'a2',
+          content: 'Activated again',
+          toolCallId: 'tc-act-2',
+          toolMsgId: 't-act-2',
+        }),
+        { content: 'u3', id: 'u3', role: 'user' },
+        { content: 'u4', id: 'u4', role: 'user' },
+        { content: 'u5', id: 'u5', role: 'user' },
+      ];
+
+      const out = await new ArckepToolResultTrimProcessor({ cacheWarm: false }).process(
+        makeContext(messages),
+      );
+
+      expect(out.messages[2].content).toBe(
+        'Tools activated earlier: mcp-arckep-studio-images. A newer activation result is retained later in the conversation.',
+      );
+      expect(out.messages[5].content).toBe('Activated again');
     });
   });
 
@@ -1219,6 +1337,16 @@ describe('ArckepToolResultTrimProcessor', () => {
         cacheWarm: true,
       }).process(makeContext(midPrefixMessages));
       expect((oneHourOut.messages.find((m) => m.id === 't2')?.content as string).length).toBe(
+        48_000,
+      );
+
+      // 30m (OpenAI GPT-5.6+/GPT-6) is also a long paid-write cache now.
+      expect(LONG_CACHE_TTL_THRESHOLD_MS).toBe(30 * 60 * 1000);
+      const thirtyMinOut = await new ArckepToolResultTrimProcessor({
+        cacheTtlMs: LONG_CACHE_TTL_THRESHOLD_MS,
+        cacheWarm: true,
+      }).process(makeContext(midPrefixMessages));
+      expect((thirtyMinOut.messages.find((m) => m.id === 't2')?.content as string).length).toBe(
         48_000,
       );
 
