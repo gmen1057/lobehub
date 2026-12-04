@@ -932,6 +932,7 @@ describe('CompressionRepository', () => {
         expect(groups[0].createdAt.getTime()).toBe(t1.getTime());
         expect(groups[0].createdAt.getTime()).toBeLessThan(tActive.getTime());
         expect(groups[0].metadata).toEqual({
+          compressionCount: 1,
           compressionStrategy: 'summarize',
           endMessageId: 'roll-2',
           originalMessageCount: 2,
@@ -1007,6 +1008,7 @@ describe('CompressionRepository', () => {
         expect(groups[0].content).toBe('Summary pass 2 (consolidated)');
         expect(groups[0].createdAt.getTime()).toBe(t1.getTime());
         expect(groups[0].metadata).toEqual({
+          compressionCount: 2,
           compressionStrategy: 'summarize',
           endMessageId: 'rc-4',
           originalMessageCount: 4,
@@ -1030,6 +1032,48 @@ describe('CompressionRepository', () => {
         expect((await compressionRepo.getUncompressedMessages(topicId)).map((m) => m.id)).toEqual([
           'rc-5',
         ]);
+      });
+
+      it('counts every compression in the rolling group metadata (Arckep: long-chat hint)', async () => {
+        await serverDB.insert(messages).values(
+          [1, 2, 3, 4].map((n) => ({
+            content: `M${n}`,
+            createdAt: new Date(`2025-01-01T10:0${n}:00Z`),
+            id: `cnt-${n}`,
+            role: n % 2 ? ('user' as const) : ('assistant' as const),
+            topicId,
+            userId,
+          })),
+        );
+
+        const pass = (messageIds: string[]) =>
+          compressionRepo.upsertRollingCompressionGroup({
+            content: `Summary ${messageIds.join(',')}`,
+            messageIds,
+            metadata: {},
+            topicId,
+          });
+        const count = async () =>
+          (await compressionRepo.getCompressionGroups(topicId))[0].metadata?.compressionCount;
+
+        const groupId = await pass(['cnt-1']);
+        expect(await count()).toBe(1);
+        await pass(['cnt-2']);
+        await pass(['cnt-3']);
+        expect(await count()).toBe(3);
+
+        // A stored counter is trusted; a broken one counts as a single compression.
+        const storeCount = (compressionCount: unknown) =>
+          serverDB
+            .update(messageGroups)
+            .set({ description: JSON.stringify({ compressionCount }) })
+            .where(eq(messageGroups.id, groupId));
+        await storeCount(7);
+        await pass(['cnt-4']);
+        expect(await count()).toBe(8);
+        await storeCount(0);
+        await pass([]);
+        expect(await count()).toBe(2);
       });
 
       it('consolidates a legacy 3-group topic into 1 group with zero ON DELETE CASCADE losses, preserving favorite/pinnedMessages and fileList', async () => {
@@ -1196,6 +1240,7 @@ describe('CompressionRepository', () => {
         expect(groupsAfter[0].createdAt.getTime()).toBe(times[0].getTime());
         expect(groupsAfter[0].createdAt.getTime()).toBeLessThan(times[8].getTime());
         expect(groupsAfter[0].metadata).toEqual({
+          compressionCount: 4,
           compressionStrategy: 'summarize',
           endMessageId: 'leg-8',
           originalMessageCount: 8,
@@ -1296,6 +1341,7 @@ describe('CompressionRepository', () => {
         const groups = await compressionRepo.getCompressionGroups(topicId);
         expect(groups).toHaveLength(1);
         expect(groups[0].metadata).toEqual({
+          compressionCount: 3,
           compressionStrategy: 'summarize',
           endMessageId: 'iso-2',
           originalMessageCount: 2,
