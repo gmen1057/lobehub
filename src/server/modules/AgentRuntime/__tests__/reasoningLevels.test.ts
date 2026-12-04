@@ -223,6 +223,18 @@ describe('resolveReasoningProfile (arckep: ступени модели)', () => 
     });
     expect(resolveReasoningAuto('minimax/minimax-m3.1-flash', 'openrouter', {})).toBe('medium');
 
+    for (const id of ['minimax/minimax-m4', 'minimax/minimax-m4-20261203']) {
+      const m4Profile = resolveReasoningProfile(id, 'openrouter', []);
+      expect(m4Profile, id).toEqual({
+        kind: 'reasoningEffort',
+        levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+      });
+      expect(resolveReasoningAuto(id, 'openrouter', {}), id).toBe('high');
+      expect(snapReasoningLevel('none', m4Profile!.levels), id).toBe('low');
+      expect(snapReasoningLevel('minimal', m4Profile!.levels), id).toBe('low');
+      expect(reasoningCallParams(m4Profile!, 'high'), id).toEqual({ reasoning_effort: 'high' });
+    }
+
     expect(resolveReasoningProfile('moonshotai/kimi-k3.1-pro', 'openrouter', [])).toEqual({
       kind: 'reasoningEffort',
       levels: ['low', 'high', 'max'],
