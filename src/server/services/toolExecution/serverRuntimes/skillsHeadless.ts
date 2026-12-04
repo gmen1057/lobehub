@@ -121,7 +121,7 @@ export class HeadlessSkillRuntimeService implements SkillRuntimeService {
     const [first, ...rest] = resolved as ResolvedSkillFiles[];
     if (first.identifier === RemotionVideoIdentifier) {
       // Навык Remotion Video работает в видеопесочнице `arckep-remotion-v2` (`/workspace/project`), а его
-      // 81 справочник читается моделью через `readReference` бесплатно — не копируем мегабайты документации в ящик.
+      // 51 справочник читается моделью через `readReference` бесплатно — не копируем мегабайты документации в ящик.
       this.remotionActive = true;
       return sandbox.runCommand(command, { cwd: '/workspace/project', template: 'remotion' });
     }
