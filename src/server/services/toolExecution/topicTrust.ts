@@ -30,6 +30,11 @@ export const CONFIRMATION_TTL_MS = 15 * 60 * 1000;
 /** Старше этого (от создания или решения) записи убираются при следующем запросе */
 const CONFIRMATION_KEEP_MS = 24 * 60 * 60 * 1000;
 const SUMMARY_LIMIT = 300;
+/**
+ * Сводка записи в репозиторий длиннее обычной: человек должен видеть, ЧТО уходит в GitHub/GitLab
+ * (начало текста и его полный размер), а не только адрес. Студия режет `summary` карточки на 600 знаках.
+ */
+const REPO_WRITE_SUMMARY_LIMIT = 560;
 
 export const ARCKEP_GITHUB_CONNECTOR_ID = 'mcp-arckep-github';
 export const ARCKEP_GITLAB_CONNECTOR_ID = 'mcp-arckep-gitlab';
@@ -513,11 +518,23 @@ const isCiWorkflowPath = (rawPath: string): boolean => {
 };
 
 /**
- * Человеческое описание пишущего вызова GitHub/GitLab для карточки `ARCKEP_CONFIRM` (до 300 знаков).
+ * Начало длинного текста для карточки подтверждения. Обрезанный текст помечается полным размером ПЕРЕД цитатой,
+ * чтобы пометка не потерялась при общей обрезке сводки: человек видит, что подтверждает текст целиком не прочитав.
+ */
+const previewText = (value: unknown, limit: number): string | undefined => {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  const flat = value.replaceAll(/\s+/g, ' ').trim();
+  if (flat.length <= limit) return `«${flat}»`;
+  return `(всего знаков: ${value.length}) «${flat.slice(0, limit)}…»`;
+};
+
+/**
+ * Человеческое описание пишущего вызова GitHub/GitLab для карточки `ARCKEP_CONFIRM` (до 560 знаков).
  * Целевые координаты (репозиторий/проект, ветка или `head -> base` / `source_branch -> target_branch`,
  * путь файла с пометкой `[CI workflow]` для `.github/workflows/` и `.gitlab-ci.yml`, номер/заголовок)
  * всегда ставятся в самом начале с жёсткими лимитами, чтобы длинный `content` или `message` никогда не
- * вытеснил адрес записи за границу 300 знаков.
+ * вытеснил адрес записи за границу сводки. Затем — начало текста комментария/описания и содержимого файла
+ * с полным размером, чтобы подтверждение не было «вслепую».
  */
 export const summarizeRepoWriteCall = (
   identifier: string,
@@ -597,7 +614,7 @@ export const summarizeRepoWriteCall = (
     used.add('draft');
   }
 
-  const commitMessage = cleanField(args.message, 60) ?? cleanField(args.commit_message, 60);
+  const commitMessage = cleanField(args.message, 100) ?? cleanField(args.commit_message, 100);
   if (commitMessage) {
     parts.push(`коммит «${commitMessage}»`);
     used.add('message');
@@ -620,11 +637,22 @@ export const summarizeRepoWriteCall = (
     }
   }
 
-  const body = cleanField(args.body, 60) ?? cleanField(args.description, 60);
+  const body = previewText(args.body, 200) ?? previewText(args.description, 200);
   if (body) {
-    parts.push(`«${body}»`);
+    parts.push(body);
     used.add('body');
     used.add('description');
+  }
+
+  if (typeof args.content === 'string') {
+    const lines =
+      args.content.length === 0 ? 0 : args.content.replace(/\n$/, '').split('\n').length;
+    const preview = previewText(args.content, 120);
+    parts.push(
+      preview
+        ? `содержимое (строк: ${lines}, знаков: ${args.content.length}): ${preview.replace(/^\(всего знаков: \d+\) /, '')}`
+        : 'пустой файл',
+    );
   }
 
   for (const key of Object.keys(args)) {
@@ -635,9 +663,9 @@ export const summarizeRepoWriteCall = (
   }
 
   if (parts.length === 0) {
-    return oneLine(`${identifier}/${apiName || 'unknown'}`, SUMMARY_LIMIT);
+    return oneLine(`${identifier}/${apiName || 'unknown'}`, REPO_WRITE_SUMMARY_LIMIT);
   }
-  return oneLine(parts.join(', '), SUMMARY_LIMIT);
+  return oneLine(parts.join(', '), REPO_WRITE_SUMMARY_LIMIT);
 };
 
 type ConfirmationKind = 'page' | 'paid' | 'repo_write';

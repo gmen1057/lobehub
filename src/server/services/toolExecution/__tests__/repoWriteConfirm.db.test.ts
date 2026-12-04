@@ -136,14 +136,48 @@ describe('summarizeRepoWriteCall (приоритет адреса записи �
       repo: 'acme/platform',
     });
 
-    expect(summary.length).toBeLessThanOrEqual(300);
+    expect(summary.length).toBeLessThanOrEqual(560);
     expect(summary).not.toContain('\n');
     expect(
       summary.startsWith(
         'acme/platform, ветка main, файл .github/workflows/deploy.yml [CI workflow]',
       ),
     ).toBe(true);
-    expect(summary).not.toContain('echo secret');
+    // Человек видит размер и начало содержимого, а не подтверждает файл вслепую
+    expect(summary).toContain(
+      'содержимое (строк: 201, знаков: 3413): «name: deploy run: echo secret',
+    );
+  });
+
+  it('показывает текст комментария/описания и содержимое файла: короткое — целиком, длинное — с полным размером', () => {
+    const shortFile = summarizeRepoWriteCall(ARCKEP_GITHUB_CONNECTOR_ID, 'upsert_file', {
+      branch: 'main',
+      content: 'export const token = process.env.X;\n',
+      message: 'fix typo',
+      path: 'src/auth.ts',
+      repo: 'acme/app',
+    });
+    expect(shortFile).toBe(
+      'acme/app, ветка main, файл src/auth.ts, коммит «fix typo», содержимое (строк: 1, знаков: 36): «export const token = process.env.X;»',
+    );
+
+    const longComment = summarizeRepoWriteCall(ARCKEP_GITHUB_CONNECTOR_ID, 'add_comment', {
+      body: `Спасибо, посмотрю. ${'секрет '.repeat(100)}`,
+      number: 7,
+      repo: 'acme/app',
+    });
+    expect(
+      longComment.startsWith('acme/app, #7, (всего знаков: 719) «Спасибо, посмотрю. секрет'),
+    ).toBe(true);
+    expect(longComment.endsWith('…»')).toBe(true);
+
+    const emptyFile = summarizeRepoWriteCall(ARCKEP_GITLAB_CONNECTOR_ID, 'upsert_file', {
+      branch: 'main',
+      content: '',
+      path: '.keep',
+      project: 'corp/api',
+    });
+    expect(emptyFile).toBe('corp/api, ветка main, файл .keep, пустой файл');
   });
 
   it('подсвечивает [CI workflow] для .gitlab-ci.yml (включая ведущие слеши/подпапки) и не метит обычные файлы', () => {
@@ -190,7 +224,8 @@ describe('summarizeRepoWriteCall (приоритет адреса записи �
     expect(
       pr.startsWith('acme/studio, feat/github-mcp -> main, «Подключить GitHub», черновик'),
     ).toBe(true);
-    expect(pr.length).toBeLessThanOrEqual(300);
+    expect(pr).toContain('(всего знаков: 760) «Подробное описание');
+    expect(pr.length).toBeLessThanOrEqual(560);
 
     const mr = summarizeRepoWriteCall(ARCKEP_GITLAB_CONNECTOR_ID, 'create_merge_request', {
       description: 'Описание MR '.repeat(40),
@@ -200,7 +235,7 @@ describe('summarizeRepoWriteCall (приоритет адреса записи �
       title: 'Починить вход',
     });
     expect(mr.startsWith('corp/api, fix/auth -> develop, «Починить вход»')).toBe(true);
-    expect(mr.length).toBeLessThanOrEqual(300);
+    expect(mr.length).toBeLessThanOrEqual(560);
 
     const branch = summarizeRepoWriteCall(ARCKEP_GITLAB_CONNECTOR_ID, 'create_branch', {
       branch: 'hotfix/1',
@@ -225,7 +260,7 @@ describe('summarizeRepoWriteCall (приоритет адреса записи �
     expect(comment).toBe('acme/studio, #108, «Проверено»');
   });
 
-  it('при экстремально длинных repo/branch/path всё равно сохраняет [CI workflow] внутри лимита 300 знаков', () => {
+  it('при экстремально длинных repo/branch/path всё равно сохраняет [CI workflow] внутри лимита 560 знаков', () => {
     const summary = summarizeRepoWriteCall(ARCKEP_GITHUB_CONNECTOR_ID, 'upsert_file', {
       branch: 'b'.repeat(150),
       content: 'c'.repeat(5000),
@@ -233,7 +268,7 @@ describe('summarizeRepoWriteCall (приоритет адреса записи �
       path: `${'a'.repeat(120)}/.github/workflows/prod.yml`,
       repo: 'r'.repeat(150),
     });
-    expect(summary.length).toBeLessThanOrEqual(300);
+    expect(summary.length).toBeLessThanOrEqual(560);
     expect(summary).toContain('[CI workflow]');
   });
 });

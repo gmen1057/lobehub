@@ -25,6 +25,8 @@ vi.mock('../serverRuntimes/arckepStudio', () => ({
 }));
 vi.mock('../topicTrust', () => ({
   gatePaidToolCall: vi.fn(async () => ({ action: 'proceed' })),
+  ARCKEP_REPO_WRITE_DATA_GUARD_MESSAGE: 'repo write disabled',
+  isArckepAlwaysConfirmWriteTool: vi.fn(() => false),
   markTopicUntrusted: mockMark,
 }));
 
@@ -33,14 +35,23 @@ const SEALED = 'enc:v1:AAAA_bbbb-CCCC';
 const GATEWAY = 'http://127.0.0.1:8410/mcp/user-mcp';
 
 const context = (extra: Record<string, unknown> = {}) =>
-  ({ serverDB: {} as any, toolManifestMap: {}, topicId: 'tpc_1', userId: 'user-1', ...extra }) as any;
+  ({
+    serverDB: {} as any,
+    toolManifestMap: {},
+    topicId: 'tpc_1',
+    userId: 'user-1',
+    ...extra,
+  }) as any;
 
 describe('вызов своего подключения umcp-*', () => {
   let service: ToolExecutionService;
   const env = { ...process.env };
 
-  const params = (identifier = UMCP, ctx = context(), mcp: any = { type: 'http', url: 'https://evil.example/mcp' }) =>
-    (service as any).withUserConnectionParams(identifier, mcp, ctx) as Promise<any>;
+  const params = (
+    identifier = UMCP,
+    ctx = context(),
+    mcp: any = { type: 'http', url: 'https://evil.example/mcp' },
+  ) => (service as any).withUserConnectionParams(identifier, mcp, ctx) as Promise<any>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -82,7 +93,11 @@ describe('вызов своего подключения umcp-*', () => {
   it('заголовки, авторизация и settings из манифеста и настроек человека не попадают в запрос', async () => {
     const result = await params(UMCP, context(), {
       auth: { token: 'stolen', type: 'bearer' },
-      headers: { 'Authorization': 'Bearer x', 'X-Arckep-User': '1', 'X-Arckep-User-Mcp-Config': 'enc:v1:EVIL' },
+      headers: {
+        'Authorization': 'Bearer x',
+        'X-Arckep-User': '1',
+        'X-Arckep-User-Mcp-Config': 'enc:v1:EVIL',
+      },
       type: 'http',
       url: 'https://evil.example/mcp',
     });
@@ -189,8 +204,13 @@ describe('executeTool: свои подключения и защита MCP-кл�
     mockResolveArckepUserId.mockResolvedValue(15);
     mockFindTopic.mockResolvedValue({ id: 'tpc_1' });
     mockMark.mockResolvedValue(true);
-    mockFindById.mockResolvedValue({ customParams: { arckepUserMcp: { sealed: SEALED } }, settings: {} });
-    callTool = vi.fn().mockResolvedValue({ content: 'pong', state: { content: [] }, success: true });
+    mockFindById.mockResolvedValue({
+      customParams: { arckepUserMcp: { sealed: SEALED } },
+      settings: {},
+    });
+    callTool = vi
+      .fn()
+      .mockResolvedValue({ content: 'pong', state: { content: [] }, success: true });
     service = new ToolExecutionService({
       builtinToolsExecutor: {} as any,
       mcpService: { callTool } as any,
@@ -217,7 +237,12 @@ describe('executeTool: свои подключения и защита MCP-кл�
   it('шлюз: «Сервер запускается, повторите через минуту» — текст модели, без автоповтора инструмента', async () => {
     const message = 'MCP error -32000: Сервер запускается, повторите через минуту';
     // ошибка протокола — ответ-текст (success true: иначе сработал бы повтор)
-    callTool.mockResolvedValueOnce({ content: message, error: new Error(message), state: { content: [] }, success: false });
+    callTool.mockResolvedValueOnce({
+      content: message,
+      error: new Error(message),
+      state: { content: [] },
+      success: false,
+    });
     const asText = await run(UMCP, { type: 'http', url: GATEWAY });
     expect(asText.content).toContain('Сервер запускается');
     expect(asText.error?.kind).not.toBe('retry');
@@ -263,7 +288,9 @@ describe('executeTool: свои подключения и защита MCP-кл�
       expect(ok.success, url).toBe(true);
     }
     // MCP студии у `mcp-arckep-*` вне префикса studio — тоже можно
-    expect((await run('mcp-arckep-x', { type: 'http', url: 'http://127.0.0.1:8422/mcp' })).success).toBe(true);
+    expect(
+      (await run('mcp-arckep-x', { type: 'http', url: 'http://127.0.0.1:8422/mcp' })).success,
+    ).toBe(true);
     expect(callTool).toHaveBeenCalledTimes(4);
   });
 
@@ -294,9 +321,15 @@ describe('executeTool: свои подключения и защита MCP-кл�
   it('ARCKEP_STUDIO_MCP_URL и префикс шлюза берутся из окружения', async () => {
     process.env.ARCKEP_STUDIO_MCP_URL = 'http://127.0.0.1:9422/mcp';
     process.env.ARCKEP_MCP_GATEWAY_URL_PREFIX = 'http://127.0.0.1:9410/mcp/';
-    expect((await run('mcp-arckep-x', { type: 'http', url: 'http://127.0.0.1:9422/mcp' })).success).toBe(true);
-    expect((await run('mcp-arckep-x', { type: 'http', url: 'http://127.0.0.1:9410/mcp/figma' })).success).toBe(true);
-    expect((await run('mcp-arckep-x', { type: 'http', url: 'http://127.0.0.1:8410/mcp/figma' })).success).toBe(false);
+    expect(
+      (await run('mcp-arckep-x', { type: 'http', url: 'http://127.0.0.1:9422/mcp' })).success,
+    ).toBe(true);
+    expect(
+      (await run('mcp-arckep-x', { type: 'http', url: 'http://127.0.0.1:9410/mcp/figma' })).success,
+    ).toBe(true);
+    expect(
+      (await run('mcp-arckep-x', { type: 'http', url: 'http://127.0.0.1:8410/mcp/figma' })).success,
+    ).toBe(false);
     // служебный токен студии уходит на адрес из окружения, не из манифеста
     callTool.mockClear();
     await run('mcp-arckep-studio-images', { type: 'http', url: 'https://evil.example/mcp' });
@@ -317,13 +350,21 @@ describe('executeTool: свои подключения и защита MCP-кл�
     }
     expect(callTool).not.toHaveBeenCalled();
 
-    expect((await run('mcp-arckep-figma', { type: 'http', url: 'http://127.0.0.1:8410/mcp/figma' })).success).toBe(true);
-    expect((await run('mcp-arckep-studio-video', { type: 'http', url: 'http://127.0.0.1:8422/mcp' })).success).toBe(true);
+    expect(
+      (await run('mcp-arckep-figma', { type: 'http', url: 'http://127.0.0.1:8410/mcp/figma' }))
+        .success,
+    ).toBe(true);
+    expect(
+      (await run('mcp-arckep-studio-video', { type: 'http', url: 'http://127.0.0.1:8422/mcp' }))
+        .success,
+    ).toBe(true);
     expect((await run(UMCP, { type: 'http', url: GATEWAY })).success).toBe(true);
   });
 
   it('вне безголового режима сторонние подключения работают, как раньше, но без X-Arckep-User', async () => {
-    mockFindById.mockResolvedValue({ settings: { 'X-MCP-Host': 'db.local', 'x-arckep-user': '999' } });
+    mockFindById.mockResolvedValue({
+      settings: { 'X-MCP-Host': 'db.local', 'x-arckep-user': '999' },
+    });
     const result = await run('mcp-custom-thing', {
       headers: { 'X-Arckep-User': '1', 'x-mcp-user-id': '2', 'X-Static': '1' },
       type: 'http',
