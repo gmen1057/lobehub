@@ -37,7 +37,11 @@ export const PUBLIC_SETTING_KEYS = new Set([
 ]);
 export const SECRET_SETTING_KEYS = new Set(['X-MCP-Password']);
 
-const SINGLE_SECRET_CONNECTOR_IDS = new Set(['mcp-arckep-figma', 'mcp-arckep-google-sheets']);
+const SINGLE_SECRET_CONNECTOR_IDS = new Set([
+  'mcp-arckep-figma',
+  'mcp-arckep-github',
+  'mcp-arckep-google-sheets',
+]);
 
 export interface ConnectorSummary {
   description: string;

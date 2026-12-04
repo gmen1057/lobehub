@@ -29,6 +29,8 @@ export interface ToolExecutionContext {
   studioTextFileRequestId?: string;
   /** Task ID when executing within the Task system */
   taskId?: string;
+  /** SubAgent / isolated thread ID when executing outside the main topic stream */
+  threadId?: string;
   toolCallId?: string;
   toolManifestMap: Record<string, LobeToolManifest>;
   /**
@@ -37,6 +39,8 @@ export interface ToolExecutionContext {
    */
   toolResultMaxLength?: number;
   topicId?: string;
+  /** Execution trigger source (e.g. 'cron' | 'bot' | 'chat' | 'api' | 'task') */
+  trigger?: string;
   userId?: string;
   workspaceDataGuardReady?: boolean;
 }
