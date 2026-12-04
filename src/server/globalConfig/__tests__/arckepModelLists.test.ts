@@ -199,6 +199,7 @@ describe('ARCKEP_STUDIO_MODEL_LISTS', () => {
       ['gemini-4-neon', 'google'],
       ['claude-fable-5-2', 'anthropic'],
       ['tencent/hy4', 'openrouter'],
+      ['minimax/minimax-m4', 'openrouter'],
       ['gpt-6.2-sol', 'openai'],
       ['gpt-6.2-astra', 'openai'],
       ['gpt-6.1-sol', 'openai'],
@@ -262,10 +263,30 @@ describe('ARCKEP_STUDIO_MODEL_LISTS', () => {
     const kimiK31Pro = LOBE_DEFAULT_MODEL_LIST.find(
       (item) => item.providerId === 'openrouter' && item.id === 'moonshotai/kimi-k3.1-pro',
     );
+    const minimaxM4 = LOBE_DEFAULT_MODEL_LIST.find(
+      (item) => item.providerId === 'openrouter' && item.id === 'minimax/minimax-m4',
+    );
+    const minimaxM31Flash = LOBE_DEFAULT_MODEL_LIST.find(
+      (item) => item.providerId === 'openrouter' && item.id === 'minimax/minimax-m3.1-flash',
+    );
     const qwenOmni = LOBE_DEFAULT_MODEL_LIST.find(
       (item) => item.providerId === 'qwen' && item.id === 'qwen3.8-omni-flash',
     );
     expect(kimiK31Pro?.abilities.video).toBe(true);
+    expect(minimaxM4).toMatchObject({
+      abilities: {
+        functionCall: true,
+        reasoning: true,
+        search: false,
+        structuredOutput: true,
+        video: true,
+        vision: true,
+      },
+      contextWindowTokens: 1_000_000,
+      displayName: 'MiniMax M4',
+      maxOutput: 524_288,
+    });
+    expect(minimaxM31Flash?.enabled).toBe(true);
     expect(qwenOmni?.abilities.video).toBe(true);
 
     // Studio textInput/textOutput rates win over stale upstream rates while keeping non-chat cards intact

@@ -28,7 +28,7 @@ export interface ArckepStudioReasoningSpec {
   levels: readonly ArckepReasoningLevel[];
 }
 
-export const ARCKEP_STUDIO_MODEL_COUNT = 34;
+export const ARCKEP_STUDIO_MODEL_COUNT = 35;
 
 export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, AIChatModelCard[]> = {
   anthropic: [
@@ -736,6 +736,30 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, AIChatMod
       },
       type: 'chat',
     },
+    {
+      abilities: {
+        functionCall: true,
+        reasoning: true,
+        search: false,
+        structuredOutput: true,
+        video: true,
+        vision: true,
+      },
+      contextWindowTokens: 1_000_000,
+      description:
+        'MiniMax M4 — флагман 2.74T: агентный код, финансовая аналитика, 1M контекст, картинки и видео на входе',
+      displayName: 'MiniMax M4',
+      enabled: true,
+      id: 'minimax/minimax-m4',
+      maxOutput: 524_288,
+      pricing: {
+        units: [
+          { name: 'textInput', rate: 0.8, strategy: 'fixed', unit: 'millionTokens' },
+          { name: 'textOutput', rate: 3.1, strategy: 'fixed', unit: 'millionTokens' },
+        ],
+      },
+      type: 'chat',
+    },
   ],
   qwen: [
     {
@@ -972,6 +996,7 @@ export const ARCKEP_STUDIO_CHAT_MODEL_STRINGS: Record<ArckepStudioProviderId, re
     '+xiaomi/mimo-v2.6-flash=MiMo V2.6 Flash<1048576:fc>',
     '+tencent/hy4=Hunyuan 4<1048576:fc:vision:reasoning>',
     '+amazon/ergo-1.0=Amazon Ergo<1048576:fc:reasoning>',
+    '+minimax/minimax-m4=MiniMax M4<1000000:fc:vision:reasoning>',
   ],
   qwen: [
     '+qwen4-max=Qwen4 Max<1000000:fc:vision:reasoning>',
@@ -1068,6 +1093,11 @@ export const ARCKEP_STUDIO_REASONING_SPECS: Record<
     },
     'minimax/minimax-m3.1-flash': {
       auto: 'medium',
+      kind: 'reasoningEffort',
+      levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    },
+    'minimax/minimax-m4': {
+      auto: 'high',
       kind: 'reasoningEffort',
       levels: ['low', 'medium', 'high', 'xhigh', 'max'],
     },
