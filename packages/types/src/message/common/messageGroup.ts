@@ -1,4 +1,3 @@
-
 /**
  * Message group type
  * - parallel: multi-model parallel conversations
@@ -17,6 +16,12 @@ export type IMessageGroupType = (typeof MessageGroupType)[keyof typeof MessageGr
 export interface CompressionGroupMetadata {
   compressedAt?: string;
   compressedTokenCount?: number;
+  /**
+   * Arckep: how many times this topic's history has been compressed (manual compact + auto).
+   * The rolling group is reused, so the group count no longer tells it; Image Studio shows the
+   * "long chat" hint from 3 compressions (FLOWS chat-engine § 2г).
+   */
+  compressionCount?: number;
   // Compression info
   compressionStrategy?: 'summarize';
 

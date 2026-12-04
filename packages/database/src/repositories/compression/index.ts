@@ -26,6 +26,20 @@ export interface CompressionGroupResult {
 }
 
 /**
+ * Arckep: compressions recorded in a group's stored metadata (`compressionCount`, default 1).
+ * Image Studio's backend reads the same rule straight from `message_groups.description`.
+ */
+const storedCompressionCount = (description: string | null): number => {
+  if (!description) return 1;
+  try {
+    const count = (JSON.parse(description) as CompressionGroupMetadata).compressionCount;
+    return typeof count === 'number' && Number.isInteger(count) && count > 0 ? count : 1;
+  } catch {
+    return 1;
+  }
+};
+
+/**
  * Compression Repository - handles message compression operations
  */
 export class CompressionRepository {
@@ -110,6 +124,13 @@ export class CompressionRepository {
       let targetGroupId: string;
       let existingDescription: string | null = null;
       let supersededIds: string[] = [];
+      // Arckep: compressions before this one. A group without a counter stands for one compression
+      // (legacy stacked groups were one per compression; a rolling group from before the counter
+      // existed is counted once — the true number is unknown).
+      const previousCompressions = existingGroups.reduce(
+        (total, group) => total + storedCompressionCount(group.description),
+        0,
+      );
 
       if (existingGroups.length > 0) {
         targetGroupId = existingGroups[0].id;
@@ -186,6 +207,7 @@ export class CompressionRepository {
         ...metadata,
         compressionStrategy:
           metadata.compressionStrategy ?? existingMetadata.compressionStrategy ?? 'summarize',
+        compressionCount: previousCompressions + 1,
         endMessageId: endMessageId ?? metadata.endMessageId,
         originalMessageCount: totalCount,
         startMessageId: startMessageId ?? metadata.startMessageId,
