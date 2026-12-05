@@ -1,5 +1,6 @@
 // @vitest-environment node
 /* eslint-disable unicorn/text-encoding-identifier-case */
+import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
@@ -21,9 +22,11 @@ const mocks = vi.hoisted(() => ({
   agentDelete: vi.fn(),
   cleanupAgentWorkspaceBeforeDelete: vi.fn(),
   coreDeleteFile: vi.fn(),
+  coreDeleteFiles: vi.fn(),
   createAgentKnowledgeBase: vi.fn(),
   deleteAgentKnowledgeBase: vi.fn(),
   fileModelDelete: vi.fn(),
+  fileModelDeleteChunks: vi.fn(),
   findWorkspaceFileReferences: vi.fn(),
   hasAnyPermission: vi.fn(async () => true),
   kbModelDelete: vi.fn(),
@@ -60,6 +63,7 @@ vi.mock('@/database/models/rbac', () => ({
 vi.mock('@/server/services/file', () => ({
   FileService: class {
     deleteFile = mocks.coreDeleteFile;
+    deleteFiles = mocks.coreDeleteFiles;
     getFullFileUrl = async (url: string) => `https://s3.example.test/${url}`;
   },
 }));
@@ -68,6 +72,7 @@ vi.mock('@/database/models/file', () => ({
     checkHash = vi.fn(async () => ({ isExist: false }));
     create = vi.fn(async (rec: any) => ({ id: 'file_created', ...rec }));
     delete = mocks.fileModelDelete;
+    deleteFileChunks = mocks.fileModelDeleteChunks;
   },
 }));
 vi.mock('@/database/models/document', () => ({
@@ -182,6 +187,46 @@ const sampleFile = {
   updatedAt: '2026-11-23T10:00:00.000Z',
   updatedBy: 'user' as const,
   userSummary: null,
+};
+
+/**
+ * The transaction `safeDeleteFiles` opens on a mocked database. Its first SELECT is the
+ * `FOR UPDATE` lock on the owner's rows; the later ones (rows left for a hash / a key) find nothing.
+ */
+const buildFileDeleteTransaction = (lockedRows: Array<Record<string, unknown>>) => {
+  const events: string[] = [];
+  const selectWhere: unknown[] = [];
+  const deleteWhere = vi.fn(async (_condition: unknown): Promise<unknown> => undefined);
+  let selectCount = 0;
+
+  const tx: any = {
+    delete: vi.fn(() => ({
+      where: (condition: unknown) => {
+        events.push('delete');
+        return deleteWhere(condition);
+      },
+    })),
+    select: vi.fn(() => {
+      const rows = selectCount === 0 ? lockedRows : [];
+      selectCount += 1;
+      const chain: any = Promise.resolve(rows);
+      chain.for = (mode: string) => {
+        events.push(`lock:${mode}`);
+        return Promise.resolve(rows);
+      };
+      chain.from = () => chain;
+      chain.orderBy = () => chain;
+      chain.where = (condition: unknown) => {
+        selectWhere.push(condition);
+        return chain;
+      };
+      return chain;
+    }),
+  };
+
+  const transaction = vi.fn(async (run: (trx: any) => Promise<unknown>) => run(tx));
+
+  return { deleteWhere, events, selectWhere, transaction, tx };
 };
 
 const buildOpenApiApp = (authenticatedUserId: string | null = 'user_1') => {
@@ -345,6 +390,32 @@ describe('OpenAPI Agent Workspace Routes & Protective Invariants (1A-3)', () => 
           path: 'docs/spec.pdf',
         }),
       );
+
+      // A retried registration of the same upload: the existing file comes back marked as replayed.
+      mocks.store.registerUploadedFile.mockResolvedValue({
+        budget: sampleBudget,
+        deleted: false,
+        file: { ...sampleFile, kind: 'document', path: 'docs/spec.pdf', ragEnabled: true },
+        replayed: true,
+      });
+      const replayRes = await app.request('/api/v1/agents/agt_1/workspace/files', {
+        body: JSON.stringify({
+          enableRag: true,
+          fileId: 'file_pdf_retry',
+          kind: 'document',
+          mimeType: 'application/pdf',
+          path: 'docs/spec.pdf',
+        }),
+        headers: { 'Content-Type': 'application/json' },
+        method: 'POST',
+      });
+      expect(replayRes.status).toBe(200);
+      expect((await replayRes.json()).data).toEqual({
+        budget: sampleBudget,
+        deleted: false,
+        file: { ...sampleFile, kind: 'document', path: 'docs/spec.pdf', ragEnabled: true },
+        replayed: true,
+      });
 
       mocks.store.updateFileMetadata.mockResolvedValue({
         budget: sampleBudget,
@@ -794,17 +865,20 @@ describe('OpenAPI Agent Workspace Routes & Protective Invariants (1A-3)', () => 
 
   describe('3. FileUploadService, KnowledgeBaseService & ArckepController guards (B-1)', () => {
     it('FileUploadService.deleteFile returns ConflictError (409) BEFORE touching S3 when referenced in workspace tables', async () => {
+      const fileRecord = {
+        fileHash: null,
+        fileType: 'text/markdown',
+        id: 'file_ws',
+        name: 'AGENTS.md',
+        size: 10,
+        url: 'files/user_1/project-workspace/agt_1/wsf_1/r1.bin',
+        userId: 'user_1',
+      };
+      const deleteTx = buildFileDeleteTransaction([fileRecord]);
       const mockDb: any = {
         query: {
           files: {
-            findFirst: async () => ({
-              fileType: 'text/markdown',
-              id: 'file_ws',
-              name: 'AGENTS.md',
-              size: 10,
-              url: 'files/user_1/project-workspace/agt_1/wsf_1/r1.bin',
-              userId: 'user_1',
-            }),
+            findFirst: async () => fileRecord,
           },
         },
         select: () => ({
@@ -812,6 +886,7 @@ describe('OpenAPI Agent Workspace Routes & Protective Invariants (1A-3)', () => 
             where: () => ({}),
           }),
         }),
+        transaction: deleteTx.transaction,
       };
 
       mocks.findWorkspaceFileReferences.mockResolvedValue({
@@ -823,8 +898,114 @@ describe('OpenAPI Agent Workspace Routes & Protective Invariants (1A-3)', () => 
       await expect(fileSvc.deleteFile('file_ws')).rejects.toMatchObject({
         name: 'ConflictError',
       });
+      // The reference check runs inside the delete transaction, after the row lock.
+      expect(deleteTx.transaction).toHaveBeenCalledTimes(1);
+      expect(deleteTx.events).toEqual(['lock:update']);
+      expect(mocks.findWorkspaceFileReferences).toHaveBeenCalledWith(deleteTx.tx, ['file_ws']);
+      expect(deleteTx.tx.delete).not.toHaveBeenCalled();
+      expect(mocks.fileModelDeleteChunks).not.toHaveBeenCalled();
       expect(mocks.coreDeleteFile).not.toHaveBeenCalled();
+      expect(mocks.coreDeleteFiles).not.toHaveBeenCalled();
       expect(mocks.fileModelDelete).not.toHaveBeenCalled();
+    });
+
+    it('DELETE /files/:id answers 409 and leaves S3 alone when the row delete hits a foreign key (23503)', async () => {
+      const fileRecord = {
+        fileHash: null,
+        fileType: 'text/markdown',
+        id: 'file_ws',
+        name: 'passport.md',
+        size: 21_586,
+        url: 'uploads/2026-11-16/passport.md',
+        userId: 'user_1',
+      };
+      const deleteTx = buildFileDeleteTransaction([fileRecord]);
+      dbHolder.currentDb = {
+        query: {
+          files: {
+            findFirst: async () => fileRecord,
+          },
+        },
+        select: () => ({
+          from: () => ({
+            where: () => ({}),
+          }),
+        }),
+        transaction: deleteTx.transaction,
+      };
+
+      // The check saw no reference (a registration committed right after it), so the row
+      // delete is what runs into the project revision that now points at the file.
+      mocks.findWorkspaceFileReferences.mockResolvedValue({ referenced: false, sources: [] });
+      deleteTx.deleteWhere.mockRejectedValueOnce(
+        new DrizzleQueryError(
+          'delete from "files" where ("files"."id" in ($1) and "files"."user_id" = $2)',
+          ['file_ws', 'user_1'],
+          Object.assign(
+            new Error(
+              'update or delete on table "files" violates foreign key constraint "project_file_revisions_file_id_files_id_fk" on table "project_file_revisions"',
+            ),
+            { code: '23503', constraint: 'project_file_revisions_file_id_files_id_fk' },
+          ),
+        ),
+      );
+
+      const app = buildOpenApiApp();
+      const res = await app.request('/api/v1/files/file_ws', { method: 'DELETE' });
+
+      expect(res.status).toBe(409);
+      expect(deleteTx.events).toEqual(['lock:update', 'delete']);
+      expect(mocks.findWorkspaceFileReferences).toHaveBeenCalledWith(deleteTx.tx, ['file_ws']);
+      expect(mocks.coreDeleteFile).not.toHaveBeenCalled();
+      expect(mocks.coreDeleteFiles).not.toHaveBeenCalled();
+      expect(mocks.fileModelDelete).not.toHaveBeenCalled();
+    });
+
+    it('FileUploadService.deleteFile deletes the row of its actual owner under a global permission and removes the S3 object only after the row', async () => {
+      const fileRecord = {
+        fileHash: null,
+        fileType: 'application/pdf',
+        id: 'file_other',
+        name: 'report.pdf',
+        size: 100,
+        url: 'uploads/2026-11-24/report.pdf',
+        userId: 'user_owner',
+      };
+      const deleteTx = buildFileDeleteTransaction([fileRecord]);
+      const mockDb: any = {
+        query: {
+          files: {
+            findFirst: async () => fileRecord,
+          },
+        },
+        select: () => ({
+          from: () => ({
+            where: () => ({}),
+          }),
+        }),
+        transaction: deleteTx.transaction,
+      };
+
+      mocks.findWorkspaceFileReferences.mockResolvedValue({ referenced: false, sources: [] });
+      mocks.coreDeleteFile.mockImplementation(async () => {
+        deleteTx.events.push('s3');
+      });
+
+      // hasAnyPermission is granted for every scope, so the caller acts with the global permission.
+      const fileSvc = new FileUploadService(mockDb, 'user_admin');
+      await fileSvc.deleteFile('file_other');
+
+      expect(deleteTx.events).toEqual(['lock:update', 'delete', 's3']);
+      expect(mocks.coreDeleteFile).toHaveBeenCalledTimes(1);
+      expect(mocks.coreDeleteFile).toHaveBeenCalledWith('uploads/2026-11-24/report.pdf');
+      expect(mocks.fileModelDeleteChunks).toHaveBeenCalledWith(deleteTx.tx, ['file_other']);
+      expect(mocks.fileModelDelete).not.toHaveBeenCalled();
+
+      const dialect = new PgDialect();
+      const lockQuery = dialect.sqlToQuery(deleteTx.selectWhere[0] as any);
+      expect(lockQuery.params).toEqual(['file_other', 'user_owner']);
+      const deleteQuery = dialect.sqlToQuery(deleteTx.deleteWhere.mock.calls[0]![0] as any);
+      expect(deleteQuery.params).toEqual(['file_other', 'user_owner']);
     });
 
     it('FileUploadService blocks direct upload, add, remove, move, and updateFile against project_workspace knowledge bases', async () => {
@@ -1067,6 +1248,16 @@ describe('OpenAPI Agent Workspace Routes & Protective Invariants (1A-3)', () => 
       expect(mocks.store.rejectProposal).not.toHaveBeenCalled();
 
       // 3. deleteFile on a referenced workspace file STILL unconditionally returns 409 Conflict before S3!
+      const referencedFile = {
+        fileHash: null,
+        fileType: 'text/markdown',
+        id: 'file_ws',
+        name: 'AGENTS.md',
+        size: 10,
+        url: 'files/user_1/project-workspace/agt_1/wsf_1/r1.bin',
+        userId: 'user_1',
+      };
+      const fileRefDeleteTx = buildFileDeleteTransaction([referencedFile]);
       const fileRefDb: any = {
         insert: () => ({
           values: () => ({
@@ -1075,14 +1266,7 @@ describe('OpenAPI Agent Workspace Routes & Protective Invariants (1A-3)', () => 
         }),
         query: {
           files: {
-            findFirst: async () => ({
-              fileType: 'text/markdown',
-              id: 'file_ws',
-              name: 'AGENTS.md',
-              size: 10,
-              url: 'files/user_1/project-workspace/agt_1/wsf_1/r1.bin',
-              userId: 'user_1',
-            }),
+            findFirst: async () => referencedFile,
             findMany: async () => [{ id: 'file_1' }],
           },
           knowledgeBases: {
@@ -1102,6 +1286,7 @@ describe('OpenAPI Agent Workspace Routes & Protective Invariants (1A-3)', () => 
             where: async () => [{ count: 1 }],
           }),
         }),
+        transaction: fileRefDeleteTx.transaction,
       };
 
       mocks.findWorkspaceFileReferences.mockResolvedValue({
@@ -1112,7 +1297,12 @@ describe('OpenAPI Agent Workspace Routes & Protective Invariants (1A-3)', () => 
       await expect(fileSvc.deleteFile('file_ws')).rejects.toMatchObject({
         name: 'ConflictError',
       });
+      expect(mocks.findWorkspaceFileReferences).toHaveBeenCalledWith(fileRefDeleteTx.tx, [
+        'file_ws',
+      ]);
+      expect(fileRefDeleteTx.tx.delete).not.toHaveBeenCalled();
       expect(mocks.coreDeleteFile).not.toHaveBeenCalled();
+      expect(mocks.coreDeleteFiles).not.toHaveBeenCalled();
 
       // 4. Legacy KB operations do NOT fail with 409 when ARCKEP_WORKSPACE_ENABLED=0
       const addRes = await fileSvc.addFilesToKnowledgeBase('kb_managed', { fileIds: ['file_1'] });

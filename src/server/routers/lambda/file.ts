@@ -3,17 +3,18 @@ import { z } from 'zod';
 
 import { businessFileUploadCheck } from '@/business/server/lambda-routers/file';
 import { checkFileStorageUsage } from '@/business/server/trpc-middlewares/lambda';
-import { serverDBEnv } from '@/config/db';
 import { AsyncTaskModel } from '@/database/models/asyncTask';
 import { ChunkModel } from '@/database/models/chunk';
 import { DocumentModel } from '@/database/models/document';
 import { FileModel } from '@/database/models/file';
 import { KnowledgeRepo } from '@/database/repositories/knowledge';
+import type { LobeChatDatabase } from '@/database/type';
 import { appEnv } from '@/envs/app';
 import { authedProcedure, router } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { DocumentService } from '@/server/services/document';
 import { FileService } from '@/server/services/file';
+import { FileDeleteConflictError, safeDeleteFiles } from '@/server/services/file/safeDelete';
 import { AsyncTaskStatus, AsyncTaskType, type IAsyncTaskError } from '@/types/asyncTask';
 import type { FileListItem, KnowledgeItemStatus } from '@/types/files';
 import { QueryFileListSchema, UploadFileSchema } from '@/types/files';
@@ -102,6 +103,28 @@ const getKnowledgeItemStatusMap = async (
       ] as const;
     }),
   );
+};
+
+/**
+ * Every file removal of this router goes through the shared rule: rows are deleted in one
+ * transaction and an S3 object is removed only after the commit, when no row points at its key.
+ */
+const removeUserFiles = async (
+  ctx: { fileService: FileService; serverDB: LobeChatDatabase; userId: string },
+  fileIds: string[],
+) => {
+  try {
+    return await safeDeleteFiles(ctx.serverDB, {
+      fileIds,
+      storage: ctx.fileService,
+      userId: ctx.userId,
+    });
+  } catch (error) {
+    if (error instanceof FileDeleteConflictError) {
+      throw new TRPCError({ cause: error, code: 'CONFLICT', message: error.message });
+    }
+    throw error;
+  }
 };
 
 const fileProcedure = authedProcedure.use(serverDatabase).use(async (opts) => {
@@ -412,14 +435,7 @@ export const fileRouter = router({
       }
 
       if (fileIds.length > 0) {
-        const needToRemoveFileList = await ctx.fileModel.deleteMany(
-          fileIds,
-          serverDBEnv.REMOVE_GLOBAL_FILE,
-        );
-
-        if (needToRemoveFileList && needToRemoveFileList.length > 0) {
-          await ctx.fileService.deleteFiles(needToRemoveFileList.map((file) => file.url!));
-        }
+        await removeUserFiles(ctx, fileIds);
       }
 
       return { count: fileIds.length + documentIds.length };
@@ -501,25 +517,12 @@ export const fileRouter = router({
     const allFiles = await ctx.fileModel.query({ showFilesInKnowledgeBase: true });
     const fileIds = allFiles.map((f) => f.id);
 
-    // Use deleteMany to properly handle shared files (globalFiles reference counting)
-    const needToRemoveFileList = await ctx.fileModel.deleteMany(
-      fileIds,
-      serverDBEnv.REMOVE_GLOBAL_FILE,
-    );
-
-    // Delete S3 files only if no other users reference them
-    if (needToRemoveFileList && needToRemoveFileList.length > 0) {
-      await ctx.fileService.deleteFiles(needToRemoveFileList.map((file) => file.url!));
-    }
+    // Shared files keep their object: S3 is touched only for keys no row references anymore
+    await removeUserFiles(ctx, fileIds);
   }),
 
   removeFile: fileProcedure.input(z.object({ id: z.string() })).mutation(async ({ input, ctx }) => {
-    const file = await ctx.fileModel.delete(input.id, serverDBEnv.REMOVE_GLOBAL_FILE);
-
-    if (!file) return;
-
-    // delete the file from S3 if it is not used by other files
-    await ctx.fileService.deleteFile(file.url!);
+    await removeUserFiles(ctx, [input.id]);
   }),
 
   removeFileAsyncTask: fileProcedure
@@ -544,15 +547,7 @@ export const fileRouter = router({
   removeFiles: fileProcedure
     .input(z.object({ ids: z.array(z.string()) }))
     .mutation(async ({ input, ctx }) => {
-      const needToRemoveFileList = await ctx.fileModel.deleteMany(
-        input.ids,
-        serverDBEnv.REMOVE_GLOBAL_FILE,
-      );
-
-      if (!needToRemoveFileList || needToRemoveFileList.length === 0) return;
-
-      // remove from S3
-      await ctx.fileService.deleteFiles(needToRemoveFileList.map((file) => file.url!));
+      await removeUserFiles(ctx, input.ids);
     }),
 
   updateFile: fileProcedure

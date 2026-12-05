@@ -25,6 +25,8 @@ import type { S3 } from '@/server/modules/S3';
 import { FileS3 } from '@/server/modules/S3';
 import { DocumentService } from '@/server/services/document';
 import { FileService as CoreFileService } from '@/server/services/file';
+import type { SafeDeleteFilesResult } from '@/server/services/file/safeDelete';
+import { FileDeleteConflictError, safeDeleteFiles } from '@/server/services/file/safeDelete';
 import {
   findWorkspaceFileReferences,
   isWorkspaceEnabled,
@@ -1074,21 +1076,42 @@ export class FileUploadService extends BaseService {
 
       const file = await this.findFileByIdWithPermission(fileId, permissionResult);
 
-      // B-1: Prevent deleting any file referenced by active workspace files, revisions, or proposals BEFORE touching S3
-      const wsRef = await findWorkspaceFileReferences(this.db, fileId);
-      if (wsRef.referenced) {
-        throw this.createConflictError(
-          'File is referenced by a project workspace or its revision history and cannot be deleted directly',
-        );
+      // B-1: the row lock, the workspace-reference check, chunks, the row and `global_files`
+      // go in one transaction; the S3 object is removed only after the commit and only when
+      // no row points at its key anymore. With a global permission the caller is not the
+      // owner, so the delete is scoped to the row's actual owner.
+      let result: SafeDeleteFilesResult;
+      try {
+        result = await safeDeleteFiles(this.db, {
+          fileIds: [fileId],
+          storage: this.coreFileService,
+          userId: file.userId,
+        });
+      } catch (error) {
+        if (error instanceof FileDeleteConflictError) {
+          // Still referenced (seen by the check or caught by the foreign key): nothing was
+          // deleted and S3 was not touched.
+          this.log('warn', 'File delete refused: file is still referenced', {
+            fileId,
+            reason: error.reason,
+            sources: error.sources,
+          });
+          throw this.createConflictError(error.message);
+        }
+        throw error;
       }
 
-      // Delete S3 file
-      await this.coreFileService.deleteFile(file.url);
+      if (result.deletedFiles.length === 0) {
+        // The row disappeared between the permission lookup and the lock.
+        throw this.createNotFoundError('File not found');
+      }
 
-      // Delete database record and associated chunks / global_files
-      await this.fileModel.delete(fileId);
-
-      this.log('info', 'File deleted successfully', { fileId, key: file.url });
+      this.log('info', 'File deleted successfully', {
+        fileId,
+        key: file.url,
+        s3KeysFailed: result.failedS3Keys,
+        s3KeysRemoved: result.removedS3Keys,
+      });
 
       return;
     } catch (error) {

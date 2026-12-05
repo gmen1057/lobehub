@@ -17,6 +17,8 @@ import {
   messages,
   messagesFiles,
   projectFileProposals,
+  projectFileRevisions,
+  projectWorkspaceFiles,
   topics,
   users,
 } from '@lobechat/database/schemas';
@@ -1141,6 +1143,252 @@ describe('ProjectWorkspace core (1A-2)', () => {
       expect(run3.knowledgeBaseFilesMigrated).toBe(0);
       expect(run3.agentDocumentsMigrated).toBe(0);
       expect(run3.agentsFilesMigrated).toBe(0);
+    });
+  });
+
+  describe('4. registerUploadedFile: retry after a lost response (#bug-45)', () => {
+    const uploadTextFile = async (name: string, body: string): Promise<string> => {
+      const id = idGenerator('files');
+      const key = `files/${userId}/uploads/${id}-${name}`;
+      await storage.uploadBuffer(key, Buffer.from(body), 'text/markdown');
+      await db.insert(files).values({
+        fileHash: null,
+        fileType: 'text/markdown',
+        id,
+        name,
+        size: Buffer.byteLength(body),
+        url: key,
+        userId,
+      });
+      return id;
+    };
+
+    const revisionsOf = (workspaceFileId: string) =>
+      db
+        .select()
+        .from(projectFileRevisions)
+        .where(eq(projectFileRevisions.workspaceFileId, workspaceFileId));
+
+    it('returns the already registered file with replayed:true and writes no new revision', async () => {
+      const store = new ProjectWorkspaceStore(db, userId, storage);
+      const body = '# Passport\n\nSTICK LANE 406\n';
+      const firstUpload = await uploadTextFile('passport.md', body);
+
+      const first = await store.registerUploadedFile(agentId, {
+        fileId: firstUpload,
+        kind: 'text',
+        loadMode: 'on_demand',
+        mimeType: 'text/markdown',
+        path: 'docs/passport.md',
+        userSummary: 'Паспорт',
+      });
+      expect(first.replayed).toBeUndefined();
+      expect(first.file.currentRevision).toBe(1);
+
+      // The retry uploads the same bytes again (a new files row) and repeats the request.
+      const retryUpload = await uploadTextFile('passport.md', body);
+      const replay = await store.registerUploadedFile(agentId, {
+        fileId: retryUpload,
+        kind: 'text',
+        loadMode: 'on_demand',
+        mimeType: 'text/markdown',
+        path: 'docs/passport.md',
+        userSummary: 'Паспорт',
+      });
+
+      expect(replay.replayed).toBe(true);
+      expect(replay.deleted).toBe(false);
+      expect(replay.file.id).toBe(first.file.id);
+      expect(replay.file.currentRevision).toBe(1);
+      expect(replay.file.currentFileId).toBe(firstUpload);
+      expect(replay.budget.activeFilesCount).toBe(first.budget.activeFilesCount);
+      expect(await revisionsOf(first.file.id)).toHaveLength(1);
+      const [row] = await db
+        .select()
+        .from(projectWorkspaceFiles)
+        .where(eq(projectWorkspaceFiles.id, first.file.id));
+      expect(row!.currentFileId).toBe(firstUpload);
+      expect(row!.currentRevision).toBe(1);
+
+      // The very same request sent twice (same fileId) is a replay too.
+      const sameRequest = await store.registerUploadedFile(agentId, {
+        baseRevision: null,
+        fileId: firstUpload,
+        kind: 'text',
+        mimeType: 'text/markdown',
+        path: 'docs/passport.md',
+      });
+      expect(sameRequest.replayed).toBe(true);
+      expect(sameRequest.file.currentRevision).toBe(1);
+      expect(await revisionsOf(first.file.id)).toHaveLength(1);
+    });
+
+    it('keeps 409 FILE_ALREADY_EXISTS for different content or different explicit settings', async () => {
+      const store = new ProjectWorkspaceStore(db, userId, storage);
+      const body = 'line one\nline two\n';
+      const firstUpload = await uploadTextFile('notes.md', body);
+      const first = await store.registerUploadedFile(agentId, {
+        enableRag: false,
+        fileId: firstUpload,
+        kind: 'text',
+        loadMode: 'on_demand',
+        mimeType: 'text/markdown',
+        path: 'docs/notes.md',
+        userSummary: 'Заметки',
+      });
+
+      const expectAlreadyExists = async (
+        fileId: string,
+        overrides: Partial<Parameters<ProjectWorkspaceStore['registerUploadedFile']>[1]>,
+      ) => {
+        const error = await store
+          .registerUploadedFile(agentId, {
+            fileId,
+            kind: 'text',
+            mimeType: 'text/markdown',
+            path: 'docs/notes.md',
+            ...overrides,
+          })
+          .catch((e) => e);
+        expect(error).toBeInstanceOf(WorkspaceError);
+        expect(error.code).toBe('FILE_ALREADY_EXISTS');
+        expect(error.httpStatus).toBe(409);
+        expect(error.details).toMatchObject({ currentRevision: 1, updatedBy: 'user' });
+      };
+
+      const otherContent = await uploadTextFile('notes.md', 'line one\nline two changed\n');
+      await expectAlreadyExists(otherContent, {});
+
+      const sameContent = await uploadTextFile('notes.md', body);
+      await expectAlreadyExists(sameContent, { loadMode: 'disabled' });
+      await expectAlreadyExists(sameContent, { enableRag: true });
+      await expectAlreadyExists(sameContent, { userSummary: 'Другое описание' });
+      await expectAlreadyExists(sameContent, { dataGuardStatus: 'scrubbed' });
+
+      // nothing was written by the refused attempts
+      expect(await revisionsOf(first.file.id)).toHaveLength(1);
+      const [row] = await db
+        .select()
+        .from(projectWorkspaceFiles)
+        .where(eq(projectWorkspaceFiles.id, first.file.id));
+      expect(row).toMatchObject({
+        currentFileId: firstUpload,
+        currentRevision: 1,
+        loadMode: 'on_demand',
+        ragEnabled: false,
+        userSummary: 'Заметки',
+      });
+    });
+
+    it('with baseRevision the request is a new version, not a replay', async () => {
+      const store = new ProjectWorkspaceStore(db, userId, storage);
+      const body = 'same bytes\n';
+      const firstUpload = await uploadTextFile('v.md', body);
+      const first = await store.registerUploadedFile(agentId, {
+        fileId: firstUpload,
+        kind: 'text',
+        mimeType: 'text/markdown',
+        path: 'docs/v.md',
+      });
+
+      const secondUpload = await uploadTextFile('v.md', body);
+      const second = await store.registerUploadedFile(agentId, {
+        baseRevision: 1,
+        fileId: secondUpload,
+        kind: 'text',
+        mimeType: 'text/markdown',
+        path: 'docs/v.md',
+      });
+
+      expect(second.replayed).toBeUndefined();
+      expect(second.file.currentRevision).toBe(2);
+      expect(second.file.currentFileId).toBe(secondUpload);
+      expect(await revisionsOf(first.file.id)).toHaveLength(2);
+    });
+
+    it('replays a binary document by its content hash', async () => {
+      const store = new ProjectWorkspaceStore(db, userId, storage);
+      const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a]);
+      const uploadPdf = async (bytes: Uint8Array): Promise<string> => {
+        const id = idGenerator('files');
+        const key = `files/${userId}/uploads/${id}-spec.pdf`;
+        await storage.uploadBuffer(key, Buffer.from(bytes), 'application/pdf');
+        await db.insert(files).values({
+          fileHash: null,
+          fileType: 'application/pdf',
+          id,
+          name: 'spec.pdf',
+          size: bytes.byteLength,
+          url: key,
+          userId,
+        });
+        return id;
+      };
+
+      const firstUpload = await uploadPdf(pdfBytes);
+      const first = await store.registerUploadedFile(agentId, {
+        fileId: firstUpload,
+        kind: 'document',
+        mimeType: 'application/pdf',
+        path: 'docs/spec.pdf',
+      });
+
+      const retryUpload = await uploadPdf(pdfBytes);
+      const replay = await store.registerUploadedFile(agentId, {
+        fileId: retryUpload,
+        kind: 'document',
+        mimeType: 'application/pdf',
+        path: 'docs/spec.pdf',
+      });
+      expect(replay.replayed).toBe(true);
+      expect(replay.file.id).toBe(first.file.id);
+      expect(replay.file.currentRevision).toBe(1);
+      expect(replay.file.currentFileId).toBe(firstUpload);
+      expect(await revisionsOf(first.file.id)).toHaveLength(1);
+
+      const changedUpload = await uploadPdf(new Uint8Array([...pdfBytes, 0x25, 0x25]));
+      await expect(
+        store.registerUploadedFile(agentId, {
+          fileId: changedUpload,
+          kind: 'document',
+          mimeType: 'application/pdf',
+          path: 'docs/spec.pdf',
+        }),
+      ).rejects.toMatchObject({ code: 'FILE_ALREADY_EXISTS', httpStatus: 409 });
+    });
+
+    it('reports FILE_NOT_FOUND when the uploaded row is deleted between the lookup and the insert', async () => {
+      const store = new ProjectWorkspaceStore(db, userId, storage);
+      const uploadId = await uploadTextFile('gone.md', 'will be deleted\n');
+
+      // The store reads the bytes after it has looked the row up and before its transaction:
+      // a delete that commits right there leaves the registration with a dangling fileId.
+      const readBytes = storage.getFileByteArray.getMockImplementation()!;
+      storage.getFileByteArray.mockImplementationOnce(async (key: string) => {
+        const bytes = await readBytes(key);
+        await db.delete(files).where(eq(files.id, uploadId));
+        return bytes;
+      });
+
+      const error = await store
+        .registerUploadedFile(agentId, {
+          fileId: uploadId,
+          kind: 'text',
+          mimeType: 'text/markdown',
+          path: 'docs/gone.md',
+        })
+        .catch((e) => e);
+
+      expect(error).toBeInstanceOf(WorkspaceError);
+      expect(error.code).toBe('FILE_NOT_FOUND');
+      expect(error.httpStatus).toBe(404);
+      expect(
+        await db
+          .select()
+          .from(projectWorkspaceFiles)
+          .where(eq(projectWorkspaceFiles.agentId, agentId)),
+      ).toHaveLength(0);
+      expect(await db.select().from(documents).where(eq(documents.userId, userId))).toHaveLength(0);
     });
   });
 });
