@@ -181,11 +181,46 @@ const defaultPriorityForPathAndMode = (
   return 100;
 };
 
-const isPgUniqueViolation = (err: unknown): boolean => {
-  if (!err || typeof err !== 'object') return false;
-  const code =
-    (err as { code?: string }).code ?? (err as { cause?: { code?: string } }).cause?.code;
-  return code === '23505';
+const getPgErrorCode = (err: unknown): string | undefined => {
+  if (!err || typeof err !== 'object') return undefined;
+  return (err as { code?: string }).code ?? (err as { cause?: { code?: string } }).cause?.code;
+};
+
+const isPgUniqueViolation = (err: unknown): boolean => getPgErrorCode(err) === '23505';
+
+const isPgForeignKeyViolation = (err: unknown): boolean => getPgErrorCode(err) === '23503';
+
+/**
+ * Tells a retried upload registration from a real conflict. After a timeout the caller repeats
+ * the registration without `baseRevision`; when the path already holds exactly this content
+ * with the same kind, data-guard status and explicitly requested settings, the first attempt
+ * has succeeded and the retry must get that file back instead of `FILE_ALREADY_EXISTS`.
+ */
+const isUploadRegistrationReplay = (
+  activeRow: ProjectWorkspaceFileItem,
+  request: {
+    contentSha256: string;
+    dataGuardStatus: WorkspaceDataGuardStatus;
+    enableRag?: boolean;
+    kind: WorkspaceFileKind;
+    loadMode?: WorkspaceLoadMode;
+    userSummary: string | null;
+  },
+): boolean => {
+  if (activeRow.deletedAt !== null) return false;
+  if (activeRow.kind !== request.kind) return false;
+  if (!activeRow.contentSha256 || activeRow.contentSha256 !== request.contentSha256) return false;
+
+  const rowDataGuardStatus: WorkspaceDataGuardStatus =
+    activeRow.dataGuardStatus === 'scrubbed' ? 'scrubbed' : 'unmasked';
+  if (rowDataGuardStatus !== request.dataGuardStatus) return false;
+
+  if (request.loadMode !== undefined && activeRow.loadMode !== request.loadMode) return false;
+  if (request.enableRag !== undefined && activeRow.ragEnabled !== request.enableRag) return false;
+  // A missing or empty summary means "keep the stored one" on every write path.
+  if (request.userSummary !== null && activeRow.userSummary !== request.userSummary) return false;
+
+  return true;
 };
 
 const escapeLikeLiteral = (value: string): string =>
@@ -2054,6 +2089,28 @@ export class ProjectWorkspaceStore {
     return { changed: true, file: res.file ?? null };
   }
 
+  /**
+   * Runs the registration transaction. The uploaded `files` row is looked up before it, so a
+   * concurrent delete can remove the row in between; the rows that reference it are then
+   * rejected by the foreign key (`23503`), which is reported as the missing upload it is.
+   */
+  private async runUploadRegistration<T>(
+    fileId: string,
+    run: (tx: Transaction) => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await this.db.transaction(run);
+    } catch (error) {
+      if (isPgForeignKeyViolation(error)) {
+        const uploadedFile = await new FileModel(this.db, this.userId).findById(fileId);
+        if (!uploadedFile) {
+          throw new WorkspaceError('FILE_NOT_FOUND', 'Uploaded file record not found', 404);
+        }
+      }
+      throw error;
+    }
+  }
+
   public async registerUploadedFile(
     agentId: string,
     input: {
@@ -2071,6 +2128,8 @@ export class ProjectWorkspaceStore {
     budget: WorkspaceBudgetSummary;
     deleted: false;
     file: WorkspaceFileDto;
+    /** `true` when the path already held this exact upload and no new revision was written. */
+    replayed?: true;
   }> {
     const normalizedPath = normalizeWorkspacePath(input.path);
     const cleanedSummary = sanitizeUserSummary(input.userSummary);
@@ -2118,7 +2177,7 @@ export class ProjectWorkspaceStore {
 
       const s3KeysToPrune: string[] = [];
 
-      const result = await this.db.transaction(async (tx) => {
+      const result = await this.runUploadRegistration(input.fileId, async (tx) => {
         const agent = await this.ensureAgentOwned(tx, agentId, true);
         this.assertNotInboxInstruction(agent, normalizedPath);
 
@@ -2144,6 +2203,25 @@ export class ProjectWorkspaceStore {
           input.baseRevision === 0
         ) {
           if (lockedRow && lockedRow.deletedAt === null) {
+            if (
+              isUploadRegistrationReplay(lockedRow, {
+                contentSha256,
+                dataGuardStatus: effectiveDataGuardStatus,
+                enableRag: input.enableRag,
+                kind: 'text',
+                loadMode: input.loadMode,
+                userSummary: cleanedSummary,
+              })
+            ) {
+              const [replayedDto] = await this.toFileDtos(tx, [lockedRow]);
+              const replayedBudget = await this.computeBudgetSummary(tx, agentId);
+              return {
+                budget: replayedBudget,
+                deleted: false as const,
+                file: replayedDto!,
+                replayed: true as const,
+              };
+            }
             throw new WorkspaceError(
               'FILE_ALREADY_EXISTS',
               `Workspace file "${lockedRow.path}" already exists`,
@@ -2359,7 +2437,7 @@ export class ProjectWorkspaceStore {
     const ragEnabled = input.enableRag ?? true;
     const s3KeysToPrune: string[] = [];
 
-    const result = await this.db.transaction(async (tx) => {
+    const result = await this.runUploadRegistration(input.fileId, async (tx) => {
       const agent = await this.ensureAgentOwned(tx, agentId, true);
       if (this.isAgentDataGuardProtected(agent) && effectiveDataGuardStatus !== 'scrubbed') {
         throw new WorkspaceError(
@@ -2383,6 +2461,25 @@ export class ProjectWorkspaceStore {
         input.baseRevision === 0
       ) {
         if (lockedRow && lockedRow.deletedAt === null) {
+          if (
+            isUploadRegistrationReplay(lockedRow, {
+              contentSha256,
+              dataGuardStatus: effectiveDataGuardStatus,
+              enableRag: input.enableRag,
+              kind: 'document',
+              loadMode: input.loadMode,
+              userSummary: cleanedSummary,
+            })
+          ) {
+            const [replayedDto] = await this.toFileDtos(tx, [lockedRow]);
+            const replayedBudget = await this.computeBudgetSummary(tx, agentId);
+            return {
+              budget: replayedBudget,
+              deleted: false as const,
+              file: replayedDto!,
+              replayed: true as const,
+            };
+          }
           throw new WorkspaceError(
             'FILE_ALREADY_EXISTS',
             `Workspace file "${lockedRow.path}" already exists`,
@@ -4053,29 +4150,35 @@ export class ProjectWorkspaceStore {
 }
 
 /**
- * Checks whether a `files.id` row is referenced by any workspace active file, revision, or proposal (`B-1`).
+ * Checks whether any of the given `files.id` rows is referenced by a workspace active file,
+ * revision, or proposal (`B-1`).
+ *
+ * Pass the transaction when the answer must hold together with a row lock: the read then runs
+ * inside that transaction, after the lock, and sees references committed while it waited.
  */
 export async function findWorkspaceFileReferences(
-  db: LobeChatDatabase,
-  fileId: string,
+  executor: LobeChatDatabase | Transaction,
+  fileId: string | string[],
 ): Promise<{ referenced: boolean; sources: string[] }> {
-  const [pwf, pfr, pfp] = await Promise.all([
-    db
-      .select({ id: projectWorkspaceFiles.id })
-      .from(projectWorkspaceFiles)
-      .where(eq(projectWorkspaceFiles.currentFileId, fileId))
-      .limit(1),
-    db
-      .select({ id: projectFileRevisions.id })
-      .from(projectFileRevisions)
-      .where(eq(projectFileRevisions.fileId, fileId))
-      .limit(1),
-    db
-      .select({ id: projectFileProposals.id })
-      .from(projectFileProposals)
-      .where(eq(projectFileProposals.proposedFileId, fileId))
-      .limit(1),
-  ]);
+  const fileIds = Array.isArray(fileId) ? fileId : [fileId];
+  if (fileIds.length === 0) return { referenced: false, sources: [] };
+
+  // One after another: inside a transaction all three share a single connection.
+  const pwf = await executor
+    .select({ id: projectWorkspaceFiles.id })
+    .from(projectWorkspaceFiles)
+    .where(inArray(projectWorkspaceFiles.currentFileId, fileIds))
+    .limit(1);
+  const pfr = await executor
+    .select({ id: projectFileRevisions.id })
+    .from(projectFileRevisions)
+    .where(inArray(projectFileRevisions.fileId, fileIds))
+    .limit(1);
+  const pfp = await executor
+    .select({ id: projectFileProposals.id })
+    .from(projectFileProposals)
+    .where(inArray(projectFileProposals.proposedFileId, fileIds))
+    .limit(1);
 
   const sources: string[] = [];
   if (pwf.length > 0) sources.push('project_workspace_files');

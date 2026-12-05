@@ -209,6 +209,12 @@ export interface WorkspaceWriteResponse {
   budget: WorkspaceBudgetSummary;
   deleted: boolean;
   file: WorkspaceFileDto | null;
+  /**
+   * Set by `POST …/workspace/files` when the path already held exactly this upload: the existing
+   * file is returned and no new revision is written. `file.currentFileId` is the file that stays
+   * in the workspace; an upload made for the retry under another id is not referenced by it.
+   */
+  replayed?: boolean;
 }
 
 export interface WorkspaceDeleteResponse {

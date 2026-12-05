@@ -133,6 +133,31 @@ vi.mock('@/server/services/file', () => ({
   })),
 }));
 
+// The database the `serverDatabase` middleware puts into the router context.
+const mockServerDB = vi.hoisted(() => ({ name: 'server-db-of-the-request' }));
+
+vi.mock('@/database/core/db-adaptor', () => ({
+  getServerDB: async () => mockServerDB,
+}));
+
+// The removal rule itself (transaction, row lock, shared S3 keys) is covered on a real
+// database in src/server/services/file/__tests__/safeDelete.test.ts; here the router only
+// has to hand every removal to it.
+const safeDeleteMocks = vi.hoisted(() => {
+  class FileDeleteConflictError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = 'FileDeleteConflictError';
+    }
+  }
+  return { FileDeleteConflictError, safeDeleteFiles: vi.fn() };
+});
+
+vi.mock('@/server/services/file/safeDelete', () => ({
+  FileDeleteConflictError: safeDeleteMocks.FileDeleteConflictError,
+  safeDeleteFiles: safeDeleteMocks.safeDeleteFiles,
+}));
+
 const mockKnowledgeRepoQuery = vi.fn().mockResolvedValue([]);
 const mockDocumentServiceDeleteDocuments = vi.fn();
 
@@ -181,6 +206,12 @@ describe('fileRouter', () => {
     mockFileServiceGetFileMetadata.mockResolvedValue({
       contentLength: 100,
       contentType: 'text/plain',
+    });
+
+    safeDeleteMocks.safeDeleteFiles.mockResolvedValue({
+      deletedFiles: [],
+      failedS3Keys: [],
+      removedS3Keys: [],
     });
 
     // Use actual context with default mocks
@@ -534,35 +565,79 @@ describe('fileRouter', () => {
     });
   });
 
+  // Rows and S3 objects are removed only by the shared module: the router itself never calls
+  // FileModel.delete / deleteMany or the storage.
+  const expectRemovalDelegated = (fileIds: string[]) => {
+    expect(safeDeleteMocks.safeDeleteFiles).toHaveBeenCalledTimes(1);
+    const [db, params] = safeDeleteMocks.safeDeleteFiles.mock.calls[0]!;
+    expect(db).toBe(mockServerDB);
+    expect(params.fileIds).toEqual(fileIds);
+    expect(params.userId).toBe('test-user');
+    expect(params.storage.deleteFile).toEqual(expect.any(Function));
+    expect(params.storage.deleteFiles).toEqual(expect.any(Function));
+    expect(params.storage.deleteFile).not.toHaveBeenCalled();
+    expect(params.storage.deleteFiles).not.toHaveBeenCalled();
+    expect(mockFileModelDelete).not.toHaveBeenCalled();
+    expect(mockFileModelDeleteMany).not.toHaveBeenCalled();
+  };
+
   describe('removeFile', () => {
     it('should do nothing when file not found', async () => {
-      ctx.fileModel.delete.mockResolvedValue(null);
+      await expect(caller.removeFile({ id: 'invalid-id' })).resolves.toBeUndefined();
 
-      await caller.removeFile({ id: 'invalid-id' });
+      expectRemovalDelegated(['invalid-id']);
+    });
 
-      expect(ctx.fileService.deleteFile).not.toHaveBeenCalled();
+    it('should answer CONFLICT and leave S3 alone when the file is still referenced', async () => {
+      safeDeleteMocks.safeDeleteFiles.mockRejectedValue(
+        new safeDeleteMocks.FileDeleteConflictError('File is referenced by a project workspace'),
+      );
+
+      await expect(caller.removeFile({ id: 'file-in-project' })).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: 'File is referenced by a project workspace',
+      });
+
+      expectRemovalDelegated(['file-in-project']);
+    });
+
+    it('should not swallow other failures', async () => {
+      safeDeleteMocks.safeDeleteFiles.mockRejectedValue(new Error('connection lost'));
+
+      await expect(caller.removeFile({ id: 'file-1' })).rejects.toThrow('connection lost');
     });
   });
 
   describe('removeFiles', () => {
     it('should do nothing when no files found', async () => {
-      ctx.fileModel.deleteMany.mockResolvedValue([]);
+      await expect(
+        caller.removeFiles({ ids: ['invalid-1', 'invalid-2'] }),
+      ).resolves.toBeUndefined();
 
-      await caller.removeFiles({ ids: ['invalid-1', 'invalid-2'] });
+      expectRemovalDelegated(['invalid-1', 'invalid-2']);
+    });
 
-      expect(ctx.fileService.deleteFiles).not.toHaveBeenCalled();
+    it('should answer CONFLICT when one of the files is still referenced', async () => {
+      safeDeleteMocks.safeDeleteFiles.mockRejectedValue(
+        new safeDeleteMocks.FileDeleteConflictError('File is referenced by a project workspace'),
+      );
+
+      await expect(caller.removeFiles({ ids: ['file-1', 'file-2'] })).rejects.toMatchObject({
+        code: 'CONFLICT',
+      });
+
+      expectRemovalDelegated(['file-1', 'file-2']);
     });
   });
 
   describe('removeAllFiles', () => {
     it('should include knowledge-base files when clearing all user files', async () => {
       mockFileModelQuery.mockResolvedValue([{ id: 'file-1' }, { id: 'file-2' }]);
-      mockFileModelDeleteMany.mockResolvedValue([]);
 
       await caller.removeAllFiles();
 
       expect(mockFileModelQuery).toHaveBeenCalledWith({ showFilesInKnowledgeBase: true });
-      expect(mockFileModelDeleteMany).toHaveBeenCalledWith(['file-1', 'file-2'], false);
+      expectRemovalDelegated(['file-1', 'file-2']);
     });
   });
 
@@ -584,12 +659,10 @@ describe('fileRouter', () => {
           sourceType: 'file',
         },
       ]);
-      mockFileModelDeleteMany.mockResolvedValue([]);
-
       const result = await caller.deleteKnowledgeItemsByQuery({});
 
       expect(mockDocumentServiceDeleteDocuments).toHaveBeenCalledWith(['doc-1']);
-      expect(mockFileModelDeleteMany).toHaveBeenCalledWith(['file-2'], false);
+      expectRemovalDelegated(['file-2']);
       expect(result).toEqual({ count: 2 });
     });
   });
