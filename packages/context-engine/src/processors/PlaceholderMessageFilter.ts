@@ -35,6 +35,13 @@ const hasNonEmptyReasoning = (message: Message): boolean => {
       return true;
     }
 
+    if (
+      typeof reasoning.encrypted_content === 'string' &&
+      reasoning.encrypted_content.trim().length > 0
+    ) {
+      return true;
+    }
+
     if (typeof reasoning.content === 'string' && reasoning.content.trim().length > 0) {
       return true;
     }

@@ -515,6 +515,68 @@ describe('google contextBuilders', () => {
         ]);
       });
 
+      it('should add magic signature when trailing synthetic tool-images user message follows tool result', async () => {
+        const tinyPngBase64 =
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+        vi.mocked(parseDataUri).mockReturnValueOnce({
+          base64: tinyPngBase64,
+          mimeType: 'image/png',
+          type: 'base64',
+        });
+        const messages: OpenAIChatMessage[] = [
+          {
+            content: 'Draw a diagram',
+            role: 'user',
+          },
+          {
+            content: '',
+            role: 'assistant',
+            tool_calls: [
+              {
+                function: {
+                  arguments: '{"topic":"architecture"}',
+                  name: 'render_diagram',
+                },
+                id: 'call_img_1',
+                type: 'function',
+              },
+            ],
+          },
+          {
+            content: 'Rendered diagram',
+            name: 'render_diagram',
+            role: 'tool',
+            tool_call_id: 'call_img_1',
+          },
+          {
+            content: [
+              { text: 'Images returned by tool render_diagram:', type: 'text' },
+              {
+                image_url: { url: `data:image/png;base64,${tinyPngBase64}` },
+                type: 'image_url',
+              },
+            ],
+            role: 'user',
+          },
+        ];
+
+        const contents = await buildGoogleMessages(messages);
+
+        expect(contents).toHaveLength(4);
+        expect(contents[1]).toEqual({
+          parts: [
+            {
+              functionCall: {
+                args: { topic: 'architecture' },
+                name: 'render_diagram',
+              },
+              thoughtSignature: GEMINI_MAGIC_THOUGHT_SIGNATURE,
+            },
+          ],
+          role: 'model',
+        });
+      });
+
       it('should add magic signature only after last user message in multi-turn scenario', async () => {
         const messages: OpenAIChatMessage[] = [
           {

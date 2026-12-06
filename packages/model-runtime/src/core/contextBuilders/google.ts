@@ -10,7 +10,11 @@ import { imageUrlToBase64 } from '@lobechat/utils';
 import type { ChatCompletionTool, OpenAIChatMessage, UserMessageContentPart } from '../../types';
 import { safeParseJSON } from '../../utils/safeParseJSON';
 import { parseDataUri } from '../../utils/uriParser';
-import { limitHistoricalImages } from './historicalImages';
+import {
+  isSyntheticToolResultImagesUserMessage,
+  limitHistoricalImages,
+  TOOL_RESULT_IMAGES_HEADER_PREFIX,
+} from './historicalImages';
 
 const GOOGLE_SUPPORTED_IMAGE_TYPES = new Set([
   'image/jpeg',
@@ -188,9 +192,8 @@ export const buildGoogleMessages = async (
     }
   });
 
-  const pools = messages
-    .filter((message) => message.role !== 'function')
-    .map(async (msg) => await buildGoogleMessage(msg, toolCallNameMap));
+  const filteredMessages = messages.filter((message) => message.role !== 'function');
+  const pools = filteredMessages.map(async (msg) => await buildGoogleMessage(msg, toolCallNameMap));
 
   const contents = await Promise.all(pools);
 
@@ -218,18 +221,27 @@ export const buildGoogleMessages = async (
     }
   }
 
-  // Check if the last message is a tool message
-  const lastMessage = messages.at(-1);
-  const shouldAddMagicSignature = lastMessage?.role === 'tool';
+  // Check if the last effective message (ignoring trailing synthetic tool-images carriers) is a tool message
+  let lastEffectiveMessage: OpenAIChatMessage | undefined;
+  for (let i = filteredMessages.length - 1; i >= 0; i--) {
+    if (!isSyntheticToolResultImagesUserMessage(filteredMessages[i])) {
+      lastEffectiveMessage = filteredMessages[i];
+      break;
+    }
+  }
+  const shouldAddMagicSignature = lastEffectiveMessage?.role === 'tool';
 
   if (shouldAddMagicSignature) {
-    // Find the last user message index in filtered contents
+    // Find the last human user message index in filtered contents
     let lastUserIndex = -1;
     for (let i = filteredContents.length - 1; i >= 0; i--) {
       if (filteredContents[i].role === 'user') {
-        // Skip if it's a functionResponse (tool result)
+        // Skip functionResponse (tool result) and synthetic tool-result images carriers
         const hasFunctionResponse = filteredContents[i].parts?.some((p) => p.functionResponse);
-        if (!hasFunctionResponse) {
+        const isSyntheticToolImages = filteredContents[i].parts?.[0]?.text?.startsWith(
+          TOOL_RESULT_IMAGES_HEADER_PREFIX,
+        );
+        if (!hasFunctionResponse && !isSyntheticToolImages) {
           lastUserIndex = i;
           break;
         }

@@ -2,6 +2,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 
 import type { ChatStreamPayload } from '../../types';
 import type { AnthropicCacheTTL } from '../contextBuilders/anthropic';
+import { isSyntheticToolResultImagesUserMessage } from '../contextBuilders/historicalImages';
 
 export type CacheTTL = AnthropicCacheTTL;
 
@@ -278,6 +279,7 @@ export const countAnthropicUserTurns = (
       continue;
     }
     if (message?.role !== 'user') continue;
+    if (isSyntheticToolResultImagesUserMessage(message)) continue;
 
     const metadata = (message as { metadata?: Record<string, unknown> }).metadata;
     const meta = (message as { meta?: Record<string, unknown> }).meta;

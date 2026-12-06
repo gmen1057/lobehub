@@ -254,6 +254,51 @@ describe('buildDefaultAnthropicPayload with activated tools', () => {
     expect(addition.content.at(-1).cache_control).toEqual(messageMarks.at(-1));
   });
 
+  it('keeps tail cache_control on tool_result before merged dynamic tool images instead of stealing it onto tool_addition', async () => {
+    const tinyPngDataUri =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const syntheticToolImages = {
+      content: [
+        { text: 'Images returned by tool execute_code (step 1):', type: 'text' as const },
+        { image_url: { url: tinyPngDataUri }, type: 'image_url' as const },
+      ],
+      role: 'user' as const,
+    };
+
+    const payload = await build(
+      [system, user, activationCall, activationResult, syntheticToolImages],
+      { additionalTools, operationStartTools },
+    );
+
+    const addition = payload.messages.at(-1) as any;
+    expect(addition.role).toBe('system');
+    expect(addition.content.map((block: any) => block.type)).toEqual([
+      'tool_addition',
+      'tool_addition',
+    ]);
+    expect(JSON.stringify(addition)).not.toContain('cache_control');
+
+    const anchor = payload.messages.at(-2) as any;
+    expect(anchor.role).toBe('user');
+    expect(anchor.content[0]).toMatchObject({
+      cache_control: { type: 'ephemeral' },
+      tool_use_id: 'toolu_activate',
+      type: 'tool_result',
+    });
+    expect(anchor.content[1]).toEqual({
+      text: 'Images returned by tool execute_code (step 1):',
+      type: 'text',
+    });
+    expect(anchor.content[2]).toMatchObject({ type: 'image' });
+    expect(anchor.content[2].cache_control).toBeUndefined();
+
+    const breakpointCount = (
+      JSON.stringify([payload.tools, payload.system, payload.messages]).match(/"cache_control"/g) ??
+      []
+    ).length;
+    expect(breakpointCount).toBeLessThanOrEqual(4);
+  });
+
   it('falls back to top-level tools when the activation anchor is missing', async () => {
     const payload = await build([system, user], {
       additionalTools: [{ afterToolCallId: 'toolu_missing', tools: [executeCode] }],

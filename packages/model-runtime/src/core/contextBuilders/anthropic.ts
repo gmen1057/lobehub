@@ -6,7 +6,11 @@ import type OpenAI from 'openai';
 
 import type { OpenAIChatMessage, UserMessageContentPart } from '../../types';
 import { parseDataUri } from '../../utils/uriParser';
-import { limitHistoricalImages } from './historicalImages';
+import {
+  isSyntheticToolResultImagesUserMessage,
+  limitHistoricalImages,
+  TOOL_RESULT_IMAGES_HEADER_PREFIX,
+} from './historicalImages';
 import { assertJsonRequestSize } from './jsonRequestSize';
 
 type AnthropicMediaType = Anthropic.Base64ImageSource['media_type'];
@@ -1240,6 +1244,10 @@ export const buildAnthropicMessages = async (
           anchorIndex -= 1;
           continue;
         }
+        if (isSyntheticToolResultImagesUserMessage(message)) {
+          anchorIndex -= 1;
+          continue;
+        }
         if (message?.role === 'assistant') {
           anchorIndex -= 1;
           continue;
@@ -1251,7 +1259,8 @@ export const buildAnthropicMessages = async (
         sawToolResult &&
         anchorIndex >= 0 &&
         messages[anchorIndex]?.role === 'user' &&
-        !isToolResultMessage(messages[anchorIndex])
+        !isToolResultMessage(messages[anchorIndex]) &&
+        !isSyntheticToolResultImagesUserMessage(messages[anchorIndex])
           ? messages[anchorIndex]
           : undefined;
 
@@ -1263,7 +1272,35 @@ export const buildAnthropicMessages = async (
       }
     }
 
-    markMessageCacheControl(lastMessage, buildAnthropicCacheControl(tailCacheTTL));
+    const tailCacheControl = buildAnthropicCacheControl(tailCacheTTL);
+    const syntheticIdx =
+      lastMessage.role === 'user' && Array.isArray(lastMessage.content)
+        ? lastMessage.content.findIndex(
+            (block: any) =>
+              block?.type === 'text' &&
+              typeof block.text === 'string' &&
+              block.text.startsWith(TOOL_RESULT_IMAGES_HEADER_PREFIX),
+          )
+        : -1;
+
+    if (syntheticIdx > 0 && Array.isArray(lastMessage.content)) {
+      // Dynamic tool images move to the tail on the next step; anchor the tail
+      // breakpoint on the last stable block (typically tool_result) before them.
+      const stableTailBlock = lastMessage.content[syntheticIdx - 1];
+      if (
+        stableTailBlock &&
+        stableTailBlock.type !== 'thinking' &&
+        stableTailBlock.type !== 'redacted_thinking'
+      ) {
+        stableTailBlock.cache_control = tailCacheControl;
+      }
+    } else if (syntheticIdx === 0) {
+      // Standalone synthetic tool-images message: place the tail breakpoint on
+      // the preceding stable message instead of the moving image carrier.
+      markMessageCacheControl(messages.at(-2), tailCacheControl);
+    } else {
+      markMessageCacheControl(lastMessage, tailCacheControl);
+    }
   }
 
   capAnthropicMessageCacheControlBlocks(

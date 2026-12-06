@@ -4,7 +4,9 @@ import { MessagesEngine } from '../../engine/messages/MessagesEngine';
 import type { PipelineContext } from '../../types';
 import {
   extractToolResultImages,
+  isToolResultImagesMessage,
   TOOL_RESULT_IMAGES_LIMIT,
+  TOOL_RESULT_IMAGES_TEXT_PREFIX,
   type ToolResultImage,
   ToolResultImagesProcessor,
 } from '../ToolResultImages';
@@ -184,13 +186,17 @@ describe('ToolResultImagesProcessor', () => {
     expect(JSON.stringify(added[0])).toContain('file-2');
   });
 
-  it('несколько групп в одном ходу: user-сообщение после каждой, порядок assistant → tool сохранён', async () => {
+  it('несколько групп в одном ходу: assistant → tool идут подряд без вставок, одно хвостовое user-сообщение несёт обе подписи и картинки по порядку', async () => {
     const messages = [
       { content: 'q', role: 'user' },
       assistantCalls('call_a'),
-      toolMessage('call_a', [imageBlock(1)]),
+      toolMessage('call_a', [imageBlock(1)], {
+        plugin: { apiName: 'get_screenshot', identifier: 'mcp-figma', type: 'mcp' },
+      }),
       assistantCalls('call_b'),
-      toolMessage('call_b', [imageBlock(2)]),
+      toolMessage('call_b', [imageBlock(2)], {
+        plugin: { apiName: 'screenshot', identifier: 'web-fetch', type: 'mcp' },
+      }),
     ];
 
     const result = await makeProcessor().process(createContext(messages));
@@ -199,13 +205,37 @@ describe('ToolResultImagesProcessor', () => {
       'user',
       'assistant',
       'tool',
-      'user',
       'assistant',
       'tool',
       'user',
     ]);
-    expect((result.messages[3] as any).content[1].image_url.url).toContain('file-1');
-    expect((result.messages[6] as any).content[1].image_url.url).toContain('file-2');
+    const tail = result.messages.at(-1) as any;
+    expect(isToolResultImagesMessage(tail)).toBe(true);
+    expect(tail.content).toEqual([
+      {
+        text: `${TOOL_RESULT_IMAGES_TEXT_PREFIX}mcp-figma.get_screenshot (already shown to the user; look at them to answer):`,
+        type: 'text',
+      },
+      {
+        image_url: {
+          detail: 'auto',
+          url: 'https://s3.example/signed/file-1?X-Amz-Signature=abc',
+        },
+        type: 'image_url',
+      },
+      {
+        text: `${TOOL_RESULT_IMAGES_TEXT_PREFIX}web-fetch.screenshot (already shown to the user; look at them to answer):`,
+        type: 'text',
+      },
+      {
+        image_url: {
+          detail: 'auto',
+          url: 'https://s3.example/signed/file-2?X-Amz-Signature=abc',
+        },
+        type: 'image_url',
+      },
+    ]);
+    expect(result.metadata.toolResultImages).toEqual({ candidates: 2, inserted: 2, messages: 1 });
   });
 
   it(`не больше ${TOOL_RESULT_IMAGES_LIMIT} картинок за запрос — самые свежие`, async () => {
@@ -323,6 +353,121 @@ describe('ToolResultImagesProcessor', () => {
 
     expect(result.messages.map((m: any) => m.role)).toEqual(['assistant', 'tool', 'user']);
   });
+
+  it('isToolResultImagesMessage распознаёт только синтетическое хвостовое user-сообщение с картинками', () => {
+    expect(
+      isToolResultImagesMessage({
+        content: [
+          { text: `${TOOL_RESULT_IMAGES_TEXT_PREFIX}mcp-figma.get_screenshot (...)`, type: 'text' },
+          { image_url: { detail: 'auto', url: 'https://s3.example/1' }, type: 'image_url' },
+        ],
+        role: 'user',
+      }),
+    ).toBe(true);
+    expect(isToolResultImagesMessage({ content: 'hello', role: 'user' })).toBe(false);
+    expect(isToolResultImagesMessage({ content: [], role: 'user' })).toBe(false);
+    expect(
+      isToolResultImagesMessage({
+        content: [{ text: 'Regular user multimodal message', type: 'text' }],
+        role: 'user',
+      }),
+    ).toBe(false);
+    expect(
+      isToolResultImagesMessage({
+        content: [{ text: `${TOOL_RESULT_IMAGES_TEXT_PREFIX}x`, type: 'text' }],
+        role: 'assistant',
+      }),
+    ).toBe(false);
+    expect(isToolResultImagesMessage(null)).toBe(false);
+    expect(isToolResultImagesMessage(undefined)).toBe(false);
+  });
+
+  describe('стабильность кэш-префикса (dynamic tail)', () => {
+    it('вытеснение 5+ картинок внутри хода не мутирует префикс шага 1, а в хвосте шага 2 лежат img3..img6', async () => {
+      const step1Input = [
+        { content: 'Сравни экраны', role: 'user' },
+        assistantCalls('call_1'),
+        toolMessage('call_1', [imageBlock(1), imageBlock(2), imageBlock(3), imageBlock(4)]),
+      ];
+      const step2Input = [
+        ...step1Input,
+        assistantCalls('call_2'),
+        toolMessage('call_2', [imageBlock(5), imageBlock(6)]),
+      ];
+
+      const step1 = await makeProcessor().process(createContext(step1Input));
+      const step2 = await makeProcessor().process(createContext(step2Input));
+
+      const step1Prefix = step1.messages.slice(0, -1);
+      expect(isToolResultImagesMessage(step1.messages.at(-1))).toBe(true);
+      expect(isToolResultImagesMessage(step2.messages.at(-1))).toBe(true);
+      expect(step2.messages.slice(0, step1Prefix.length)).toEqual(step1Prefix);
+
+      const tailParts = (step2.messages.at(-1) as any).content;
+      const tailImages = tailParts.filter((p: any) => p.type === 'image_url');
+      expect(tailImages.map((p: any) => /file-(\d)/.exec(p.image_url.url)![1])).toEqual([
+        '3',
+        '4',
+        '5',
+        '6',
+      ]);
+      expect(step2.metadata.toolResultImages).toEqual({ candidates: 6, inserted: 4, messages: 1 });
+    });
+
+    it('повторное чтение того же fileId на следующем шаге не меняет префикс шага 1', async () => {
+      const step1Input = [
+        { content: 'Открой файл', role: 'user' },
+        assistantCalls('call_1'),
+        toolMessage('call_1', [imageBlock(1)]),
+      ];
+      const step2Input = [
+        ...step1Input,
+        assistantCalls('call_2'),
+        toolMessage('call_2', [imageBlock(1)], {
+          plugin: { apiName: 'read_again', identifier: 'mcp-figma', type: 'mcp' },
+        }),
+      ];
+
+      const step1 = await makeProcessor().process(createContext(step1Input));
+      const step2 = await makeProcessor().process(createContext(step2Input));
+
+      expect(step2.messages.slice(0, 3)).toEqual(step1.messages.slice(0, -1));
+      expect(step2.messages.map((m: any) => m.role)).toEqual([
+        'user',
+        'assistant',
+        'tool',
+        'assistant',
+        'tool',
+        'user',
+      ]);
+      const tailParts = (step2.messages.at(-1) as any).content;
+      expect(tailParts).toHaveLength(2);
+      expect(tailParts[0].text).toContain('mcp-figma.read_again');
+      expect(tailParts[1].image_url.url).toContain('file-1');
+    });
+
+    it('переход Turn N → Turn N+1 оставляет сообщения Turn N байт-в-байт без пропавших вставок посередине', async () => {
+      const user1 = { content: 'Первый ход', role: 'user' };
+      const assistant1 = assistantCalls('call_1');
+      const tool1 = toolMessage('call_1', [imageBlock(1)]);
+      const assistantFinal = { content: 'Готово, вот ответ.', role: 'assistant' };
+      const user2 = { content: 'Второй ход', role: 'user' };
+
+      const turnN = await makeProcessor().process(createContext([user1, assistant1, tool1]));
+      const turnNPlus1 = await makeProcessor().process(
+        createContext([user1, assistant1, tool1, assistantFinal, user2]),
+      );
+
+      expect(turnNPlus1.messages.slice(0, 3)).toEqual(turnN.messages.slice(0, -1));
+      expect(turnNPlus1.messages.slice(0, 4)).toEqual([user1, assistant1, tool1, assistantFinal]);
+      expect(turnNPlus1.messages).toHaveLength(5);
+      expect(turnNPlus1.metadata.toolResultImages).toEqual({
+        candidates: 0,
+        inserted: 0,
+        messages: 0,
+      });
+    });
+  });
 });
 
 describe('MessagesEngine: картинки инструментов в общем конвейере', () => {
@@ -397,5 +542,24 @@ describe('MessagesEngine: картинки инструментов в обще�
 
     expect(without.at(-1)!.role).toBe('tool');
     expect(noVision.at(-1)!.role).toBe('tool');
+  });
+
+  it('forceFinish: true — хвостовое user-сообщение с картинками стоит непосредственно перед финальным force-finish prompt', async () => {
+    const result = await run({ forceFinish: true });
+
+    const roles = result.map((m) => m.role);
+    expect(roles.slice(-5)).toEqual(['user', 'assistant', 'tool', 'user', 'user']);
+
+    const imagesMsg = result.at(-2)!;
+    expect(isToolResultImagesMessage(imagesMsg)).toBe(true);
+    expect((imagesMsg.content as any[]).at(-1)).toEqual({
+      image_url: { detail: 'auto', url: 'https://s3.example/signed/file-1?X-Amz-Signature=abc' },
+      type: 'image_url',
+    });
+
+    const forceFinishMsg = result.at(-1)!;
+    expect(forceFinishMsg.role).toBe('user');
+    expect(typeof forceFinishMsg.content).toBe('string');
+    expect(forceFinishMsg.content).toContain('maximum step limit');
   });
 });

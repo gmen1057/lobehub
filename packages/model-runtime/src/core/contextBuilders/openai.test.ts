@@ -779,6 +779,45 @@ describe('convertOpenAIResponseInputs', () => {
     ]);
   });
 
+  it('should replay reasoning.encrypted_content in convertOpenAIResponseInputs', async () => {
+    const messages: OpenAIChatMessage[] = [
+      { content: 'Solve this', role: 'user' },
+      {
+        content: '42',
+        reasoning: {
+          content: 'Thought summary',
+          encrypted_content: 'gAAAA_encrypted_blob',
+        },
+        role: 'assistant',
+      },
+      {
+        content: 'Next step',
+        reasoning: {
+          encrypted_content: 'gAAAA_summary_less_blob',
+        },
+        role: 'assistant',
+      },
+    ];
+
+    const result = await convertOpenAIResponseInputs(messages);
+
+    expect(result).toEqual([
+      { content: 'Solve this', role: 'user' },
+      {
+        encrypted_content: 'gAAAA_encrypted_blob',
+        summary: [{ text: 'Thought summary', type: 'summary_text' }],
+        type: 'reasoning',
+      },
+      { content: '42', role: 'assistant' },
+      {
+        encrypted_content: 'gAAAA_summary_less_blob',
+        summary: [],
+        type: 'reasoning',
+      },
+      { content: 'Next step', role: 'assistant' },
+    ]);
+  });
+
   it('should pass forceVideoBase64 to convertMessageContent in video_url branch', async () => {
     process.env.LLM_VISION_VIDEO_USE_BASE64 = undefined;
 

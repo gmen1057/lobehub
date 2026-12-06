@@ -146,9 +146,13 @@ export const convertOpenAIResponseInputs = async (
       const items: OpenAI.Responses.ResponseInputItem[] = [];
 
       // if message has reasoning, add it as a separate reasoning item
-      if (message.reasoning?.content) {
+      const encryptedContent = message.reasoning?.encrypted_content;
+      if (message.reasoning?.content || encryptedContent) {
         items.push({
-          summary: [{ text: message.reasoning.content, type: 'summary_text' }],
+          ...(encryptedContent ? { encrypted_content: encryptedContent } : {}),
+          summary: message.reasoning?.content
+            ? [{ text: message.reasoning.content, type: 'summary_text' }]
+            : [],
           type: 'reasoning',
         } as OpenAI.Responses.ResponseReasoningItem);
       }

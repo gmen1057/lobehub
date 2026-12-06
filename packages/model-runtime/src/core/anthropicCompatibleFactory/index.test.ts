@@ -425,6 +425,66 @@ describe('Anthropic 1h prompt cache TTL', () => {
     }
   });
 
+  it('treats a tool result followed by synthetic tool-images user message as a 5m tool-loop continuation', async () => {
+    const tinyPngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const requestPayload = {
+      messages: [
+        { content: 'You are a helpful assistant.', role: 'system' as const },
+        { content: 'Prior turn question', role: 'user' as const },
+        { content: 'Prior turn answer', role: 'assistant' as const },
+        { content: 'a'.repeat(160_000), role: 'user' as const },
+        {
+          content: '',
+          role: 'assistant' as const,
+          tool_calls: [
+            {
+              function: { arguments: '{"prompt":"cat"}', name: 'generate_image' },
+              id: 'toolu_img_loop_1',
+              type: 'function' as const,
+            },
+          ],
+        },
+        {
+          content: 'Image generated',
+          role: 'tool' as const,
+          tool_call_id: 'toolu_img_loop_1',
+        },
+        {
+          content: [
+            { text: 'Images returned by tool generate_image:', type: 'text' as const },
+            {
+              image_url: { url: `data:image/png;base64,${tinyPngBase64}` },
+              type: 'image_url' as const,
+            },
+          ],
+          role: 'user' as const,
+        },
+      ],
+      model: 'claude-sonnet-5-5',
+      tools: sampleTools,
+    };
+
+    const result = await buildDefaultAnthropicPayload(requestPayload);
+    const controls = collectAllCacheControls(result);
+
+    // system (1h) + tools (1h) + turn-start user (1h) + tool_result tail (5m)
+    expect(controls).toEqual([
+      { location: 'system', value: { ttl: '1h', type: 'ephemeral' } },
+      { location: 'tools', value: { ttl: '1h', type: 'ephemeral' } },
+      { location: 'messages', value: { ttl: '1h', type: 'ephemeral' } },
+      { location: 'messages', value: { type: 'ephemeral' } },
+    ]);
+
+    const lastMessageBlocks = result.messages.at(-1)?.content as any[];
+    expect(lastMessageBlocks[0]).toMatchObject({
+      cache_control: { type: 'ephemeral' },
+      tool_use_id: 'toolu_img_loop_1',
+      type: 'tool_result',
+    });
+    expect(lastMessageBlocks.at(-1)?.cache_control).toBeUndefined();
+  });
+
   it('does not upgrade to 1h on a short chat carrying a large 2MB base64 image', async () => {
     const twoMbBase64 = 'A'.repeat(2_000_000);
     const requestPayload = {

@@ -2,6 +2,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 
 import type { AdditionalToolGroup } from '../../types/chat';
 import { buildAnthropicTools } from '../contextBuilders/anthropic';
+import { TOOL_RESULT_IMAGES_HEADER_PREFIX } from '../contextBuilders/historicalImages';
 
 /**
  * arckep (06.12.2026): mid-conversation tool changes for Claude.
@@ -124,7 +125,7 @@ const takeLastCacheControl = (
   message: Anthropic.MessageParam,
 ): { cacheControl: unknown; message: Anthropic.MessageParam } | undefined => {
   if (!Array.isArray(message.content)) return undefined;
-  const blocks = message.content as Array<Record<string, unknown>>;
+  const blocks = message.content as unknown as Array<Record<string, unknown>>;
   for (let i = blocks.length - 1; i >= 0; i--) {
     const block = blocks[i];
     if (!block?.cache_control) continue;
@@ -137,6 +138,36 @@ const takeLastCacheControl = (
     };
   }
   return undefined;
+};
+
+/**
+ * True when a synthetic dynamic tool-images carrier (`Images returned by tool ...`) was merged
+ * into `message.content` AFTER its `cache_control` breakpoint. In that case the breakpoint sits on
+ * the last stable `tool_result` before the volatile images and must NOT be stolen past them onto
+ * `tool_addition`.
+ */
+const hasSyntheticToolImagesAfterCacheControl = (message: Anthropic.MessageParam): boolean => {
+  if (!Array.isArray(message.content)) return false;
+  const blocks = message.content as unknown as Array<Record<string, unknown>>;
+  let lastCacheControlIdx = -1;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    if (blocks[i]?.cache_control) {
+      lastCacheControlIdx = i;
+      break;
+    }
+  }
+  if (lastCacheControlIdx < 0) return false;
+  for (let i = lastCacheControlIdx + 1; i < blocks.length; i++) {
+    const block = blocks[i];
+    if (
+      block?.type === 'text' &&
+      typeof block.text === 'string' &&
+      block.text.startsWith(TOOL_RESULT_IMAGES_HEADER_PREFIX)
+    ) {
+      return true;
+    }
+  }
+  return false;
 };
 
 export interface AnthropicToolAdditionResult {
@@ -201,7 +232,10 @@ export const insertAnthropicToolAdditions = (
       result.push(message);
       continue;
     }
-    const moved = index === messages.length - 1 ? takeLastCacheControl(message) : undefined;
+    const moved =
+      index === messages.length - 1 && !hasSyntheticToolImagesAfterCacheControl(message)
+        ? takeLastCacheControl(message)
+        : undefined;
     result.push(moved?.message ?? message);
     result.push({
       content: definitions.map((definition, blockIndex) => ({

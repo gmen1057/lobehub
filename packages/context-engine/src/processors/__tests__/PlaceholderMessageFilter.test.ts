@@ -115,6 +115,12 @@ describe('PlaceholderMessageFilter', () => {
       },
       {
         content: '',
+        id: 'a-encrypted-reasoning',
+        reasoning: { content: '', encrypted_content: 'enc_xyz' },
+        role: 'assistant',
+      },
+      {
+        content: '',
         id: 'a-reasoning-content',
         reasoning_content: 'DeepSeek reasoning',
         role: 'assistant',
@@ -128,6 +134,7 @@ describe('PlaceholderMessageFilter', () => {
       'a-obj-reasoning',
       'a-multimodal-reasoning',
       'a-signed-reasoning',
+      'a-encrypted-reasoning',
       'a-reasoning-content',
     ]);
     expect(result.metadata.placeholderMessageFilter).toEqual({ filteredCount: 0 });

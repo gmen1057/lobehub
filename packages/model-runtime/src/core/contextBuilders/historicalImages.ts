@@ -20,16 +20,34 @@ function countImages(parts: InputBlock[]): number {
   return count;
 }
 
+export const TOOL_RESULT_IMAGES_HEADER_PREFIX = 'Images returned by tool ';
+
+export function isSyntheticToolResultImagesUserMessage(
+  message: { content?: unknown; role?: string } | undefined,
+): boolean {
+  if (message?.role !== 'user' || !Array.isArray(message.content) || message.content.length === 0) {
+    return false;
+  }
+  const firstPart = message.content[0] as { text?: unknown; type?: unknown } | undefined;
+  return (
+    firstPart?.type === 'text' &&
+    typeof firstPart.text === 'string' &&
+    firstPart.text.startsWith(TOOL_RESULT_IMAGES_HEADER_PREFIX)
+  );
+}
+
 // A user-role Anthropic tool_result continues the turn that requested the tool.
+// A trailing synthetic tool-result images carrier also continues the active tool turn.
 // The current user message and everything following it bypass the history budget.
 export function limitHistoricalImages(messages: OpenAIChatMessage[]): OpenAIChatMessage[] {
   const current = messages.findLastIndex(
-    ({ role, content }) =>
-      role === 'user' &&
+    (msg) =>
+      msg.role === 'user' &&
+      !isSyntheticToolResultImagesUserMessage(msg) &&
       !(
-        Array.isArray(content) &&
-        content.length &&
-        (content as InputBlock[]).every((b) => b.type === 'tool_result')
+        Array.isArray(msg.content) &&
+        msg.content.length &&
+        (msg.content as InputBlock[]).every((b) => b.type === 'tool_result')
       ),
   );
   const historyEnd = current < 0 ? messages.length : current;

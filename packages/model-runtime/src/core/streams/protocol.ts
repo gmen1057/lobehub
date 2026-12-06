@@ -89,6 +89,8 @@ export interface StreamProtocolChunk {
     | 'tool_calls'
     // Model Thinking
     | 'reasoning'
+    // opaque encrypted reasoning payload (OpenAI / xAI Responses API)
+    | 'reasoning_encrypted'
     // use for reasoning signature, maybe only anthropic
     | 'reasoning_signature'
     // flagged reasoning signature
@@ -537,6 +539,13 @@ export function createCallbacksTransformer(cb: ChatStreamCallbacks | undefined) 
 
             aggregatedThinking += data;
             await callbacks.onThinking?.(data);
+            break;
+          }
+
+          case 'reasoning_encrypted': {
+            if (typeof data === 'string' && data.length > 0) {
+              await callbacks.onReasoningEncrypted?.(data);
+            }
             break;
           }
 

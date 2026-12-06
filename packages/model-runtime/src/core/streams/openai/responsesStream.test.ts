@@ -1437,4 +1437,76 @@ describe('OpenAIResponsesStream', () => {
       }),
     );
   });
+
+  it('should emit reasoning_encrypted and invoke onReasoningEncrypted when reasoning output_item.done carries encrypted_content', async () => {
+    const mockOpenAIStream = createReadableStream([
+      {
+        response: { id: 'resp_xai_1', status: 'in_progress' },
+        type: 'response.created',
+      },
+      {
+        item: {
+          encrypted_content: 'enc_xyz',
+          id: 'rs_1',
+          summary: [],
+          type: 'reasoning',
+        },
+        output_index: 0,
+        type: 'response.output_item.done',
+      },
+      {
+        delta: 'Final answer',
+        item_id: 'msg_1',
+        type: 'response.output_text.delta',
+      },
+      {
+        response: { id: 'resp_xai_1', status: 'completed' },
+        type: 'response.completed',
+      },
+    ]);
+
+    const onReasoningEncrypted = vi.fn();
+    const onText = vi.fn();
+
+    const protocolStream = OpenAIResponsesStream(mockOpenAIStream, {
+      callbacks: { onReasoningEncrypted, onText },
+      payload: { provider: 'xai' },
+    });
+    const chunks = await readStreamChunk(protocolStream);
+
+    expect(chunks).toContain('event: reasoning_encrypted\n');
+    expect(chunks).toContain('data: "enc_xyz"\n\n');
+    expect(onReasoningEncrypted).toHaveBeenCalledOnce();
+    expect(onReasoningEncrypted).toHaveBeenCalledWith('enc_xyz');
+    expect(onText).toHaveBeenCalledWith('Final answer');
+  });
+
+  it('should not emit reasoning_encrypted when reasoning output_item.done has no encrypted_content', async () => {
+    const mockOpenAIStream = createReadableStream([
+      {
+        response: { id: 'resp_xai_2', status: 'in_progress' },
+        type: 'response.created',
+      },
+      {
+        item: {
+          id: 'rs_2',
+          summary: [],
+          type: 'reasoning',
+        },
+        output_index: 0,
+        type: 'response.output_item.done',
+      },
+    ]);
+
+    const onReasoningEncrypted = vi.fn();
+
+    const protocolStream = OpenAIResponsesStream(mockOpenAIStream, {
+      callbacks: { onReasoningEncrypted },
+      payload: { provider: 'xai' },
+    });
+    const chunks = await readStreamChunk(protocolStream);
+
+    expect(chunks).not.toContain('event: reasoning_encrypted\n');
+    expect(onReasoningEncrypted).not.toHaveBeenCalled();
+  });
 });

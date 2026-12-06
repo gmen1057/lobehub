@@ -19,6 +19,16 @@ const log = debug('context-engine:processor:ToolResultImagesProcessor');
 /** arckep (19.10.2026): больше картинок из результатов инструментов за один запрос к модели не шлём. */
 export const TOOL_RESULT_IMAGES_LIMIT = 4;
 
+export const TOOL_RESULT_IMAGES_TEXT_PREFIX = 'Images returned by tool ';
+
+export const isToolResultImagesMessage = (message: any): boolean =>
+  message?.role === 'user' &&
+  Array.isArray(message.content) &&
+  message.content.length > 0 &&
+  message.content[0]?.type === 'text' &&
+  typeof message.content[0].text === 'string' &&
+  message.content[0].text.startsWith(TOOL_RESULT_IMAGES_TEXT_PREFIX);
+
 /** Картинка из блока `{type: 'image'}` результата MCP-инструмента, уже загруженная в хранилище. */
 export interface ToolResultImage {
   /** Запись файла в хранилище (ставит processContentBlocks) — по ней берётся подписанная ссылка */
@@ -89,8 +99,6 @@ interface Candidate {
   /** Индекс tool-сообщения, из которого картинка */
   index: number;
   label: string;
-  /** Индекс последнего tool-сообщения в подряд идущей группе — сюда вставляется user-сообщение */
-  runEnd: number;
 }
 
 /**
@@ -99,13 +107,16 @@ interface Candidate {
  * arckep (19.10.2026): инструмент может вернуть картинку (Figma `get_screenshot`, скриншот страницы...).
  * Провайдеры моделей принимают в tool-сообщении только текст, поэтому текст остаётся как есть (в нём
  * ссылка на файл), а модели со зрением картинки ТЕКУЩЕГО хода (после последнего user-сообщения)
- * передаются сразу после группы tool-сообщений отдельным user-сообщением:
+ * передаются ОДНИМ динамическим user-сообщением в самом хвосте истории (не врезаясь в середину
+ * префикса, чтобы кэш промпта на стороне провайдера не сбрасывался при вытеснении 5-й картинки,
+ * повторном чтении файла или переходе к следующему ходу):
  * «Images returned by tool <identifier>.<apiName> (already shown to the user; look at them to answer):»
  * + image_url. Не больше 4 картинок за запрос (самые свежие); картинки прошлых ходов — только ссылкой
  * в тексте их tool-сообщений; модель без зрения — ничего не добавляется.
  *
  * Стоит ПОСЛЕ ToolMessageReorder (порядок «assistant → его tool-сообщения» уже окончательный, требования
- * Anthropic/OpenAI/Gemini к парам tool_use/tool_result не нарушаются) и ДО MessageCleanup.
+ * Anthropic/OpenAI/Gemini к парам tool_use/tool_result не нарушаются), ДО ForceFinishSummaryInjector
+ * и ДО MessageCleanup.
  */
 export class ToolResultImagesProcessor extends BaseProcessor {
   readonly name = 'ToolResultImagesProcessor';
@@ -153,11 +164,8 @@ export class ToolResultImagesProcessor extends BaseProcessor {
       const images = extractToolResultImages(message.pluginState);
       if (images.length === 0) continue;
 
-      let runEnd = i;
-      while (runEnd + 1 < messages.length && messages[runEnd + 1].role === 'tool') runEnd++;
-
       const label = toolLabel(message, callNames);
-      for (const image of images) candidates.push({ image, index: i, label, runEnd });
+      for (const image of images) candidates.push({ image, index: i, label });
     }
 
     // Один и тот же файл — один раз (остаётся самое позднее упоминание); потом самые свежие.
@@ -184,42 +192,39 @@ export class ToolResultImagesProcessor extends BaseProcessor {
       }),
     );
 
-    // runEnd → части сообщения: на каждый tool-ответ с картинками — подпись и его картинки.
-    const insertions = new Map<number, any[]>();
+    // Одно динамическое хвостовое user-сообщение со всеми выбранными картинками текущего хода
+    // в хронологическом порядке (предыдущий префикс истории остаётся неизменным для prompt-cache).
+    const parts: any[] = [];
     let inserted = 0;
-    let lastHeader: { index: number; label: string } | undefined;
+    let lastHeaderIndex: number | undefined;
     selected.forEach((candidate, i) => {
       const url = resolved[i];
       if (!url) return;
 
-      const parts = insertions.get(candidate.runEnd) ?? [];
-      if (lastHeader?.index !== candidate.index || !parts.length) {
+      if (lastHeaderIndex !== candidate.index || parts.length === 0) {
         parts.push({
-          text: `Images returned by tool ${candidate.label} (already shown to the user; look at them to answer):`,
+          text: `${TOOL_RESULT_IMAGES_TEXT_PREFIX}${candidate.label} (already shown to the user; look at them to answer):`,
           type: 'text',
         });
-        lastHeader = { index: candidate.index, label: candidate.label };
+        lastHeaderIndex = candidate.index;
       }
       parts.push({ image_url: { detail: 'auto', url }, type: 'image_url' });
-      insertions.set(candidate.runEnd, parts);
       inserted++;
     });
 
-    if (insertions.size > 0) {
-      // Снизу вверх, чтобы индексы выше по списку не сдвигались.
-      for (const runEnd of [...insertions.keys()].sort((a, b) => b - a)) {
-        messages.splice(runEnd + 1, 0, { content: insertions.get(runEnd) ?? [], role: 'user' });
-      }
+    if (parts.length > 0) {
+      messages.push({ content: parts, role: 'user' });
     }
 
+    const messageCount = parts.length > 0 ? 1 : 0;
     clonedContext.metadata.toolResultImages = {
       candidates: candidates.length,
       inserted,
-      messages: insertions.size,
+      messages: messageCount,
     };
 
     log(
-      `Tool result images: ${candidates.length} candidates, ${inserted} inserted in ${insertions.size} user message(s)`,
+      `Tool result images: ${candidates.length} candidates, ${inserted} inserted in ${messageCount} user message(s)`,
     );
 
     return this.markAsExecuted(clonedContext);
