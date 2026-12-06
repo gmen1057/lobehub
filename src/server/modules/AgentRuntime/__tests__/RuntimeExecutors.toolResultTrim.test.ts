@@ -29,6 +29,9 @@ vi.mock('@lobechat/model-runtime', async () => ({
   countAnthropicUserTurns: (
     await import('../../../../../packages/model-runtime/src/core/anthropicCompatibleFactory/resolveCacheTTL')
   ).countAnthropicUserTurns,
+  supportsAnthropicInlineTools: (
+    await import('../../../../../packages/model-runtime/src/core/anthropicCompatibleFactory/inlineTools')
+  ).supportsAnthropicInlineTools,
 }));
 vi.mock('model-bank', () => ({
   LOBE_DEFAULT_MODEL_LIST: [

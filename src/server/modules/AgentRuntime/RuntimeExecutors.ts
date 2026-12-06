@@ -52,6 +52,7 @@ import {
   type ChatStreamPayload,
   consumeStreamUntilDone,
   countAnthropicUserTurns,
+  supportsAnthropicInlineTools,
 } from '@lobechat/model-runtime';
 import {
   chainCompressContext,
@@ -109,6 +110,7 @@ import { persistFailedLLM } from './persistFailedLLM';
 import { persistInterruptedLLM } from './persistInterruptedLLM';
 import { fitRejectedPrompt } from './rejectedPrompt';
 import { resolveServerModelParams } from './serverModelParams';
+import { keepInMemoryUserMessages } from './stableUserMessages';
 import { type IStreamEventManager } from './types';
 
 const log = debug('lobe-server:agent-runtime:streaming-executors');
@@ -1087,15 +1089,18 @@ export const createRuntimeExecutors = (
 
     const tools = resolved.tools.length > 0 ? resolved.tools : undefined;
     const toolDiscoveryConfig = buildToolDiscoveryConfig(operationToolSet, operationStartActiveIds);
-    const additionalToolPlan: AdditionalToolPlan =
-      provider === 'openai'
-        ? buildAdditionalToolGroups(
-            state.messages,
-            state.activatedStepTools ?? [],
-            operationToolSet.manifestMap,
-            new Set(operationStartResolved.enabledToolIds),
-          )
-        : { groups: [], unanchoredTools: [] };
+    // Append-only tool activation: OpenAI Responses `additional_tools` items and Claude
+    // `tool_addition` blocks keep top-level tools at the operation-start snapshot.
+    const supportsAppendOnlyTools =
+      provider === 'openai' || (provider === 'anthropic' && supportsAnthropicInlineTools(model));
+    const additionalToolPlan: AdditionalToolPlan = supportsAppendOnlyTools
+      ? buildAdditionalToolGroups(
+          state.messages,
+          state.activatedStepTools ?? [],
+          operationToolSet.manifestMap,
+          new Set(operationStartResolved.enabledToolIds),
+        )
+      : { groups: [], unanchoredTools: [] };
     const operationStartTools = [...operationStartResolved.tools];
     if (additionalToolPlan.groups.length > 0 && additionalToolPlan.unanchoredTools.length > 0) {
       const seenToolNames = new Set(operationStartTools.map((tool) => tool.function.name));
@@ -4337,6 +4342,10 @@ export const createRuntimeExecutors = (
 
               return nextMsg;
             });
+
+      // arckep (06.12.2026): user messages stay exactly as the previous steps rendered them
+      // (attachment order, in-memory PDF layout and document text) — see stableUserMessages.ts
+      newState.messages = keepInMemoryUserMessages(newState.messages, state.messages);
 
       const syntheticResults = toolResults.filter((r) => r.synthetic);
       if (syntheticResults.length > 0) {
