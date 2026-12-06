@@ -173,8 +173,13 @@ export const buildDefaultAnthropicPayload = async (
   // they were at operation start so the cached prefix (tools → system → history) survives.
   const useInlineToolAdditions =
     directAnthropic && supportsAnthropicInlineTools(model) && (additionalTools?.length ?? 0) > 0;
+  const operationStartTopLevelTools =
+    operationStartTools ?? excludeAdditionalAnthropicTools(tools, additionalTools);
+  // An operation that started without tools sent no `tools` key; keep that shape (not `[]`).
   const topLevelTools = useInlineToolAdditions
-    ? (operationStartTools ?? excludeAdditionalAnthropicTools(tools, additionalTools))
+    ? operationStartTopLevelTools?.length
+      ? operationStartTopLevelTools
+      : undefined
     : tools;
 
   const { anthropic: anthropicModels } = await import('model-bank');
