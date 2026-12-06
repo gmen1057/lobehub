@@ -3156,6 +3156,63 @@ describe('RuntimeExecutors', () => {
       expect(result.newState.messages).toHaveLength(4);
     });
 
+    it('keeps the in-memory user message across the DB refresh so the cached prompt prefix stays intact', async () => {
+      // Production 2026-12-01/02: step 0 rendered the attachments in attach order with the
+      // in-memory PDF layout; the DB reload ordered them by files.createdAt and dropped the
+      // layout, so the same user message changed between steps and Claude re-wrote it.
+      const inMemoryUser = {
+        content: 'Compare these',
+        fileList: [
+          { content: 'B body', fileType: 'text/plain', id: 'file-b', name: 'b.txt', size: 6 },
+          { content: 'A body', fileType: 'text/plain', id: 'file-a', name: 'a.txt', size: 6 },
+        ],
+        id: 'msg-1',
+        metadata: { layouts: [{ file: 'b.pdf' }] },
+        role: 'user',
+      };
+      mockMessageModel.query = vi.fn().mockResolvedValue([
+        {
+          content: 'Compare these',
+          fileList: [
+            { content: 'A body', fileType: 'text/plain', id: 'file-a', name: 'a.txt', size: 6 },
+            { content: 'B body', fileType: 'text/plain', id: 'file-b', name: 'b.txt', size: 6 },
+          ],
+          id: 'msg-1',
+          role: 'user',
+        },
+        { id: 'msg-2', content: 'Response', role: 'assistant', tool_calls: [] },
+        { id: 'tool-msg-1', content: 'Tool result 1', role: 'tool', tool_call_id: 'tool-call-1' },
+        { id: 'msg-new', content: 'Queued follow-up', role: 'user' },
+      ]);
+
+      const executors = createRuntimeExecutors(ctx);
+      const state = createMockState({ messages: [inMemoryUser] as any });
+
+      const result = await executors.call_tools_batch!(
+        {
+          payload: {
+            parentMessageId: 'assistant-msg-123',
+            toolsCalling: [
+              {
+                apiName: 'search',
+                arguments: '{}',
+                id: 'tool-call-1',
+                identifier: 'web-search',
+                type: 'default' as const,
+              },
+            ],
+          },
+          type: 'call_tools_batch' as const,
+        },
+        state,
+      );
+
+      const messages = result.newState.messages as any[];
+      expect(messages[0]).toEqual(inMemoryUser);
+      expect(messages.map((m) => m.id)).toEqual(['msg-1', 'msg-2', 'tool-msg-1', 'msg-new']);
+      expect(messages[3].content).toBe('Queued follow-up');
+    });
+
     it('should include id in refreshed messages', async () => {
       const executors = createRuntimeExecutors(ctx);
       const state = createMockState();

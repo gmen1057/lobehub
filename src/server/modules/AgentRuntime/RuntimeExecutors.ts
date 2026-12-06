@@ -110,6 +110,7 @@ import { persistFailedLLM } from './persistFailedLLM';
 import { persistInterruptedLLM } from './persistInterruptedLLM';
 import { fitRejectedPrompt } from './rejectedPrompt';
 import { resolveServerModelParams } from './serverModelParams';
+import { keepInMemoryUserMessages } from './stableUserMessages';
 import { type IStreamEventManager } from './types';
 
 const log = debug('lobe-server:agent-runtime:streaming-executors');
@@ -4341,6 +4342,10 @@ export const createRuntimeExecutors = (
 
               return nextMsg;
             });
+
+      // arckep (06.12.2026): user messages stay exactly as the previous steps rendered them
+      // (attachment order, in-memory PDF layout and document text) — see stableUserMessages.ts
+      newState.messages = keepInMemoryUserMessages(newState.messages, state.messages);
 
       const syntheticResults = toolResults.filter((r) => r.synthetic);
       if (syntheticResults.length > 0) {
