@@ -1,9 +1,127 @@
 import { ModelProvider } from 'model-bank';
 
+import { isSyntheticToolResultImagesUserMessage } from '../../core/contextBuilders/historicalImages';
 import type { OpenAICompatibleFactoryOptions } from '../../core/openaiCompatibleFactory';
 import { createOpenAICompatibleRuntime } from '../../core/openaiCompatibleFactory';
+import type { OpenAIChatMessage } from '../../types';
 import { processMultiProviderModelList } from '../../utils/modelParse';
 import type { OpenRouterModelCard, OpenRouterReasoning } from './type';
+
+const OPENROUTER_EXPLICIT_CACHE_MODEL_RE = /^(?:anthropic|amazon|qwen)\//i;
+const OPENROUTER_CACHE_CONTROL = { type: 'ephemeral' } as const;
+
+const hasExistingCacheControl = (message: OpenAIChatMessage): boolean =>
+  Array.isArray(message.content) &&
+  message.content.some((part) => Boolean((part as { cache_control?: unknown })?.cache_control));
+
+const hasMarkableText = (message: OpenAIChatMessage | undefined): boolean => {
+  if (!message) return false;
+  if (typeof message.content === 'string') return message.content.trim().length > 0;
+  if (Array.isArray(message.content)) {
+    return message.content.some(
+      (part) =>
+        part?.type === 'text' && typeof part.text === 'string' && part.text.trim().length > 0,
+    );
+  }
+  return false;
+};
+
+const withOpenRouterCacheControl = (message: OpenAIChatMessage): OpenAIChatMessage => {
+  if (hasExistingCacheControl(message)) return message;
+
+  if (typeof message.content === 'string') {
+    if (!message.content.trim()) return message;
+    return {
+      ...message,
+      content: [
+        {
+          cache_control: { ...OPENROUTER_CACHE_CONTROL },
+          text: message.content,
+          type: 'text',
+        },
+      ],
+    };
+  }
+
+  if (Array.isArray(message.content)) {
+    const lastTextIdx = message.content.findLastIndex(
+      (part) =>
+        part?.type === 'text' && typeof part.text === 'string' && part.text.trim().length > 0,
+    );
+    if (lastTextIdx < 0) return message;
+
+    return {
+      ...message,
+      content: message.content.map((part, idx) =>
+        idx === lastTextIdx && part.type === 'text'
+          ? { ...part, cache_control: { ...OPENROUTER_CACHE_CONTROL } }
+          : part,
+      ),
+    };
+  }
+
+  return message;
+};
+
+/**
+ * Inject at most 2 explicit `cache_control: { type: 'ephemeral' }` breakpoints
+ * for OpenRouter model families that require explicit cache markers
+ * (`anthropic/*`, `amazon/*`, `qwen/*`):
+ * 1) `messages[0]` when `role === 'system'` with non-empty text;
+ * 2) the latest real `user` message (or non-tool-calling `assistant` fallback)
+ *    before any trailing synthetic tool-result images carrier.
+ * Never mutates `role === 'tool'` messages or caller inputs.
+ */
+export const addOpenRouterCacheBreakpoints = (
+  messages: OpenAIChatMessage[],
+): OpenAIChatMessage[] => {
+  if (!Array.isArray(messages) || messages.length === 0) return messages;
+
+  const targetIndices = new Set<number>();
+
+  if (messages[0]?.role === 'system' && hasMarkableText(messages[0])) {
+    targetIndices.add(0);
+  }
+
+  let scanEnd = messages.length - 1;
+  while (scanEnd >= 0 && isSyntheticToolResultImagesUserMessage(messages[scanEnd])) {
+    scanEnd -= 1;
+  }
+
+  const minIdx = targetIndices.has(0) ? 1 : 0;
+  let secondIdx = -1;
+  for (let i = scanEnd; i >= minIdx; i--) {
+    const msg = messages[i];
+    if (
+      msg?.role === 'user' &&
+      !isSyntheticToolResultImagesUserMessage(msg) &&
+      hasMarkableText(msg)
+    ) {
+      secondIdx = i;
+      break;
+    }
+  }
+
+  if (secondIdx === -1) {
+    for (let i = scanEnd; i >= minIdx; i--) {
+      const msg = messages[i];
+      if (msg?.role === 'assistant' && !msg.tool_calls?.length && hasMarkableText(msg)) {
+        secondIdx = i;
+        break;
+      }
+    }
+  }
+
+  if (secondIdx >= 0) {
+    targetIndices.add(secondIdx);
+  }
+
+  if (targetIndices.size === 0) return messages;
+
+  return messages.map((msg, idx) =>
+    targetIndices.has(idx) ? withOpenRouterCacheControl(msg) : msg,
+  );
+};
 
 const formatPrice = (price?: string) => {
   if (price === undefined || price === '-1') return undefined;
@@ -15,6 +133,7 @@ export const params = {
   chatCompletion: {
     handlePayload: (payload) => {
       const {
+        enabledContextCaching,
         reasoning_effort,
         thinking,
         reasoning: _reasoning,
@@ -71,9 +190,15 @@ export const params = {
             }
           : undefined);
 
+      const messages =
+        enabledContextCaching !== false && OPENROUTER_EXPLICIT_CACHE_MODEL_RE.test(model)
+          ? addOpenRouterCacheBreakpoints(rest.messages)
+          : rest.messages;
+
       return {
         ...rest,
         ...(image_config && { image_config }),
+        ...(messages !== undefined && { messages }),
         ...(modalities && { modalities }),
         model: payload.enabledSearch ? `${payload.model}:online` : payload.model,
         ...(reasoning && { reasoning }),

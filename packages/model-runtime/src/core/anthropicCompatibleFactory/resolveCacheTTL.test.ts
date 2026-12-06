@@ -318,6 +318,21 @@ describe('selectAnthropicCacheTTL', () => {
 
     expect(countAnthropicUserTurns(singleRealTurn)).toBe(1);
     expect(selectAnthropicCacheTTL({ messages: singleRealTurn })).toBe('5m');
+
+    const withSyntheticToolImages = [
+      { content: 'a'.repeat(120_000), role: 'user' as const },
+      { content: 'done', role: 'tool' as const, tool_call_id: 'call_1' },
+      {
+        content: [
+          { text: 'Images returned by tool render_chart:', type: 'text' as const },
+          { image_url: { url: 'https://example.test/chart.png' }, type: 'image_url' as const },
+        ],
+        role: 'user' as const,
+      },
+    ];
+
+    expect(countAnthropicUserTurns(withSyntheticToolImages)).toBe(1);
+    expect(selectAnthropicCacheTTL({ messages: withSyntheticToolImages })).toBe('5m');
   });
 
   it('uses the aiAgent pre-computed token estimate so topicCacheTtlMs matches the wire TTL', () => {

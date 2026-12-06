@@ -37,6 +37,7 @@ import {
   buildSearchTool,
   capAnthropicMessageCacheControlBlocks,
 } from '../contextBuilders/anthropic';
+import { isSyntheticToolResultImagesUserMessage } from '../contextBuilders/historicalImages';
 import { resolveModelSamplingParameters } from '../parameterResolver';
 import { AnthropicStream } from '../streams';
 import { type ComputeChatCostOptions } from '../usageConverters/utils/computeChatCost';
@@ -197,14 +198,33 @@ export const buildDefaultAnthropicPayload = async (
   // Anthropic never rejects a request for placing a '1h' breakpoint after '5m'.
   const cacheTTL = selectAnthropicCacheTTL({ ...payload, enabledContextCaching });
   const cacheControl = cacheTTL ? buildAnthropicCacheControl(cacheTTL) : undefined;
-  const lastMessage = messages.at(-1);
   const isToolResultMessage = (message: (typeof messages)[number] | undefined) =>
     message?.role === 'tool' ||
     (Array.isArray(message?.content) &&
       message.content.some((part: any) => part?.type === 'tool_result'));
-  const isToolLoopContinuation = isToolResultMessage(lastMessage);
+  // Skip trailing synthetic tool-result images carrier(s) so a tool step
+  // accompanied by dynamic tool images is still recognized as a tool-loop continuation.
+  let lastEffectiveIndex = messages.length - 1;
+  while (
+    lastEffectiveIndex >= 0 &&
+    isSyntheticToolResultImagesUserMessage(messages[lastEffectiveIndex])
+  ) {
+    lastEffectiveIndex -= 1;
+  }
+  const lastEffectiveMessage = lastEffectiveIndex >= 0 ? messages[lastEffectiveIndex] : undefined;
+  let prevEffectiveIndex = lastEffectiveIndex - 1;
+  while (
+    prevEffectiveIndex >= 0 &&
+    isSyntheticToolResultImagesUserMessage(messages[prevEffectiveIndex])
+  ) {
+    prevEffectiveIndex -= 1;
+  }
+  const prevEffectiveMessage = prevEffectiveIndex >= 0 ? messages[prevEffectiveIndex] : undefined;
+  const isToolLoopContinuation = isToolResultMessage(lastEffectiveMessage);
   const isToolLoopFollowUp =
-    !isToolLoopContinuation && lastMessage?.role === 'user' && isToolResultMessage(messages.at(-2));
+    !isToolLoopContinuation &&
+    lastEffectiveMessage?.role === 'user' &&
+    isToolResultMessage(prevEffectiveMessage);
   const hasExplicitCacheTTL = payload.cacheTTL === '5m' || payload.cacheTTL === '1h';
   const tailCacheTTL =
     !hasExplicitCacheTTL && cacheTTL === '1h' && isToolLoopContinuation ? '5m' : undefined;

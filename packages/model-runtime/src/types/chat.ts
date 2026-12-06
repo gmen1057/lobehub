@@ -21,6 +21,10 @@ interface UserMessageContentPartThinking {
   type: 'thinking';
 }
 interface UserMessageContentPartText {
+  cache_control?: {
+    ttl?: '5m' | '1h';
+    type: 'ephemeral';
+  };
   text: string;
   type: 'text';
 }
@@ -50,6 +54,7 @@ export interface OpenAIChatMessage {
   reasoning?: {
     content?: string;
     duration?: number;
+    encrypted_content?: string;
   };
   role: LLMRoleType;
   tool_call_id?: string;
@@ -324,6 +329,11 @@ export interface ChatStreamCallbacks {
    **/
   onFinal?: (data: OnFinishData) => Promise<void> | void;
   onGrounding?: (grounding: any) => Promise<void> | void;
+  /**
+   * `onReasoningEncrypted`: Called when the provider returns an opaque encrypted
+   * reasoning payload (e.g., OpenAI/xAI Responses API `reasoning.encrypted_content`).
+   */
+  onReasoningEncrypted?: (encryptedContent: string) => Promise<void> | void;
   /**
    * `onReasoningPart`: Called for each reasoning/thinking part in multimodal output.
    * Used for models that return structured reasoning with mixed text and images.

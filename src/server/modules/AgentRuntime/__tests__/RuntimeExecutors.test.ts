@@ -348,6 +348,93 @@ describe('RuntimeExecutors', () => {
       );
     });
 
+    it('should persist reasoning.encrypted_content from OpenAIResponsesStream even when reasoning summary is empty', async () => {
+      const { consumeStreamUntilDone: realConsume } =
+        await import('../../../../../packages/model-runtime/src/utils/consumeStream');
+      const { OpenAIResponsesStream } =
+        await import('../../../../../packages/model-runtime/src/core/streams/openai/responsesStream');
+      const { createReadableStream } =
+        await import('../../../../../packages/model-runtime/src/core/streams/utils');
+
+      vi.mocked(consumeStreamUntilDone).mockImplementationOnce(realConsume);
+
+      const mockChat = vi.fn().mockImplementation(async (_payload, options) => {
+        const rawStream = createReadableStream([
+          {
+            response: { id: 'resp_grok_1', status: 'in_progress' },
+            type: 'response.created',
+          },
+          {
+            item: {
+              encrypted_content: 'enc_xyz',
+              id: 'rs_grok_1',
+              summary: [],
+              type: 'reasoning',
+            },
+            output_index: 0,
+            type: 'response.output_item.done',
+          },
+          {
+            delta: 'Done',
+            item_id: 'msg_grok_1',
+            type: 'response.output_text.delta',
+          },
+          {
+            response: { id: 'resp_grok_1', status: 'completed' },
+            type: 'response.completed',
+          },
+        ]);
+        const protocolStream = OpenAIResponsesStream(rawStream as any, {
+          callbacks: options?.callback,
+          payload: { provider: 'xai' },
+        });
+        return new Response(protocolStream);
+      });
+      vi.mocked(initModelRuntimeFromDB).mockResolvedValueOnce({ chat: mockChat } as any);
+
+      const executors = createRuntimeExecutors(ctx);
+      const state = createMockState({
+        modelRuntimeConfig: {
+          model: 'grok-4.7',
+          provider: 'xai',
+        },
+      });
+
+      const result = await executors.call_llm!(
+        {
+          payload: {
+            messages: [{ content: 'Hi', role: 'user' }],
+            model: 'grok-4.7',
+            provider: 'xai',
+            tools: [],
+          },
+          type: 'call_llm' as const,
+        },
+        state,
+      );
+
+      expect(mockMessageModel.update).toHaveBeenCalledWith(
+        'msg-123',
+        expect.objectContaining({
+          content: 'Done',
+          reasoning: {
+            content: '',
+            encrypted_content: 'enc_xyz',
+          },
+        }),
+      );
+      expect(result.newState.messages.at(-1)).toEqual(
+        expect.objectContaining({
+          content: 'Done',
+          reasoning: {
+            content: '',
+            encrypted_content: 'enc_xyz',
+          },
+          role: 'assistant',
+        }),
+      );
+    });
+
     it('should execute compress_context and return compression_result', async () => {
       const mockChat = vi.fn().mockImplementation(async (_payload, options) => {
         expect(mockUpsertRollingCompressionGroup).not.toHaveBeenCalled();

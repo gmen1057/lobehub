@@ -156,6 +156,18 @@ const transformOpenAIStream = (
       }
 
       case 'response.output_item.done': {
+        if (chunk.item?.type === 'reasoning') {
+          const encryptedContent = (chunk.item as { encrypted_content?: unknown })
+            .encrypted_content;
+          if (typeof encryptedContent === 'string' && encryptedContent.length > 0) {
+            return {
+              data: encryptedContent,
+              id: chunk.item.id,
+              type: 'reasoning_encrypted',
+            };
+          }
+        }
+
         if (streamContext.returnedCitationArray?.length) {
           return {
             data: { citations: streamContext.returnedCitationArray },

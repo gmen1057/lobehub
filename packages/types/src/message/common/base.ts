@@ -50,6 +50,10 @@ export interface ModelReasoning {
   content?: string;
   duration?: number;
   /**
+   * Opaque encrypted reasoning payload returned by Responses API providers (e.g. xAI Grok)
+   */
+  encrypted_content?: string;
+  /**
    * Flag indicating if content is multimodal (serialized MessageContentPart[])
    */
   isMultimodal?: boolean;
@@ -60,6 +64,7 @@ export interface ModelReasoning {
 export const ModelReasoningSchema = z.object({
   content: z.string().optional(),
   duration: z.number().optional(),
+  encrypted_content: z.string().optional(),
   isMultimodal: z.boolean().optional(),
   signature: z.string().optional(),
 });

@@ -1601,6 +1601,7 @@ export const createRuntimeExecutors = (
         let resolvedToolCalls: ChatToolPayload[] = [];
         let unresolvedToolCalls: UnresolvedToolCallItem[] = [];
         let thinkingContent = '';
+        let reasoningEncryptedContent = '';
         const imageList: any[] = [];
         let grounding: any = null;
         let currentStepUsage: any = undefined;
@@ -1692,9 +1693,20 @@ export const createRuntimeExecutors = (
             model,
             provider,
             reasoning: hasReasoningImages
-              ? { content: serializePartsForStorage(reasoningParts), isMultimodal: true }
-              : thinkingContent
-                ? { content: thinkingContent }
+              ? {
+                  content: serializePartsForStorage(reasoningParts),
+                  ...(reasoningEncryptedContent
+                    ? { encrypted_content: reasoningEncryptedContent }
+                    : {}),
+                  isMultimodal: true,
+                }
+              : thinkingContent || reasoningEncryptedContent
+                ? {
+                    content: thinkingContent || '',
+                    ...(reasoningEncryptedContent
+                      ? { encrypted_content: reasoningEncryptedContent }
+                      : {}),
+                  }
                 : undefined,
             usage: currentStepUsage,
           });
@@ -1748,6 +1760,7 @@ export const createRuntimeExecutors = (
                   content = '';
                   rawContent = '';
                   thinkingContent = '';
+                  reasoningEncryptedContent = '';
                   toolsCalling = [];
                   tool_calls = [];
                   resolvedToolCalls = [];
@@ -1785,6 +1798,11 @@ export const createRuntimeExecutors = (
                       textBufferTimer = null;
                     }, BUFFER_INTERVAL);
                   }
+                }
+              },
+              onReasoningEncrypted: async (encrypted) => {
+                if (typeof encrypted === 'string' && encrypted.length > 0) {
+                  reasoningEncryptedContent = encrypted;
                 }
               },
               onThinking: async (reasoning) => {
@@ -2366,18 +2384,24 @@ export const createRuntimeExecutors = (
 
           log('[%s:%d] call_llm completed', operationId, stepIndex);
 
-          // Determine final reasoning - handle multimodal reasoning
+          // Determine final reasoning - handle multimodal reasoning and encrypted reasoning
           let finalReasoning: any = undefined;
           if (hasReasoningImages) {
             // Has images, use multimodal format
             finalReasoning = {
               content: serializePartsForStorage(reasoningParts),
+              ...(reasoningEncryptedContent
+                ? { encrypted_content: reasoningEncryptedContent }
+                : {}),
               isMultimodal: true,
             };
-          } else if (thinkingContent) {
-            // Has text from reasoning but no images
+          } else if (thinkingContent || reasoningEncryptedContent) {
+            // Has text from reasoning and/or encrypted reasoning content (e.g. xAI Responses API)
             finalReasoning = {
-              content: thinkingContent,
+              content: thinkingContent || '',
+              ...(reasoningEncryptedContent
+                ? { encrypted_content: reasoningEncryptedContent }
+                : {}),
             };
           }
 
@@ -2572,6 +2596,7 @@ export const createRuntimeExecutors = (
             newState.messages.push({
               content,
               createdAt: Date.now(),
+              ...(reasoningEncryptedContent && finalReasoning ? { reasoning: finalReasoning } : {}),
               ...(inlineReasoningContent !== undefined
                 ? { reasoning_content: inlineReasoningContent }
                 : {}),

@@ -348,6 +348,145 @@ describe('LobeOpenRouterAI - custom features', () => {
       );
     });
 
+    describe('explicit prompt cache breakpoints', () => {
+      it.each(['anthropic/claude-sonnet-4.5', 'amazon/ergo-1.0', 'qwen/qwen3-235b-a22b'])(
+        'should inject up to 2 cache_control breakpoints for %s without mutating caller messages',
+        async (model) => {
+          const inputMessages = [
+            { content: 'You are helpful.', role: 'system' as const },
+            { content: 'First question', role: 'user' as const },
+            { content: 'First answer', role: 'assistant' as const },
+            { content: 'Follow-up question', role: 'user' as const },
+          ];
+
+          await instance.chat({
+            messages: inputMessages,
+            model,
+          });
+
+          const sentPayload = (instance['client'].chat.completions.create as any).mock.calls[0][0];
+          expect(sentPayload.messages).toEqual([
+            {
+              content: [
+                {
+                  cache_control: { type: 'ephemeral' },
+                  text: 'You are helpful.',
+                  type: 'text',
+                },
+              ],
+              role: 'system',
+            },
+            { content: 'First question', role: 'user' },
+            { content: 'First answer', role: 'assistant' },
+            {
+              content: [
+                {
+                  cache_control: { type: 'ephemeral' },
+                  text: 'Follow-up question',
+                  type: 'text',
+                },
+              ],
+              role: 'user',
+            },
+          ]);
+          // Caller inputs remain untouched
+          expect(inputMessages[0].content).toBe('You are helpful.');
+          expect(inputMessages[3].content).toBe('Follow-up question');
+        },
+      );
+
+      it('should skip trailing synthetic tool-images message and never mutate role: tool messages', async () => {
+        await instance.chat({
+          messages: [
+            { content: 'System prompt', role: 'system' },
+            {
+              content: [
+                { text: 'Inspect this image', type: 'text' },
+                { image_url: { url: 'https://example.test/a.png' }, type: 'image_url' },
+              ],
+              role: 'user',
+            },
+            {
+              content: '',
+              role: 'assistant',
+              tool_calls: [
+                {
+                  function: { arguments: '{}', name: 'render' },
+                  id: 'call_1',
+                  type: 'function',
+                },
+              ],
+            },
+            { content: 'Rendered ok', role: 'tool', tool_call_id: 'call_1' },
+            {
+              content: [
+                { text: 'Images returned by tool render:', type: 'text' },
+                { image_url: { url: 'https://example.test/out.png' }, type: 'image_url' },
+              ],
+              role: 'user',
+            },
+          ],
+          model: 'anthropic/claude-opus-4.6',
+        });
+
+        const sentPayload = (instance['client'].chat.completions.create as any).mock.calls[0][0];
+        expect(sentPayload.messages[0].content).toEqual([
+          { cache_control: { type: 'ephemeral' }, text: 'System prompt', type: 'text' },
+        ]);
+        expect(sentPayload.messages[1].content).toEqual([
+          { cache_control: { type: 'ephemeral' }, text: 'Inspect this image', type: 'text' },
+          { image_url: { url: 'https://example.test/a.png' }, type: 'image_url' },
+        ]);
+        expect(sentPayload.messages[3]).toEqual({
+          content: 'Rendered ok',
+          role: 'tool',
+          tool_call_id: 'call_1',
+        });
+        expect(sentPayload.messages[4].content[0].cache_control).toBeUndefined();
+      });
+
+      it.each([
+        'minimax/minimax-m2.5',
+        'deepseek/deepseek-v3.2',
+        'moonshotai/kimi-k2',
+        'openai/gpt-5.4',
+        'google/gemini-3-pro',
+        'x-ai/grok-4',
+        'z-ai/glm-5',
+      ])('should leave messages untouched for automatic-caching model %s', async (model) => {
+        await instance.chat({
+          messages: [
+            { content: 'System prompt', role: 'system' },
+            { content: 'Hello', role: 'user' },
+          ],
+          model,
+        });
+
+        const sentPayload = (instance['client'].chat.completions.create as any).mock.calls[0][0];
+        expect(sentPayload.messages).toEqual([
+          { content: 'System prompt', role: 'system' },
+          { content: 'Hello', role: 'user' },
+        ]);
+      });
+
+      it('should not inject cache_control when enabledContextCaching is false', async () => {
+        await instance.chat({
+          enabledContextCaching: false,
+          messages: [
+            { content: 'System prompt', role: 'system' },
+            { content: 'Hello', role: 'user' },
+          ],
+          model: 'anthropic/claude-sonnet-4.5',
+        });
+
+        const sentPayload = (instance['client'].chat.completions.create as any).mock.calls[0][0];
+        expect(sentPayload.messages).toEqual([
+          { content: 'System prompt', role: 'system' },
+          { content: 'Hello', role: 'user' },
+        ]);
+      });
+    });
+
     describe('image model handling', () => {
       it('should add modalities for model with -image suffix', async () => {
         await instance.chat({

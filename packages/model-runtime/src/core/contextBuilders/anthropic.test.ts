@@ -1253,6 +1253,147 @@ describe('anthropicHelpers', () => {
       });
     });
 
+    it('places tail cache_control on the last tool_result before merged synthetic tool images', async () => {
+      const tinyPngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      vi.mocked(parseDataUri).mockReturnValue({
+        base64: tinyPngBase64,
+        mimeType: 'image/png',
+        type: 'base64',
+      });
+
+      const built = await buildAnthropicMessages(
+        [
+          { content: 'Generate and inspect a diagram', role: 'user' },
+          {
+            content: '',
+            role: 'assistant',
+            tool_calls: [
+              {
+                function: { arguments: '{}', name: 'render_diagram' },
+                id: 'toolu_img_1',
+                type: 'function',
+              },
+            ],
+          },
+          {
+            content: 'Diagram rendered',
+            role: 'tool',
+            tool_call_id: 'toolu_img_1',
+          },
+          {
+            content: [
+              { text: 'Images returned by tool render_diagram:', type: 'text' },
+              {
+                image_url: { url: `data:image/png;base64,${tinyPngBase64}` },
+                type: 'image_url',
+              },
+            ],
+            role: 'user',
+          },
+        ],
+        {
+          anchorCacheTTL: '1h',
+          cacheTTL: '1h',
+          enabledContextCaching: true,
+          tailCacheTTL: '5m',
+        },
+      );
+
+      expect(built).toHaveLength(3);
+      // Turn-start user anchor stays at 1h
+      expect(built[0].content).toEqual([
+        {
+          cache_control: { ttl: '1h', type: 'ephemeral' },
+          text: 'Generate and inspect a diagram',
+          type: 'text',
+        },
+      ]);
+
+      // Tail cache_control (5m) lands on tool_result BEFORE synthetic text+image
+      const tailBlocks = built[2].content as any[];
+      expect(tailBlocks[0]).toMatchObject({
+        cache_control: { type: 'ephemeral' },
+        tool_use_id: 'toolu_img_1',
+        type: 'tool_result',
+      });
+      expect(tailBlocks[1]).toEqual({
+        text: 'Images returned by tool render_diagram:',
+        type: 'text',
+      });
+      expect(tailBlocks[1].cache_control).toBeUndefined();
+      expect(tailBlocks[2].type).toBe('image');
+      expect(tailBlocks[2].cache_control).toBeUndefined();
+    });
+
+    it('places tail cache_control on messages.at(-2) and skips standalone synthetic tool images for turnStartAnchor', async () => {
+      const tinyPngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      vi.mocked(parseDataUri).mockReturnValue({
+        base64: tinyPngBase64,
+        mimeType: 'image/png',
+        type: 'base64',
+      });
+
+      const built = await buildAnthropicMessages(
+        [
+          { content: 'Turn start prompt', role: 'user' },
+          {
+            content: '',
+            role: 'assistant',
+            tool_calls: [
+              {
+                function: { arguments: '{}', name: 'render_diagram' },
+                id: 'toolu_img_2',
+                type: 'function',
+              },
+            ],
+          },
+          {
+            content: 'Rendered',
+            role: 'tool',
+            tool_call_id: 'toolu_img_2',
+          },
+          { content: 'Checking the output now', role: 'assistant' },
+          {
+            content: [
+              { text: 'Images returned by tool render_diagram:', type: 'text' },
+              {
+                image_url: { url: `data:image/png;base64,${tinyPngBase64}` },
+                type: 'image_url',
+              },
+            ],
+            role: 'user',
+          },
+        ],
+        {
+          anchorCacheTTL: '1h',
+          cacheTTL: '1h',
+          enabledContextCaching: true,
+          tailCacheTTL: '5m',
+        },
+      );
+
+      expect(built.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant', 'user']);
+      // Turn-start human user message is anchored at 1h
+      expect(built[0].content).toEqual([
+        {
+          cache_control: { ttl: '1h', type: 'ephemeral' },
+          text: 'Turn start prompt',
+          type: 'text',
+        },
+      ]);
+      // Tail breakpoint lands on messages.at(-2) (assistant) instead of standalone synthetic tool images
+      expect(built[3].content).toEqual([
+        {
+          cache_control: { type: 'ephemeral' },
+          text: 'Checking the output now',
+          type: 'text',
+        },
+      ]);
+      expect((built[4].content as any[]).some((b) => Boolean(b?.cache_control))).toBe(false);
+    });
+
     it('should omit ttl for cacheTTL: "5m" and emit no cache_control when enabledContextCaching is false', async () => {
       const messages: OpenAIChatMessage[] = [{ content: 'Hello', role: 'user' }];
 

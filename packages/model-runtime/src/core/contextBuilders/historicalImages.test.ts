@@ -4,7 +4,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { OpenAIChatMessage } from '../../types';
 import { buildAnthropicMessages } from './anthropic';
 import { buildGoogleMessages } from './google';
-import { limitHistoricalImages } from './historicalImages';
+import {
+  isSyntheticToolResultImagesUserMessage,
+  limitHistoricalImages,
+  TOOL_RESULT_IMAGES_HEADER_PREFIX,
+} from './historicalImages';
 
 const photo = (url: string) => ({ image_url: { url }, type: 'image_url' as const });
 
@@ -90,4 +94,72 @@ it('Google downloads only the retained six of 106 old URLs and every current att
   }
   expect(contents.at(-1)?.parts).toHaveLength(8);
   expect(contents.at(-1)?.parts?.every((p) => p.inlineData?.mimeType === 'image/jpeg')).toBe(true);
+});
+
+it('detects synthetic tool-result images carrier messages accurately', () => {
+  expect(
+    isSyntheticToolResultImagesUserMessage({
+      content: [
+        { text: `${TOOL_RESULT_IMAGES_HEADER_PREFIX}gen_img:`, type: 'text' },
+        photo('https://example.test/tool.png'),
+      ],
+      role: 'user',
+    }),
+  ).toBe(true);
+
+  expect(isSyntheticToolResultImagesUserMessage(undefined)).toBe(false);
+  expect(isSyntheticToolResultImagesUserMessage({ content: 'hello', role: 'user' })).toBe(false);
+  expect(isSyntheticToolResultImagesUserMessage({ content: [], role: 'user' })).toBe(false);
+  expect(
+    isSyntheticToolResultImagesUserMessage({
+      content: [{ text: `${TOOL_RESULT_IMAGES_HEADER_PREFIX}gen_img:`, type: 'text' }],
+      role: 'assistant',
+    }),
+  ).toBe(false);
+  expect(
+    isSyntheticToolResultImagesUserMessage({
+      content: [{ text: 'Regular user message', type: 'text' }],
+      role: 'user',
+    }),
+  ).toBe(false);
+});
+
+it('does not trap current human user images in history when trailing synthetic tool images exist', () => {
+  const oldPhotos = Array.from({ length: 7 }, (_, i) => photo(`https://example.test/old-${i}`));
+  const currentUserPhoto = photo('https://example.test/current-user.png');
+  const toolPhoto = photo('https://example.test/tool-result.png');
+
+  const history: OpenAIChatMessage[] = [
+    ...oldPhotos.map((p) => ({ content: [p], role: 'user' as const })),
+    { content: [{ text: 'Edit this photo', type: 'text' }, currentUserPhoto], role: 'user' },
+    {
+      content: '',
+      role: 'assistant',
+      tool_calls: [
+        {
+          function: { arguments: '{}', name: 'edit_image' },
+          id: 'call_1',
+          type: 'function',
+        },
+      ],
+    },
+    { content: 'done', role: 'tool', tool_call_id: 'call_1' },
+    {
+      content: [
+        { text: `${TOOL_RESULT_IMAGES_HEADER_PREFIX}edit_image:`, type: 'text' },
+        toolPhoto,
+      ],
+      role: 'user',
+    },
+  ];
+
+  const limited = limitHistoricalImages(history);
+
+  // Older historical images are trimmed (4 dropped from the 7 old photos),
+  // while the current human turn and trailing synthetic tool images remain intact.
+  expect(limited[0].content).toMatchObject([{ type: 'text' }]);
+  expect(limited[3].content).toMatchObject([{ type: 'text' }]);
+  expect(limited[4].content).toEqual([oldPhotos[4]]);
+  expect(limited[7]).toEqual(history[7]);
+  expect(limited[10]).toEqual(history[10]);
 });
