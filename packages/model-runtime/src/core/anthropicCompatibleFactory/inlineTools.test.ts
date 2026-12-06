@@ -1,11 +1,14 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { LobeAnthropicAI } from '../../providers/anthropic';
 import { buildDefaultAnthropicPayload } from './index';
 import {
   ANTHROPIC_INLINE_TOOLS_BETA,
   buildAnthropicInlineToolsRequestHeaders,
+  isAnthropicInlineToolsRejection,
   mergeAnthropicBetaHeader,
+  resetAnthropicInlineToolsRejection,
   supportsAnthropicInlineTools,
 } from './inlineTools';
 
@@ -180,7 +183,20 @@ describe('buildDefaultAnthropicPayload with activated tools', () => {
       },
       type: 'tool_definition',
     });
-    expect(JSON.stringify(addition)).not.toContain('cache_control');
+    // The activation step also writes a breakpoint after the additions (block, not definition),
+    // so a large toolset cannot push the next step out of the 20-position lookback
+    expect(addition.content[0].cache_control).toBeUndefined();
+    expect(addition.content[1].cache_control).toEqual({ type: 'ephemeral' });
+    expect(JSON.stringify(addition.content[1].tool)).not.toContain('cache_control');
+    const breakpoints = (payload: any) =>
+      (
+        JSON.stringify([payload.system, payload.tools, payload.messages]).match(
+          /"cache_control"/g,
+        ) ?? []
+      ).length;
+    expect(breakpoints(activation)).toBeLessThanOrEqual(4);
+    const nextAddition = next.messages.find((m: any) => m.role === 'system') as any;
+    expect(JSON.stringify(nextAddition)).not.toContain('cache_control');
 
     // The activation request is a byte prefix of the next step once moving breakpoints are ignored
     expect(stripCacheControl(next.messages.slice(0, activation.messages.length))).toEqual(
@@ -233,5 +249,74 @@ describe('buildDefaultAnthropicPayload with activated tools', () => {
       ]);
       expect(payload.messages.some((m: any) => m.role === 'system')).toBe(false);
     }
+  });
+});
+
+describe('chat() with the inline-tools beta', () => {
+  const messages = [system, user, activationCall, activationResult] as any[];
+  const chatPayload = {
+    additionalTools,
+    messages,
+    model: 'claude-sonnet-5-5',
+    operationStartTools,
+    temperature: 1,
+    tools: allTools,
+  } as any;
+
+  afterEach(() => {
+    resetAnthropicInlineToolsRejection();
+    vi.restoreAllMocks();
+  });
+
+  it('sends the beta header and the tool_addition message to the direct Claude API', async () => {
+    const runtime = new LobeAnthropicAI({ apiKey: 'test' });
+    const create = vi
+      .spyOn(runtime['client'].messages, 'create')
+      .mockResolvedValue(new ReadableStream() as any);
+
+    await runtime.chat(chatPayload);
+
+    const [body, requestOptions] = create.mock.calls[0] as any[];
+    expect(requestOptions.headers['anthropic-beta']).toContain(ANTHROPIC_INLINE_TOOLS_BETA);
+    expect(body.tools.map((tool: any) => tool.name)).toEqual([activateTool.function.name]);
+    expect(body.messages.at(-1).role).toBe('system');
+  });
+
+  it('falls back to the legacy request once the API rejects the beta, and stays there', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const runtime = new LobeAnthropicAI({ apiKey: 'test' });
+    const rejection = Object.assign(new Error('400 invalid_request_error'), {
+      error: {
+        error: {
+          message: `Unexpected value(s) \`${ANTHROPIC_INLINE_TOOLS_BETA}\` for the \`anthropic-beta\` header.`,
+          type: 'invalid_request_error',
+        },
+        type: 'error',
+      },
+      status: 400,
+    });
+    const create = vi
+      .spyOn(runtime['client'].messages, 'create')
+      .mockRejectedValueOnce(rejection)
+      .mockImplementation(async () => new ReadableStream() as any);
+
+    await runtime.chat(chatPayload);
+    await runtime.chat(chatPayload);
+
+    expect(create).toHaveBeenCalledTimes(3);
+    for (const [body, requestOptions] of create.mock.calls.slice(1) as any[][]) {
+      expect(requestOptions.headers?.['anthropic-beta']).toBeUndefined();
+      expect(body.tools.map((tool: any) => tool.name)).toEqual(
+        allTools.map((tool) => tool.function.name),
+      );
+      expect(body.messages.some((m: any) => m.role === 'system')).toBe(false);
+    }
+  });
+
+  it('does not treat unrelated 400s as a beta rejection', () => {
+    expect(
+      isAnthropicInlineToolsRejection({ error: { message: 'prompt is too long' }, status: 400 }),
+    ).toBe(false);
+    expect(isAnthropicInlineToolsRejection({ message: 'anthropic-beta', status: 500 })).toBe(false);
   });
 });

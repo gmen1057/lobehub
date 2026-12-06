@@ -21,9 +21,39 @@ export const ANTHROPIC_INLINE_TOOLS_BETA = 'inline-tools-2026-09-15';
 const INLINE_TOOLS_MODEL_RE =
   /^claude-(?:opus-5(?:-5)?|opus-4-8|sonnet-5-5|haiku-5-5|fable-5(?:-[12])?|mythos-5(?:-[12])?)(?:-\d{8})?$/;
 
+// Set once the API rejects the beta or the block shape; the process then stays on the legacy path.
+let inlineToolsRejected = false;
+
 /** Kill switch: `ARCKEP_ANTHROPIC_INLINE_TOOLS=0` restores the legacy top-level tools mutation. */
 export const isAnthropicInlineToolsEnabled = (): boolean =>
-  process.env.ARCKEP_ANTHROPIC_INLINE_TOOLS !== '0';
+  !inlineToolsRejected && process.env.ARCKEP_ANTHROPIC_INLINE_TOOLS !== '0';
+
+/**
+ * A 400 that names the beta header or the inline-tools blocks (the organization lacks the beta,
+ * or the shape changed): switch this process to the legacy path so Claude chats keep working.
+ */
+export const isAnthropicInlineToolsRejection = (error: unknown): boolean => {
+  const candidate = error as { error?: unknown; message?: unknown; status?: unknown } | null;
+  if (candidate?.status !== 400) return false;
+  const message = typeof candidate.message === 'string' ? candidate.message : '';
+  let body = '';
+  try {
+    body = JSON.stringify(candidate.error ?? '');
+  } catch {
+    // unserialisable error body: the message alone decides
+  }
+  const text = `${message} ${body}`;
+  return /anthropic-beta|inline-tools|tool_addition|tool_definition/i.test(text);
+};
+
+export const disableAnthropicInlineTools = (): void => {
+  inlineToolsRejected = true;
+};
+
+/** Test helper. */
+export const resetAnthropicInlineToolsRejection = (): void => {
+  inlineToolsRejected = false;
+};
 
 export const supportsAnthropicInlineTools = (model?: string | null): boolean =>
   typeof model === 'string' &&
@@ -99,11 +129,17 @@ export interface AnthropicToolAdditionResult {
  * carries the anchoring `tool_result`. A mid-conversation system message must follow a user
  * message and be either last or followed by an assistant turn; otherwise the group falls back
  * to top-level tools.
+ *
+ * `tailCacheControl`: when the inserted message ends the request (the activation step), its last
+ * block gets an extra breakpoint. Each `tool_addition` may count as its own lookback position, so
+ * activating a large toolset could otherwise push the next step's breakpoint more than 20
+ * positions away from the last cache write (the tail breakpoint sits on the anchoring result).
  */
 export const insertAnthropicToolAdditions = (
   messages: Anthropic.MessageParam[],
   groups: AdditionalToolGroup[] | undefined,
   excludeNames: Set<string> = new Set(),
+  tailCacheControl?: Anthropic.Messages.CacheControlEphemeral,
 ): AnthropicToolAdditionResult => {
   if (!groups?.length) return { messages, unplacedTools: [] };
 
@@ -142,10 +178,14 @@ export const insertAnthropicToolAdditions = (
     result.push(message);
     const definitions = insertions.get(index);
     if (!definitions) continue;
+    const isLast = index === messages.length - 1;
     result.push({
-      content: definitions.map((definition) => ({
+      content: definitions.map((definition, blockIndex) => ({
         tool: { definition, type: 'tool_definition' },
         type: 'tool_addition',
+        ...(isLast && tailCacheControl && blockIndex === definitions.length - 1
+          ? { cache_control: { ...tailCacheControl } }
+          : {}),
       })),
       role: 'system',
     } as unknown as Anthropic.MessageParam);

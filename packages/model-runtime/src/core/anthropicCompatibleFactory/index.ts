@@ -44,8 +44,10 @@ import { createAnthropicGenerateObject } from './generateObject';
 import { handleAnthropicError } from './handleAnthropicError';
 import {
   buildAnthropicInlineToolsRequestHeaders,
+  disableAnthropicInlineTools,
   excludeAdditionalAnthropicTools,
   insertAnthropicToolAdditions,
+  isAnthropicInlineToolsRejection,
   supportsAnthropicInlineTools,
 } from './inlineTools';
 import {
@@ -258,7 +260,12 @@ export const buildDefaultAnthropicPayload = async (
   if (useInlineToolAdditions) {
     const topLevelNames = new Set((topLevelTools ?? []).map((tool) => tool.function.name));
     if (enabledSearch) topLevelNames.add(buildSearchTool().name);
-    const placement = insertAnthropicToolAdditions(postMessages, additionalTools, topLevelNames);
+    const placement = insertAnthropicToolAdditions(
+      postMessages,
+      additionalTools,
+      topLevelNames,
+      cacheControl,
+    );
     postMessages = placement.messages;
     if (placement.unplacedTools.length > 0) {
       resolvedTopLevelTools = [...(topLevelTools ?? []), ...placement.unplacedTools];
@@ -653,44 +660,71 @@ export const createAnthropicCompatibleRuntime = <T extends Record<string, any> =
 
         log('chat called with model: %s, stream: %s', payload.model, payload.stream ?? true);
 
-        const postPayload = await chatCompletion.handlePayload(
-          payload,
-          this._options,
-          options?.signal ? { signal: options.signal } : undefined,
-        );
-        const shouldStream = postPayload.stream ?? payload.stream ?? true;
-        const finalPayload = {
-          ...postPayload,
-          metadata: options?.user
-            ? { user_id: options.user }
-            : provider === 'anthropic'
-              ? postPayload.metadata
-              : undefined,
-          stream: shouldStream,
-        };
-        if (provider === 'anthropic') {
-          assertAnthropicRequestSize(
-            finalPayload,
-            Math.min(requestLimitBytes, ANTHROPIC_REQUEST_LIMIT_BYTES),
+        const preparePayload = async () => {
+          const prepared = await chatCompletion.handlePayload!(
+            payload,
+            this._options,
+            options?.signal ? { signal: options.signal } : undefined,
           );
+          const prepareStream = prepared.stream ?? payload.stream ?? true;
+          const prepareFinal = {
+            ...prepared,
+            metadata: options?.user
+              ? { user_id: options.user }
+              : provider === 'anthropic'
+                ? prepared.metadata
+                : undefined,
+            stream: prepareStream,
+          };
+          if (provider === 'anthropic') {
+            assertAnthropicRequestSize(
+              prepareFinal,
+              Math.min(requestLimitBytes, ANTHROPIC_REQUEST_LIMIT_BYTES),
+            );
+          }
+
+          if (debugParams?.chatCompletion?.()) {
+            // eslint-disable-next-line no-console
+            console.log('[requestPayload]');
+            // eslint-disable-next-line no-console
+            console.log(JSON.stringify(prepareFinal), '\n');
+          }
+
+          const inlineTools =
+            provider === 'anthropic' && supportsAnthropicInlineTools(payload.model);
+          return {
+            finalPayload: prepareFinal,
+            inlineTools,
+            postPayload: prepared,
+            requestHeaders: inlineTools
+              ? buildAnthropicInlineToolsRequestHeaders(options?.requestHeaders)
+              : options?.requestHeaders,
+            shouldStream: prepareStream,
+          };
+        };
+
+        let prepared = await preparePayload();
+        let response;
+        try {
+          response = await this.client.messages.create(prepared.finalPayload, {
+            headers: prepared.requestHeaders,
+            signal: options?.signal,
+          });
+        } catch (error) {
+          // arckep (06.12.2026): the API refused the inline-tools beta or its blocks — fall back to
+          // the legacy request for this and every later call of the process instead of failing chats.
+          if (!prepared.inlineTools || !isAnthropicInlineToolsRejection(error)) throw error;
+          disableAnthropicInlineTools();
+          console.warn(
+            '[anthropic] inline-tools beta rejected (HTTP 400); this process falls back to top-level tools',
+          );
+          prepared = await preparePayload();
+          response = await this.client.messages.create(prepared.finalPayload, {
+            headers: prepared.requestHeaders,
+            signal: options?.signal,
+          });
         }
-
-        if (debugParams?.chatCompletion?.()) {
-          // eslint-disable-next-line no-console
-          console.log('[requestPayload]');
-          // eslint-disable-next-line no-console
-          console.log(JSON.stringify(finalPayload), '\n');
-        }
-
-        const requestHeaders =
-          provider === 'anthropic' && supportsAnthropicInlineTools(payload.model)
-            ? buildAnthropicInlineToolsRequestHeaders(options?.requestHeaders)
-            : options?.requestHeaders;
-
-        const response = await this.client.messages.create(finalPayload, {
-          headers: requestHeaders,
-          signal: options?.signal,
-        });
+        const { postPayload, shouldStream } = prepared;
 
         const pricing = await getModelPricing(payload.model, this.id);
         const pricingOptions = await chatCompletion?.getPricingOptions?.(payload, postPayload);
