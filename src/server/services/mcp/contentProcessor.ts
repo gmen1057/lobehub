@@ -1,4 +1,5 @@
 import debug from 'debug';
+import mime from 'mime';
 import pMap from 'p-map';
 
 import { fileEnv } from '@/envs/file';
@@ -40,7 +41,7 @@ const mimeFromFilename = (name: string): string => {
       return 'image/jpeg';
     }
     default: {
-      return 'application/octet-stream';
+      return mime.getType(name) || 'application/octet-stream';
     }
   }
 };
@@ -73,10 +74,10 @@ const uploadJsonFilePayload = async (
   const pathname = `${fileEnv.NEXT_PUBLIC_S3_FILE_PATH}/mcp/files/${today}/${nanoid()}-${filename}`;
 
   const { fileId, url } = await fileService.uploadBase64(parsed.content_base64, pathname);
-  log(`File payload uploaded, proxy URL: ${url} mime=${mimeFromFilename(filename)}`);
+  const mimeType = mimeFromFilename(filename);
+  log(`File payload uploaded, proxy URL: ${url} mime=${mimeType}`);
 
   const blocks: ToolCallContent[] = [{ text: `Файл готов: [${filename}](${url})`, type: 'text' }];
-  const mimeType = mimeFromFilename(filename);
   if (fileImagesAsMedia && mimeType.startsWith('image/'))
     blocks.push({ data: url, fileId, mimeType, type: 'image' });
   return blocks;

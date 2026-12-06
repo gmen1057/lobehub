@@ -173,6 +173,11 @@ export class ToolNameResolver {
           }
         }
 
+        const canonicalName = this.generate(payload.identifier, payload.apiName, payload.type);
+        if (canonicalName !== rawName) {
+          repairedNames[toolCall.id] = canonicalName;
+        }
+
         resolved.push(payload);
         continue;
       }

@@ -26,7 +26,7 @@ import {
   users,
 } from '../../../schemas';
 import type { LobeChatDatabase } from '../../../type';
-import { MessageModel } from '../../message';
+import { MessageModel, orderMessageAttachments } from '../../message';
 import { codeEmbedding } from '../fixtures/embedding';
 
 const serverDB: LobeChatDatabase = await getTestDB();
@@ -2873,6 +2873,151 @@ describe('MessageModel Query Tests', () => {
         // Both trajectories should have the same groupId
         expect(agent1Result[1].groupId).toBe('group-1');
         expect(agent2Result[1].groupId).toBe('group-1');
+      });
+    });
+
+    describe('attachmentOrder preservation across DB reload', () => {
+      it('persists attachmentOrder on create without mutating caller metadata and restores attach order in query and queryByIds', async () => {
+        await serverDB.insert(files).values([
+          {
+            createdAt: new Date('2024-01-01T10:00:00Z'),
+            fileType: 'image/png',
+            id: 'img-oldest',
+            name: 'a-img.png',
+            size: 100,
+            url: 'img-oldest.png',
+            userId,
+          },
+          {
+            createdAt: new Date('2024-01-01T10:01:00Z'),
+            fileType: 'image/png',
+            id: 'img-newest',
+            name: 'b-img.png',
+            size: 100,
+            url: 'img-newest.png',
+            userId,
+          },
+          {
+            createdAt: new Date('2024-01-01T10:02:00Z'),
+            fileType: 'application/pdf',
+            id: 'doc-oldest',
+            name: 'a-doc.pdf',
+            size: 200,
+            url: 'doc-oldest.pdf',
+            userId,
+          },
+          {
+            createdAt: new Date('2024-01-01T10:03:00Z'),
+            fileType: 'application/pdf',
+            id: 'doc-newest',
+            name: 'b-doc.pdf',
+            size: 200,
+            url: 'doc-newest.pdf',
+            userId,
+          },
+        ]);
+
+        const callerMetadata: Record<string, unknown> = { customFlag: true };
+        const attachOrder = ['doc-newest', 'img-newest', 'doc-oldest', 'img-oldest'];
+
+        const created = await messageModel.create(
+          {
+            content: 'reverse attached files',
+            files: attachOrder,
+            metadata: callerMetadata as any,
+            role: 'user',
+            sessionId: '1',
+          },
+          'msg-ordered-attachments',
+        );
+
+        // Caller metadata object must not be mutated
+        expect(callerMetadata).toEqual({ customFlag: true });
+        expect((created.metadata as any)?.attachmentOrder).toEqual(attachOrder);
+
+        const queried = await messageModel.query({ sessionId: '1' });
+        const byIds = await messageModel.queryByIds(['msg-ordered-attachments']);
+
+        for (const list of [queried, byIds]) {
+          const msg = list.find((m) => m.id === 'msg-ordered-attachments');
+          expect(msg?.fileList?.map((f) => f.id)).toEqual(['doc-newest', 'doc-oldest']);
+          expect(msg?.imageList?.map((i) => i.id)).toEqual(['img-newest', 'img-oldest']);
+        }
+      });
+
+      it('keeps (files.createdAt, files.name) order for legacy messages without attachmentOrder and places unlisted files at the end', async () => {
+        await serverDB.insert(files).values([
+          {
+            createdAt: new Date('2024-01-01T10:00:00Z'),
+            fileType: 'application/pdf',
+            id: 'legacy-1',
+            name: 'first.pdf',
+            size: 100,
+            url: 'first.pdf',
+            userId,
+          },
+          {
+            createdAt: new Date('2024-01-01T10:05:00Z'),
+            fileType: 'application/pdf',
+            id: 'legacy-2',
+            name: 'second.pdf',
+            size: 100,
+            url: 'second.pdf',
+            userId,
+          },
+          {
+            createdAt: new Date('2024-01-01T10:10:00Z'),
+            fileType: 'application/pdf',
+            id: 'legacy-3',
+            name: 'third.pdf',
+            size: 100,
+            url: 'third.pdf',
+            userId,
+          },
+        ]);
+
+        await serverDB.insert(messages).values([
+          {
+            content: 'legacy message',
+            id: 'msg-legacy-order',
+            role: 'user',
+            sessionId: '1',
+            userId,
+          },
+          {
+            content: 'partial order message',
+            id: 'msg-partial-order',
+            metadata: { attachmentOrder: ['legacy-3', 'legacy-1'] } as any,
+            role: 'user',
+            sessionId: '1',
+            userId,
+          },
+        ]);
+        await serverDB.insert(messagesFiles).values([
+          { fileId: 'legacy-2', messageId: 'msg-legacy-order', userId },
+          { fileId: 'legacy-1', messageId: 'msg-legacy-order', userId },
+          { fileId: 'legacy-3', messageId: 'msg-legacy-order', userId },
+          { fileId: 'legacy-1', messageId: 'msg-partial-order', userId },
+          { fileId: 'legacy-2', messageId: 'msg-partial-order', userId },
+          { fileId: 'legacy-3', messageId: 'msg-partial-order', userId },
+        ]);
+
+        const queried = await messageModel.query({ sessionId: '1' });
+        const byIds = await messageModel.queryByIds(['msg-legacy-order', 'msg-partial-order']);
+
+        for (const list of [queried, byIds]) {
+          const legacy = list.find((m) => m.id === 'msg-legacy-order');
+          const partial = list.find((m) => m.id === 'msg-partial-order');
+          expect(legacy?.fileList?.map((f) => f.id)).toEqual(['legacy-1', 'legacy-2', 'legacy-3']);
+          expect(partial?.fileList?.map((f) => f.id)).toEqual(['legacy-3', 'legacy-1', 'legacy-2']);
+        }
+
+        // Direct helper check for duplicate IDs in attachmentOrder
+        expect(
+          orderMessageAttachments([{ id: 'a' }, { id: 'b' }, { id: 'c' }], {
+            attachmentOrder: ['c', 'a', 'c'],
+          }).map((x) => x.id),
+        ).toEqual(['c', 'a', 'b']);
       });
     });
   });

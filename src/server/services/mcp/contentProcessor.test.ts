@@ -1,12 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type ToolCallContent } from '@/libs/mcp';
+import { FileService } from '@/server/services/file';
 
 import {
   contentBlocksToString,
   processContentBlocks,
   replaceMediaBlocksWithText,
 } from './contentProcessor';
+
+vi.mock('@/server/services/file/impls', () => ({
+  createFileServiceModule: () => ({
+    uploadMedia: vi.fn(),
+  }),
+}));
 
 describe('contentProcessor', () => {
   describe('contentBlocksToString', () => {
@@ -300,6 +307,95 @@ describe('contentProcessor', () => {
       expect(str).toBe('Here is the screenshot:\n\n![](https://myapp.com/f/img-uuid)');
       // The critical assertion: no double URL prefix
       expect(str).not.toContain('https://myapp.com/https://myapp.com');
+    });
+  });
+
+  describe('processContentBlocks with real FileService.uploadBase64', () => {
+    it.each([
+      ['report.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+      ['budget.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+      ['archive.zip', 'application/zip'],
+    ])(
+      'uploads sandbox %s payload through real uploadBase64 without Invalid image url error',
+      async (filename, expectedFileType) => {
+        const fileService = new FileService({} as any, 'test-user');
+        const uploadMediaSpy = vi
+          .spyOn(fileService, 'uploadMedia')
+          .mockImplementation(async (key) => ({ key }));
+        const createFileRecordSpy = vi.spyOn(fileService, 'createFileRecord').mockResolvedValue({
+          fileId: `id-${filename}`,
+          url: `https://example.com/f/id-${filename}`,
+        });
+
+        const blocks: ToolCallContent[] = [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              success: true,
+              filename,
+              size: 5,
+              content_base64: 'aGVsbG8=',
+            }),
+          },
+        ];
+
+        const result = await processContentBlocks(blocks, fileService, { degradeOnError: true });
+
+        expect(result).toEqual([
+          {
+            type: 'text',
+            text: `Файл готов: [${filename}](https://example.com/f/id-${filename})`,
+          },
+        ]);
+        expect(uploadMediaSpy).toHaveBeenCalledWith(
+          expect.stringMatching(new RegExp(`mcp/files/\\d{4}-\\d{2}-\\d{2}/.+-${filename}$`)),
+          Buffer.from('hello'),
+        );
+        expect(createFileRecordSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            fileType: expectedFileType,
+            size: 5,
+          }),
+        );
+      },
+    );
+
+    it('resolves non-hardcoded image extensions via mime fallback for fileImagesAsMedia', async () => {
+      const fileService = new FileService({} as any, 'test-user');
+      vi.spyOn(fileService, 'uploadMedia').mockImplementation(async (key) => ({ key }));
+      vi.spyOn(fileService, 'createFileRecord').mockResolvedValue({
+        fileId: 'id-chart-webp',
+        url: 'https://example.com/f/id-chart-webp',
+      });
+
+      const result = await processContentBlocks(
+        [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              success: true,
+              filename: 'chart.webp',
+              size: 5,
+              content_base64: 'aGVsbG8=',
+            }),
+          },
+        ],
+        fileService,
+        { degradeOnError: true, fileImagesAsMedia: true },
+      );
+
+      expect(result).toEqual([
+        {
+          type: 'text',
+          text: 'Файл готов: [chart.webp](https://example.com/f/id-chart-webp)',
+        },
+        {
+          type: 'image',
+          data: 'https://example.com/f/id-chart-webp',
+          fileId: 'id-chart-webp',
+          mimeType: 'image/webp',
+        },
+      ]);
     });
   });
 });

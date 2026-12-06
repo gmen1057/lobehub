@@ -2270,7 +2270,8 @@ export class AiAgentService {
         attachmentRefs.length > 0 ||
         pdfLayouts.length > 0 ||
         deepseekDocumentIds?.length ||
-        workspaceDelta
+        workspaceDelta ||
+        (fileIds && fileIds.length > 1)
           ? {
               ...(deepseekDocumentIds?.length
                 ? {
@@ -2281,6 +2282,7 @@ export class AiAgentService {
                   }
                 : {}),
               ...(attachmentRefs.length > 0 ? { attachments: attachmentRefs } : {}),
+              ...(fileIds && fileIds.length > 1 ? { attachmentOrder: fileIds } : {}),
               ...(pdfLayouts.length > 0 ? { layouts: pdfLayouts } : {}),
               ...(workspaceDelta ? { workspaceDelta } : {}),
             }
