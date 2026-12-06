@@ -3,6 +3,7 @@ import {
   TOOL_CALL_REPEAT_STOP_MESSAGE,
   TOOL_ERROR_CIRCUIT_BREAKER_FALLBACK_MESSAGE,
 } from '@lobechat/agent-runtime';
+import { ToolCallProcessor, ToolNameResolver } from '@lobechat/context-engine';
 import { consumeStreamUntilDone } from '@lobechat/model-runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -2589,6 +2590,12 @@ describe('RuntimeExecutors', () => {
         const toolMessage = result.newState.messages.at(-1) as any;
         expect(toolMessage).toEqual({
           content: 'Frame\n\n![](https://arckep.ru/chat/f/file-1)',
+          plugin: {
+            apiName: 'get_screenshot',
+            arguments: '{}',
+            identifier: 'mcp-figma',
+            type: 'mcp',
+          },
           pluginState: {
             content: [
               {
@@ -2621,6 +2628,12 @@ describe('RuntimeExecutors', () => {
 
         expect(result.newState.messages.at(-1)).toEqual({
           content: 'plain',
+          plugin: {
+            apiName: 'get_screenshot',
+            arguments: '{}',
+            identifier: 'mcp-figma',
+            type: 'mcp',
+          },
           role: 'tool',
           tool_call_id: 'tool-call-1',
         });
@@ -2943,6 +2956,245 @@ describe('RuntimeExecutors', () => {
       await executors.call_tool!(stopInstruction, state);
 
       expect(mockToolExecutionService.executeTool).toHaveBeenCalledTimes(2);
+    });
+
+    it('attaches plugin to in-memory role: tool message so ToolCallProcessor emits identical name to DB reload', async () => {
+      mockToolExecutionService.executeTool.mockResolvedValue({
+        content: 'file contents',
+        executionTime: 15,
+        state: {},
+        success: true,
+      });
+
+      const executors = createRuntimeExecutors(ctx);
+      const state = createMockState({
+        messages: [
+          { content: 'read file', role: 'user' },
+          {
+            content: '',
+            role: 'assistant',
+            tool_calls: [
+              {
+                function: {
+                  arguments: '{"path":"README.md"}',
+                  name: 'arckep-workspace____readProjectFile____builtin',
+                },
+                id: 'call_ws_1',
+                type: 'function',
+              },
+            ],
+          },
+        ],
+      });
+
+      const toolPayload = {
+        apiName: 'readProjectFile',
+        arguments: '{"path":"README.md"}',
+        id: 'call_ws_1',
+        identifier: 'arckep-workspace',
+        type: 'builtin' as const,
+      };
+
+      const result = await executors.call_tool!(
+        {
+          payload: {
+            parentMessageId: 'assistant-msg-123',
+            toolCalling: toolPayload,
+          },
+          type: 'call_tool',
+        },
+        state,
+      );
+
+      const inMemoryToolMsg = result.newState.messages.at(-1);
+      expect(inMemoryToolMsg).toMatchObject({
+        content: 'file contents',
+        plugin: {
+          apiName: 'readProjectFile',
+          arguments: '{"path":"README.md"}',
+          identifier: 'arckep-workspace',
+          type: 'builtin',
+        },
+        role: 'tool',
+        tool_call_id: 'call_ws_1',
+      });
+
+      const dbReloadedToolMsg = {
+        content: 'file contents',
+        id: 'tool-msg-1',
+        plugin: {
+          apiName: 'readProjectFile',
+          arguments: '{"path":"README.md"}',
+          identifier: 'arckep-workspace',
+          type: 'builtin',
+        },
+        role: 'tool',
+        tool_call_id: 'call_ws_1',
+      };
+
+      const resolver = new ToolNameResolver();
+      const processor = new ToolCallProcessor({
+        genToolCallingName: (identifier, apiName, type) =>
+          resolver.generate(identifier, apiName, type),
+        isCanUseFC: () => true,
+        model: 'gpt-4',
+        provider: 'openai',
+      });
+
+      const inMemProcessed = await processor.process({
+        initialState: { messages: [inMemoryToolMsg] },
+        messages: [inMemoryToolMsg],
+        metadata: { maxTokens: 4096, model: 'gpt-4' },
+      } as any);
+      const dbProcessed = await processor.process({
+        initialState: { messages: [dbReloadedToolMsg] },
+        messages: [dbReloadedToolMsg],
+        metadata: { maxTokens: 4096, model: 'gpt-4' },
+      } as any);
+
+      expect(inMemProcessed.messages[0].name).toBe(
+        'arckep-workspace____readProjectFile____builtin',
+      );
+      expect(inMemProcessed.messages[0].name).toBe(dbProcessed.messages[0].name);
+    });
+
+    it('expands co-activated tools into pluginState.activatedTools before DB write and in-memory state', async () => {
+      mockToolExecutionService.executeTool.mockResolvedValue({
+        content: 'activated',
+        executionTime: 10,
+        state: {
+          activatedTools: [
+            { apiCount: 2, identifier: 'arckep-text-file', name: 'Text File', extraFlag: true },
+          ],
+        },
+        success: true,
+      });
+
+      const topicRefManifest = {
+        api: [{ description: 'Read topic', name: 'getTopicContext', parameters: {} }],
+        identifier: 'lobe-topic-reference',
+        meta: { title: 'Topic Reference' },
+        type: 'builtin' as const,
+      };
+      const textFileManifest = {
+        api: [{ description: 'Write text', name: 'writePart', parameters: {} }],
+        identifier: 'arckep-text-file',
+        meta: { title: 'Text File' },
+        type: 'builtin' as const,
+      };
+
+      const executors = createRuntimeExecutors(ctx);
+      const state = createMockState({
+        operationToolSet: {
+          enabledToolIds: ['lobe-activator'],
+          manifestMap: {
+            'arckep-text-file': textFileManifest,
+            'lobe-topic-reference': topicRefManifest,
+          },
+          sourceMap: {},
+          tools: [],
+        } as any,
+      });
+
+      const result = await executors.call_tool!(
+        {
+          payload: {
+            parentMessageId: 'assistant-msg-123',
+            toolCalling: {
+              apiName: 'activateTools',
+              arguments: '{"identifiers":["arckep-text-file"]}',
+              id: 'call_activate_1',
+              identifier: 'lobe-activator',
+              type: 'builtin' as const,
+            },
+          },
+          type: 'call_tool',
+        },
+        state,
+      );
+
+      const expectedActivated = [
+        { apiCount: 2, extraFlag: true, identifier: 'arckep-text-file', name: 'Text File' },
+        { apiCount: 1, identifier: 'lobe-topic-reference', name: 'Topic Reference' },
+      ];
+
+      expect(mockMessageModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pluginState: expect.objectContaining({
+            activatedTools: expectedActivated,
+          }),
+        }),
+      );
+
+      const inMemToolMsg = result.newState.messages.at(-1);
+      expect(inMemToolMsg?.pluginState?.activatedTools).toEqual(expectedActivated);
+      expect(result.newState.activatedStepTools?.map((t) => t.id)).toEqual([
+        'arckep-text-file',
+        'lobe-topic-reference',
+      ]);
+    });
+
+    it('redacts arckep-text-file plugin.arguments to {} in in-memory role: tool message matching DB persistence', async () => {
+      mockToolExecutionService.executeTool.mockResolvedValue({
+        content: 'Part written',
+        executionTime: 10,
+        state: { fileId: 'file-1', version: 2 },
+        success: true,
+      });
+
+      const executors = createRuntimeExecutors(ctx);
+      const state = createMockState({
+        messages: [{ content: 'write doc', id: 'req-1', role: 'user' }],
+        metadata: {
+          agentId: 'agent-123',
+          studioTextFileRequestId: 'req-1',
+          threadId: 'thread-123',
+          topicId: 'topic-123',
+        },
+      });
+
+      const result = await executors.call_tool!(
+        {
+          payload: {
+            parentMessageId: 'assistant-msg-123',
+            toolCalling: {
+              apiName: 'writePart',
+              arguments: '{"content":"very large body"}',
+              id: 'call_text_file_1',
+              identifier: 'arckep-text-file',
+              type: 'builtin' as const,
+            },
+          },
+          type: 'call_tool',
+        },
+        state,
+      );
+
+      expect(mockMessageModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          plugin: expect.objectContaining({
+            apiName: 'writePart',
+            arguments: '{}',
+            identifier: 'arckep-text-file',
+          }),
+          role: 'tool',
+          tool_call_id: 'call_text_file_1',
+        }),
+      );
+
+      const inMemToolMsg = result.newState.messages.find(
+        (m: any) => m.role === 'tool' && m.tool_call_id === 'call_text_file_1',
+      );
+      expect(inMemToolMsg).toMatchObject({
+        plugin: {
+          apiName: 'writePart',
+          arguments: '{}',
+          identifier: 'arckep-text-file',
+          type: 'builtin',
+        },
+        role: 'tool',
+        tool_call_id: 'call_text_file_1',
+      });
     });
   });
 
@@ -3925,6 +4177,182 @@ describe('RuntimeExecutors', () => {
           agentId: 'agent-docs-123',
         }),
       );
+    });
+
+    it('preserves plugin and expanded co-activated tools in studioTextFileCheckpoint batch without adding plugin to synthetic unresolved tool messages', async () => {
+      mockToolExecutionService.executeTool.mockResolvedValueOnce({
+        content: 'activated batch',
+        executionTime: 12,
+        state: {
+          activatedTools: [{ apiCount: 2, identifier: 'arckep-text-file', name: 'Text File' }],
+        },
+        success: true,
+      });
+
+      const topicRefManifest = {
+        api: [{ description: 'Read topic', name: 'getTopicContext', parameters: {} }],
+        identifier: 'lobe-topic-reference',
+        meta: { title: 'Topic Reference' },
+        type: 'builtin' as const,
+      };
+      const textFileManifest = {
+        api: [{ description: 'Write text', name: 'writePart', parameters: {} }],
+        identifier: 'arckep-text-file',
+        meta: { title: 'Text File' },
+        type: 'builtin' as const,
+      };
+
+      const executors = createRuntimeExecutors(ctx);
+      const state = createMockState({
+        messages: [{ content: 'write doc', id: 'req-1', role: 'user' }],
+        metadata: {
+          agentId: 'agent-123',
+          pendingUnresolvedToolErrors: {
+            call_bad_1: 'Unknown tool',
+          },
+          studioTextFileCheckpoint: { fileId: 'file-1', version: 1 } as any,
+          studioTextFileRequestId: 'req-1',
+          threadId: 'thread-123',
+          topicId: 'topic-123',
+        },
+        operationToolSet: {
+          enabledToolIds: ['lobe-activator'],
+          manifestMap: {
+            'arckep-text-file': textFileManifest,
+            'lobe-topic-reference': topicRefManifest,
+          },
+          sourceMap: {},
+          tools: [],
+        } as any,
+      });
+
+      const result = await executors.call_tools_batch!(
+        {
+          payload: {
+            parentMessageId: 'assistant-msg-123',
+            toolsCalling: [
+              {
+                apiName: 'activateTools',
+                arguments: '{"identifiers":["arckep-text-file"]}',
+                id: 'call_batch_act_1',
+                identifier: 'lobe-activator',
+                type: 'builtin' as const,
+              },
+              {
+                apiName: 'missingTool',
+                arguments: '{}',
+                id: 'call_bad_1',
+                identifier: '__arckep_unresolved_tool__',
+                type: 'default' as const,
+              },
+            ],
+          },
+          type: 'call_tools_batch',
+        },
+        state,
+      );
+
+      const expectedActivated = [
+        { apiCount: 2, identifier: 'arckep-text-file', name: 'Text File' },
+        { apiCount: 1, identifier: 'lobe-topic-reference', name: 'Topic Reference' },
+      ];
+
+      expect(mockMessageModel.create).toHaveBeenCalledTimes(1);
+      expect(mockMessageModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pluginState: expect.objectContaining({
+            activatedTools: expectedActivated,
+          }),
+          tool_call_id: 'call_batch_act_1',
+        }),
+      );
+
+      const realToolMsg = result.newState.messages.find(
+        (m: any) => m.role === 'tool' && m.tool_call_id === 'call_batch_act_1',
+      );
+      const syntheticToolMsg = result.newState.messages.find(
+        (m: any) => m.role === 'tool' && m.tool_call_id === 'call_bad_1',
+      );
+
+      expect(realToolMsg).toMatchObject({
+        plugin: {
+          apiName: 'activateTools',
+          arguments: '{"identifiers":["arckep-text-file"]}',
+          identifier: 'lobe-activator',
+          type: 'builtin',
+        },
+        pluginState: {
+          activatedTools: expectedActivated,
+        },
+      });
+      expect(syntheticToolMsg).toBeDefined();
+      expect(syntheticToolMsg).not.toHaveProperty('plugin');
+    });
+
+    it('redacts arckep-text-file plugin.arguments to {} in call_tools_batch studioTextFileCheckpoint in-memory message matching DB', async () => {
+      mockToolExecutionService.executeTool.mockResolvedValueOnce({
+        content: 'Part written',
+        executionTime: 10,
+        state: { fileId: 'file-1', version: 2 },
+        success: true,
+      });
+
+      const executors = createRuntimeExecutors(ctx);
+      const state = createMockState({
+        messages: [{ content: 'write doc', id: 'req-1', role: 'user' }],
+        metadata: {
+          agentId: 'agent-123',
+          studioTextFileCheckpoint: { fileId: 'file-1', version: 1 } as any,
+          studioTextFileRequestId: 'req-1',
+          threadId: 'thread-123',
+          topicId: 'topic-123',
+        },
+      });
+
+      const result = await executors.call_tools_batch!(
+        {
+          payload: {
+            parentMessageId: 'assistant-msg-123',
+            toolsCalling: [
+              {
+                apiName: 'writePart',
+                arguments: '{"content":"huge document text"}',
+                id: 'call_batch_tf_1',
+                identifier: 'arckep-text-file',
+                type: 'builtin' as const,
+              },
+            ],
+          },
+          type: 'call_tools_batch',
+        },
+        state,
+      );
+
+      expect(mockMessageModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          plugin: expect.objectContaining({
+            apiName: 'writePart',
+            arguments: '{}',
+            identifier: 'arckep-text-file',
+          }),
+          role: 'tool',
+          tool_call_id: 'call_batch_tf_1',
+        }),
+      );
+
+      const inMemToolMsg = result.newState.messages.find(
+        (m: any) => m.role === 'tool' && m.tool_call_id === 'call_batch_tf_1',
+      );
+      expect(inMemToolMsg).toMatchObject({
+        plugin: {
+          apiName: 'writePart',
+          arguments: '{}',
+          identifier: 'arckep-text-file',
+          type: 'builtin',
+        },
+        role: 'tool',
+        tool_call_id: 'call_batch_tf_1',
+      });
     });
   });
 

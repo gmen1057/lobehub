@@ -902,19 +902,26 @@ const canWriteTextFile = (state: AgentState) =>
   (state.operationToolSet?.enabledToolIds.includes(TEXT_FILE_TOOL) === true ||
     state.activatedStepTools?.some((tool) => tool.id === TEXT_FILE_TOOL) === true);
 
-const expandCoActivatedTools = (
-  discovered: ReadonlyArray<{ identifier: string }>,
+const expandCoActivatedTools = <T extends { identifier: string }>(
+  discovered: ReadonlyArray<T>,
   manifestMap: Record<string, LobeToolManifest>,
   alreadyEnabledIds?: ReadonlyArray<string>,
-): Array<{ identifier: string }> => {
-  const expanded = [...discovered];
+): Array<T | { apiCount?: number; identifier: string; name: string }> => {
+  const expanded: Array<T | { apiCount?: number; identifier: string; name: string }> = [
+    ...discovered,
+  ];
   const hasTextFile = expanded.some((t) => t.identifier === TEXT_FILE_TOOL);
   const alreadyHasTopicRef =
     expanded.some((t) => t.identifier === TopicReferenceIdentifier) ||
     alreadyEnabledIds?.includes(TopicReferenceIdentifier) === true;
 
-  if (hasTextFile && !alreadyHasTopicRef && manifestMap[TopicReferenceIdentifier]) {
-    expanded.push({ identifier: TopicReferenceIdentifier });
+  const topicRefManifest = manifestMap[TopicReferenceIdentifier];
+  if (hasTextFile && !alreadyHasTopicRef && topicRefManifest) {
+    expanded.push({
+      apiCount: topicRefManifest.api?.length,
+      identifier: TopicReferenceIdentifier,
+      name: topicRefManifest.meta?.title ?? TopicReferenceIdentifier,
+    });
   }
 
   return expanded;
@@ -3617,6 +3624,27 @@ export const createRuntimeExecutors = (
         type: 'tool_end',
       });
 
+      const rawActivatedTools = Array.isArray(executionResult.state?.activatedTools)
+        ? (executionResult.state.activatedTools as Array<{
+            identifier: string;
+            [key: string]: unknown;
+          }>)
+        : undefined;
+      const expandedActivatedTools =
+        rawActivatedTools && rawActivatedTools.length > 0
+          ? expandCoActivatedTools(rawActivatedTools, effectiveManifestMap, [
+              ...(state.operationToolSet?.enabledToolIds ?? []),
+              ...(state.activatedStepTools ?? []).map((t) => t.id),
+            ])
+          : undefined;
+      const persistedPluginState =
+        expandedActivatedTools &&
+        rawActivatedTools &&
+        expandedActivatedTools.length > rawActivatedTools.length &&
+        executionResult.state
+          ? { ...executionResult.state, activatedTools: expandedActivatedTools }
+          : executionResult.state;
+
       // Finally update database
       let toolMessageId: string | undefined;
       try {
@@ -3629,7 +3657,7 @@ export const createRuntimeExecutors = (
             ? { ...chatToolPayload, arguments: '{}' }
             : chatToolPayload) as any,
           pluginError: executionResult.error,
-          pluginState: executionResult.state,
+          pluginState: persistedPluginState,
           role: 'tool',
           threadId: state.metadata?.threadId,
           tool_call_id: chatToolPayload.id,
@@ -3658,7 +3686,6 @@ export const createRuntimeExecutors = (
       // а не из базы (как в call_tools_batch), поэтому кладём в pluginState сообщения только сами блоки-картинки,
       // а не весь state инструмента — он бывает большим и раздувает состояние операции.
       const toolImages = extractToolResultImages(executionResult.state);
-      const activatedToolsState = executionResult.state?.activatedTools;
       const toolPluginState = {
         ...(toolImages.length > 0
           ? {
@@ -3670,13 +3697,20 @@ export const createRuntimeExecutors = (
               })),
             }
           : {}),
-        ...(Array.isArray(activatedToolsState) && activatedToolsState.length > 0
-          ? { activatedTools: activatedToolsState }
+        ...(expandedActivatedTools && expandedActivatedTools.length > 0
+          ? { activatedTools: expandedActivatedTools }
           : {}),
       };
 
       newState.messages.push({
         content: executionResult.content,
+        plugin: {
+          apiName: chatToolPayload.apiName,
+          arguments:
+            chatToolPayload.identifier === 'arckep-text-file' ? '{}' : chatToolPayload.arguments,
+          identifier: chatToolPayload.identifier,
+          type: chatToolPayload.type,
+        },
         ...(Object.keys(toolPluginState).length > 0 && { pluginState: toolPluginState }),
         role: 'tool',
         tool_call_id: chatToolPayload.id,
@@ -3706,18 +3740,11 @@ export const createRuntimeExecutors = (
       if (cost) newState.cost = cost;
 
       // Persist ToolsActivator discovery results to state.activatedStepTools
-      const discoveredTools = executionResult.state?.activatedTools as
-        Array<{ identifier: string }> | undefined;
-      if (discoveredTools?.length) {
-        const expandedDiscovered = expandCoActivatedTools(
-          discoveredTools,
-          effectiveManifestMap,
-          state.operationToolSet?.enabledToolIds,
-        );
+      if (expandedActivatedTools?.length) {
         const existingIds = new Set(
           (newState.activatedStepTools ?? []).map((t: { id: string }) => t.id),
         );
-        const newActivations = expandedDiscovered
+        const newActivations = expandedActivatedTools
           .filter((t) => !existingIds.has(t.identifier))
           .map((t) => ({
             activatedAtStep: state.stepCount,
@@ -3877,6 +3904,17 @@ export const createRuntimeExecutors = (
     const toolResultsByIndex: Array<any | undefined> = Array.from({
       length: toolsToExecute.length,
     });
+    const batchEffectiveManifestMap = {
+      ...(state.operationToolSet?.manifestMap ?? state.toolManifestMap),
+      ...Object.fromEntries(
+        (state.activatedStepTools ?? []).filter((a) => a.manifest).map((a) => [a.id, a.manifest!]),
+      ),
+    };
+    const batchAlreadyEnabledIds = [
+      ...(state.operationToolSet?.enabledToolIds ?? []),
+      ...(state.activatedStepTools ?? []).map((t) => t.id),
+    ];
+
     const consumedUnresolvedIds: string[] = [];
     await Promise.all(
       toolsToExecute.map(async (chatToolPayload: ChatToolPayload, idx: number) => {
@@ -3917,16 +3955,6 @@ export const createRuntimeExecutors = (
 
         try {
           log(`[${operationLogId}] Executing tool ${toolName} ...`);
-          // Build effective manifest map (operation + step-level activations)
-          const batchManifestMap = {
-            ...(state.operationToolSet?.manifestMap ?? state.toolManifestMap),
-            ...Object.fromEntries(
-              (state.activatedStepTools ?? [])
-                .filter((a) => a.manifest)
-                .map((a) => [a.id, a.manifest!]),
-            ),
-          };
-
           const batchAgentConfig = state.metadata?.agentConfig;
           const sandboxAllowInternet = await resolveToolSandboxAllowInternet(
             state,
@@ -3949,7 +3977,7 @@ export const createRuntimeExecutors = (
                 serverDB: ctx.serverDB,
                 taskId: state.metadata?.taskId,
                 threadId: state.metadata?.threadId,
-                toolManifestMap: batchManifestMap,
+                toolManifestMap: batchEffectiveManifestMap,
                 operationId,
                 dataGuardProtected: batchDataGuardProtected,
                 workspaceDataGuardReady: batchWorkspaceDataGuardReady,
@@ -3997,6 +4025,28 @@ export const createRuntimeExecutors = (
             type: 'tool_end',
           });
 
+          const rawActivatedTools = Array.isArray(executionResult.state?.activatedTools)
+            ? (executionResult.state.activatedTools as Array<{
+                identifier: string;
+                [key: string]: unknown;
+              }>)
+            : undefined;
+          const expandedActivatedTools =
+            rawActivatedTools && rawActivatedTools.length > 0
+              ? expandCoActivatedTools(
+                  rawActivatedTools,
+                  batchEffectiveManifestMap,
+                  batchAlreadyEnabledIds,
+                )
+              : undefined;
+          const persistedPluginState =
+            expandedActivatedTools &&
+            rawActivatedTools &&
+            expandedActivatedTools.length > rawActivatedTools.length &&
+            executionResult.state
+              ? { ...executionResult.state, activatedTools: expandedActivatedTools }
+              : executionResult.state;
+
           // Create tool message in database
           try {
             const toolMessage = await ctx.messageModel.create({
@@ -4008,7 +4058,7 @@ export const createRuntimeExecutors = (
                 ? { ...chatToolPayload, arguments: '{}' }
                 : chatToolPayload) as any,
               pluginError: executionResult.error,
-              pluginState: executionResult.state,
+              pluginState: persistedPluginState,
               role: 'tool',
               threadId: state.metadata?.threadId,
               tool_call_id: chatToolPayload.id,
@@ -4030,6 +4080,7 @@ export const createRuntimeExecutors = (
           toolResultsByIndex[idx] = {
             data: executionResult,
             executionTime,
+            expandedActivatedTools,
             isSuccess,
             toolCall: chatToolPayload,
             toolCallId: chatToolPayload.id,
@@ -4109,27 +4160,24 @@ export const createRuntimeExecutors = (
     }
 
     // Persist ToolsActivator discovery results from batch tool executions
-    const batchEffectiveManifestMap = {
-      ...(state.operationToolSet?.manifestMap ?? state.toolManifestMap),
-      ...Object.fromEntries(
-        (state.activatedStepTools ?? []).filter((a) => a.manifest).map((a) => [a.id, a.manifest!]),
-      ),
-    };
     const existingActivationIds = new Set(
       (newState.activatedStepTools ?? []).map((t: { id: string }) => t.id),
     );
     for (const result of toolResults) {
-      const discovered = result.data?.state?.activatedTools as
-        Array<{ identifier: string }> | undefined;
-      if (discovered?.length) {
-        const expandedDiscovered = expandCoActivatedTools(
-          discovered,
-          batchEffectiveManifestMap,
-          state.operationToolSet?.enabledToolIds,
-        );
+      const expandedDiscovered =
+        result.expandedActivatedTools ??
+        (Array.isArray(result.data?.state?.activatedTools) &&
+        result.data.state.activatedTools.length > 0
+          ? expandCoActivatedTools(
+              result.data.state.activatedTools,
+              batchEffectiveManifestMap,
+              batchAlreadyEnabledIds,
+            )
+          : undefined);
+      if (expandedDiscovered?.length) {
         const newActivations = expandedDiscovered
-          .filter((t) => !existingActivationIds.has(t.identifier))
-          .map((t) => ({
+          .filter((t: { identifier: string }) => !existingActivationIds.has(t.identifier))
+          .map((t: { identifier: string }) => ({
             activatedAtStep: state.stepCount,
             id: t.identifier,
             manifest: batchEffectiveManifestMap[t.identifier],
@@ -4149,11 +4197,11 @@ export const createRuntimeExecutors = (
     if (newState.metadata?.studioTextFileCheckpoint) {
       // This operation has a committed source. Keep only its active user turn; a full topic
       // reload would reintroduce every prior tool dump and discard the exact continuation tail.
-      for (const { data, toolCallId } of toolResults) {
+      for (const { data, expandedActivatedTools, synthetic, toolCall, toolCallId } of toolResults) {
         const images = extractToolResultImages(data.state);
-        const activatedTools = Array.isArray(data.state?.activatedTools)
-          ? data.state.activatedTools
-          : [];
+        const activatedTools =
+          expandedActivatedTools ??
+          (Array.isArray(data.state?.activatedTools) ? data.state.activatedTools : []);
         const pluginState = {
           ...(images.length
             ? {
@@ -4167,10 +4215,20 @@ export const createRuntimeExecutors = (
             : {}),
           ...(activatedTools.length > 0 ? { activatedTools } : {}),
         };
+        const plugin =
+          !synthetic && toolCall && toolCall.identifier !== UNRESOLVED_TOOL_IDENTIFIER
+            ? {
+                apiName: toolCall.apiName,
+                arguments: toolCall.identifier === 'arckep-text-file' ? '{}' : toolCall.arguments,
+                identifier: toolCall.identifier,
+                type: toolCall.type,
+              }
+            : undefined;
         newState.messages.push({
           role: 'tool',
           tool_call_id: toolCallId,
           content: data.content,
+          ...(plugin ? { plugin } : {}),
           ...(Object.keys(pluginState).length > 0 ? { pluginState } : {}),
         });
       }

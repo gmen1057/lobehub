@@ -265,6 +265,104 @@ describe('FileService', () => {
     expect(result).toBe(expectedResult);
   });
 
+  describe('uploadBase64', () => {
+    beforeEach(() => {
+      mockFileModel.checkHash = vi.fn().mockResolvedValue({ isExist: false });
+      mockFileModel.create = vi.fn().mockResolvedValue({ id: 'test-uuid' });
+      vi.mocked(service['impl'].uploadMedia).mockImplementation(async (key) => ({ key }));
+    });
+
+    it.each([
+      [
+        'files/mcp/files/2026-12-06/abc-report.docx',
+        'abc-report.docx',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      ],
+      [
+        'files/mcp/files/2026-12-06/abc-budget.xlsx',
+        'abc-budget.xlsx',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      ],
+      ['files/mcp/files/2026-12-06/abc-summary.pdf', 'abc-summary.pdf', 'application/pdf'],
+      ['files/mcp/files/2026-12-06/abc-data.csv', 'abc-data.csv', 'text/csv'],
+      ['files/mcp/files/2026-12-06/abc-archive.zip', 'abc-archive.zip', 'application/zip'],
+      [
+        'files/mcp/files/2026-12-06/abc-blob.unknownext',
+        'abc-blob.unknownext',
+        'application/octet-stream',
+      ],
+      ['files/mcp/images/2026-12-06/abc-chart.png', 'abc-chart.png', 'image/png'],
+    ])(
+      'should upload pure base64 for %s without throwing Invalid image url',
+      async (pathname, expectedName, expectedMime) => {
+        const result = await service.uploadBase64('aGVsbG8=', pathname);
+
+        expect(result).toEqual({
+          fileId: 'test-uuid',
+          key: pathname,
+          url: 'https://lobehub.com/f/test-uuid',
+        });
+        expect(service['impl'].uploadMedia).toHaveBeenCalledWith(pathname, Buffer.from('hello'));
+        expect(mockFileModel.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            fileType: expectedMime,
+            id: 'test-uuid',
+            name: expectedName,
+            size: 5,
+            url: pathname,
+          }),
+          true,
+        );
+      },
+    );
+
+    it('should respect explicit non-octet-stream MIME type from data URI', async () => {
+      const pathname = 'files/mcp/files/2026-12-06/abc-doc.unknownext';
+
+      const result = await service.uploadBase64('data:application/pdf;base64,aGVsbG8=', pathname);
+
+      expect(result).toEqual({
+        fileId: 'test-uuid',
+        key: pathname,
+        url: 'https://lobehub.com/f/test-uuid',
+      });
+      expect(service['impl'].uploadMedia).toHaveBeenCalledWith(pathname, Buffer.from('hello'));
+      expect(mockFileModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fileType: 'application/pdf',
+          name: 'abc-doc.unknownext',
+          size: 5,
+          url: pathname,
+        }),
+        true,
+      );
+    });
+
+    it('should fall back to extension MIME when data URI specifies application/octet-stream', async () => {
+      const pathname = 'files/mcp/files/2026-12-06/abc-report.docx';
+
+      await service.uploadBase64('data:application/octet-stream;base64,aGVsbG8=', pathname);
+
+      expect(mockFileModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fileType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        }),
+        true,
+      );
+    });
+
+    it('should reject malformed data URI without comma before uploading', async () => {
+      await expect(
+        service.uploadBase64('data:application/pdf;base64', 'files/report.pdf'),
+      ).rejects.toThrow(
+        new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid base64 data format' }),
+      );
+
+      expect(service['impl'].uploadMedia).not.toHaveBeenCalled();
+      expect(mockFileModel.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('uploadFromBuffer', () => {
     beforeEach(() => {
       mockFileModel.checkHash = vi.fn().mockResolvedValue({ isExist: false });

@@ -918,5 +918,97 @@ describe('ToolNameResolver', () => {
         ['d5', 'disabled'],
       ]);
     });
+
+    it('should populate repairedNames when standard ____ call omits type suffix or uses unnecessary MD5 hash, and leave exact canonical names clean', () => {
+      const manifestsWithWorkspace = {
+        ...activeManifests,
+        'arckep-workspace': {
+          api: [{ description: 'Read project file', name: 'readProjectFile', parameters: {} }],
+          identifier: 'arckep-workspace',
+          meta: {},
+          type: 'builtin' as const,
+        },
+        'custom-plugin': {
+          api: [{ description: 'Custom action', name: 'customAction', parameters: {} }],
+          identifier: 'custom-plugin',
+          meta: {},
+        },
+        'very-long-plugin-identifier-that-exceeds-normal-length': {
+          api: [
+            {
+              description: 'Long action',
+              name: 'very-long-api-name-that-also-exceeds-normal-length-limits',
+              parameters: {},
+            },
+          ],
+          identifier: 'very-long-plugin-identifier-that-exceeds-normal-length',
+          meta: {},
+          type: 'standalone' as const,
+        },
+      };
+
+      // Construct an MD5-hashed apiName for a short tool that does not need hashing (< 64 chars)
+      const shortHashedApiSegment = `MD5HASH_${(resolver as any).genHash('search')}`;
+      const canonicalLongName = resolver.generate(
+        'very-long-plugin-identifier-that-exceeds-normal-length',
+        'very-long-api-name-that-also-exceeds-normal-length-limits',
+        'standalone',
+      );
+      const longWithoutSuffix = canonicalLongName.replace(/____standalone$/, '');
+
+      const toolCalls = [
+        {
+          function: {
+            arguments: '{"path":"README.md"}',
+            name: 'arckep-workspace____readProjectFile',
+          },
+          id: 'call_missing_builtin',
+          type: 'function' as const,
+        },
+        {
+          function: {
+            arguments: '{"q":"test"}',
+            name: `lobe-web-browsing____${shortHashedApiSegment}____builtin`,
+          },
+          id: 'call_short_hashed',
+          type: 'function' as const,
+        },
+        {
+          function: { arguments: '{}', name: longWithoutSuffix },
+          id: 'call_hashed_missing_suffix',
+          type: 'function' as const,
+        },
+        {
+          function: { arguments: '{}', name: 'lobe-image-designer____text2image____builtin' },
+          id: 'call_exact_builtin',
+          type: 'function' as const,
+        },
+        {
+          function: { arguments: '{}', name: 'custom-plugin____customAction' },
+          id: 'call_exact_default',
+          type: 'function' as const,
+        },
+        {
+          function: { arguments: '{}', name: canonicalLongName },
+          id: 'call_exact_long_hashed',
+          type: 'function' as const,
+        },
+      ];
+
+      const diag = resolver.resolveWithDiagnostics(toolCalls, manifestsWithWorkspace, {
+        enforceActiveManifests: true,
+      });
+
+      expect(diag.unresolved).toEqual([]);
+      expect(diag.resolved).toHaveLength(6);
+      expect(diag.repairedNames).toEqual({
+        call_hashed_missing_suffix: canonicalLongName,
+        call_missing_builtin: 'arckep-workspace____readProjectFile____builtin',
+        call_short_hashed: 'lobe-web-browsing____search____builtin',
+      });
+      expect(diag.repairedNames).not.toHaveProperty('call_exact_builtin');
+      expect(diag.repairedNames).not.toHaveProperty('call_exact_default');
+      expect(diag.repairedNames).not.toHaveProperty('call_exact_long_hashed');
+    });
   });
 });

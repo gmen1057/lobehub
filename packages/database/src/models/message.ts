@@ -69,6 +69,40 @@ import { sanitizeBm25Query } from '../utils/bm25';
 import { genEndDateWhere, genRangeWhere, genStartDateWhere, genWhere } from '../utils/genWhere';
 import { idGenerator } from '../utils/idGenerator';
 
+export const orderMessageAttachments = <T extends { id: string }>(
+  items: T[],
+  metadata: unknown,
+): T[] => {
+  if (items.length <= 1 || !metadata || typeof metadata !== 'object') return items;
+
+  const rawOrder = (metadata as { attachmentOrder?: unknown }).attachmentOrder;
+  if (!Array.isArray(rawOrder) || rawOrder.length <= 1) return items;
+
+  const orderIndex = new Map<string, number>();
+  for (let i = 0; i < rawOrder.length; i++) {
+    const fileId = rawOrder[i];
+    if (typeof fileId === 'string' && !orderIndex.has(fileId)) {
+      orderIndex.set(fileId, i);
+    }
+  }
+
+  if (orderIndex.size === 0) return items;
+
+  return items
+    .map((item, originalIndex) => ({
+      item,
+      order: orderIndex.get(item.id),
+      originalIndex,
+    }))
+    .sort((a, b) => {
+      if (a.order !== undefined && b.order !== undefined) return a.order - b.order;
+      if (a.order !== undefined) return -1;
+      if (b.order !== undefined) return 1;
+      return a.originalIndex - b.originalIndex;
+    })
+    .map(({ item }) => item);
+};
+
 /**
  * Options for querying messages with relations
  */
@@ -492,21 +526,21 @@ export class MessageModel {
                 }
               : undefined,
           },
-          fileList: fileList
-            .filter((relation) => relation.messageId === item.id)
-
-            .map<ChatFileItem>(({ id, url, size, fileType, name }) => ({
-              content: documentsMap[id],
-              fileType: fileType!,
-              id,
-              name: name!,
-              size: size!,
-              url,
-            })),
-          imageList: imageList
-            .filter((relation) => relation.messageId === item.id)
-
-            .map<ChatImageItem>(({ id, url, name }) => ({ alt: name!, id, url })),
+          fileList: orderMessageAttachments(
+            fileList.filter((relation) => relation.messageId === item.id),
+            item.metadata,
+          ).map<ChatFileItem>(({ id, url, size, fileType, name }) => ({
+            content: documentsMap[id],
+            fileType: fileType!,
+            id,
+            name: name!,
+            size: size!,
+            url,
+          })),
+          imageList: orderMessageAttachments(
+            imageList.filter((relation) => relation.messageId === item.id),
+            item.metadata,
+          ).map<ChatImageItem>(({ id, url, name }) => ({ alt: name!, id, url })),
 
           model,
 
@@ -516,10 +550,10 @@ export class MessageModel {
           ragRawQuery: messageQuery?.userQuery,
           // Add taskDetail for task messages
           taskDetail: item.role === 'task' ? threadMap.get(item.id as string) : undefined,
-          videoList: videoList
-            .filter((relation) => relation.messageId === item.id)
-
-            .map<ChatVideoItem>(({ id, url, name }) => ({ alt: name!, id, url })),
+          videoList: orderMessageAttachments(
+            videoList.filter((relation) => relation.messageId === item.id),
+            item.metadata,
+          ).map<ChatVideoItem>(({ id, url, name }) => ({ alt: name!, id, url })),
         } as unknown as UIChatMessage;
       },
     );
@@ -768,19 +802,21 @@ export class MessageModel {
                 }
               : undefined,
           },
-          fileList: fileList
-            .filter((relation) => relation.messageId === item.id)
-            .map<ChatFileItem>(({ id, url, size, fileType, name }) => ({
-              content: documentsMap[id],
-              fileType: fileType!,
-              id,
-              name: name!,
-              size: size!,
-              url,
-            })),
-          imageList: imageList
-            .filter((relation) => relation.messageId === item.id)
-            .map<ChatImageItem>(({ id, url, name }) => ({ alt: name!, id, url })),
+          fileList: orderMessageAttachments(
+            fileList.filter((relation) => relation.messageId === item.id),
+            item.metadata,
+          ).map<ChatFileItem>(({ id, url, size, fileType, name }) => ({
+            content: documentsMap[id],
+            fileType: fileType!,
+            id,
+            name: name!,
+            size: size!,
+            url,
+          })),
+          imageList: orderMessageAttachments(
+            imageList.filter((relation) => relation.messageId === item.id),
+            item.metadata,
+          ).map<ChatImageItem>(({ id, url, name }) => ({ alt: name!, id, url })),
 
           model,
 
@@ -790,9 +826,10 @@ export class MessageModel {
           ragRawQuery: messageQuery?.userQuery,
           // Add taskDetail for task messages
           taskDetail: item.role === 'task' ? threadMap.get(item.id as string) : undefined,
-          videoList: videoList
-            .filter((relation) => relation.messageId === item.id)
-            .map<ChatVideoItem>(({ id, url, name }) => ({ alt: name!, id, url })),
+          videoList: orderMessageAttachments(
+            videoList.filter((relation) => relation.messageId === item.id),
+            item.metadata,
+          ).map<ChatVideoItem>(({ id, url, name }) => ({ alt: name!, id, url })),
         } as unknown as UIChatMessage;
       },
     );
@@ -1270,7 +1307,20 @@ export class MessageModel {
   ): Promise<DBMessageItem> => {
     return this.db.transaction(async (trx) => {
       // Ensure group message does not populate sessionId
-      const normalizedMessage = message.groupId ? { ...message, sessionId: null } : message;
+      const normalizedMessage = message.groupId ? { ...message, sessionId: null } : { ...message };
+
+      if (files && files.length > 1) {
+        const existingMetadata =
+          normalizedMessage.metadata && typeof normalizedMessage.metadata === 'object'
+            ? (normalizedMessage.metadata as Record<string, unknown>)
+            : undefined;
+        if (!existingMetadata || existingMetadata.attachmentOrder === undefined) {
+          normalizedMessage.metadata = {
+            ...existingMetadata,
+            attachmentOrder: [...files],
+          } as typeof normalizedMessage.metadata;
+        }
+      }
 
       const [item] = (await trx
         .insert(messages)

@@ -2,6 +2,7 @@ import { type LobeChatDatabase } from '@lobechat/database';
 import { inferContentTypeFromImageUrl, nanoid, uuid } from '@lobechat/utils';
 import { TRPCError } from '@trpc/server';
 import { sha256 } from 'js-sha256';
+import mime from 'mime';
 
 import { serverDBEnv } from '@/config/db';
 import { FileModel } from '@/database/models/file';
@@ -251,6 +252,7 @@ export class FileService {
     pathname: string,
   ): Promise<{ fileId: string; key: string; url: string }> {
     let base64String: string;
+    let explicitMimeType: string | undefined;
 
     // If data URI format (data:image/png;base64,xxx)
     if (base64Data.startsWith('data:')) {
@@ -258,11 +260,31 @@ export class FileService {
       if (commaIndex === -1) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid base64 data format' });
       }
+      const header = base64Data.slice(0, commaIndex);
+      const mimeMatch = /^data:([^;,]+)(?:;[^,]*)?$/i.exec(header);
+      if (mimeMatch?.[1]) {
+        const normalized = mimeMatch[1].trim().toLowerCase();
+        if (normalized && normalized !== 'application/octet-stream') {
+          explicitMimeType = normalized;
+        }
+      }
       base64String = base64Data.slice(commaIndex + 1);
     } else {
       // Pure base64 string
       base64String = base64Data;
     }
+
+    // Resolve MIME type before uploading to storage so non-image extensions
+    // never abort after S3 upload and leave an orphaned object.
+    let fileType = explicitMimeType;
+    if (!fileType) {
+      try {
+        fileType = inferContentTypeFromImageUrl(pathname);
+      } catch {
+        // inferContentTypeFromImageUrl throws for non-image extensions (.docx, .xlsx, .pdf, etc.)
+      }
+    }
+    fileType = fileType || mime.getType(pathname) || 'application/octet-stream';
 
     // Convert to Buffer
     const buffer = Buffer.from(base64String, 'base64');
@@ -275,7 +297,6 @@ export class FileService {
 
     // Calculate file metadata
     const size = buffer.length;
-    const fileType = inferContentTypeFromImageUrl(pathname) || 'application/octet-stream';
     const hash = sha256(buffer);
 
     // Generate UUID for cleaner URLs
