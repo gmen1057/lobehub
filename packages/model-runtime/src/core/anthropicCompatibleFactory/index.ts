@@ -260,12 +260,7 @@ export const buildDefaultAnthropicPayload = async (
   if (useInlineToolAdditions) {
     const topLevelNames = new Set((topLevelTools ?? []).map((tool) => tool.function.name));
     if (enabledSearch) topLevelNames.add(buildSearchTool().name);
-    const placement = insertAnthropicToolAdditions(
-      postMessages,
-      additionalTools,
-      topLevelNames,
-      cacheControl,
-    );
+    const placement = insertAnthropicToolAdditions(postMessages, additionalTools, topLevelNames);
     postMessages = placement.messages;
     if (placement.unplacedTools.length > 0) {
       resolvedTopLevelTools = [...(topLevelTools ?? []), ...placement.unplacedTools];
@@ -716,7 +711,8 @@ export const createAnthropicCompatibleRuntime = <T extends Record<string, any> =
           if (!prepared.inlineTools || !isAnthropicInlineToolsRejection(error)) throw error;
           disableAnthropicInlineTools();
           console.warn(
-            '[anthropic] inline-tools beta rejected (HTTP 400); this process falls back to top-level tools',
+            '[anthropic] inline-tools request rejected (HTTP 400); this process falls back to top-level tools:',
+            String((error as { message?: unknown })?.message ?? '').slice(0, 300),
           );
           prepared = await preparePayload();
           response = await this.client.messages.create(prepared.finalPayload, {

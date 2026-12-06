@@ -183,8 +183,10 @@ describe('buildDefaultAnthropicPayload with activated tools', () => {
       },
       type: 'tool_definition',
     });
-    // The activation step also writes a breakpoint after the additions (block, not definition),
-    // so a large toolset cannot push the next step out of the 20-position lookback
+    // The tail breakpoint moves from the anchoring result to the last addition (block, not
+    // definition), so a large toolset cannot push the next step out of the 20-position lookback
+    const anchor = activation.messages[additionIndex - 1] as any;
+    expect(JSON.stringify(anchor)).not.toContain('cache_control');
     expect(addition.content[0].cache_control).toBeUndefined();
     expect(addition.content[1].cache_control).toEqual({ type: 'ephemeral' });
     expect(JSON.stringify(addition.content[1].tool)).not.toContain('cache_control');
@@ -204,6 +206,52 @@ describe('buildDefaultAnthropicPayload with activated tools', () => {
     );
     expect(next.messages[additionIndex + 1].role).toBe('assistant');
     expect(next.messages.filter((m: any) => m.role === 'system')).toHaveLength(1);
+  });
+
+  it('keeps the 1h anchor and the 1h-before-5m order on a long-conversation activation step', async () => {
+    const earlierTurn = [
+      { content: 'Earlier question.', role: 'user' as const },
+      { content: 'Earlier answer.', role: 'assistant' as const },
+    ];
+    const longConversation = {
+      cacheTTLEstimatedInputTokens: 50_000,
+      cacheTTLUserTurnCount: 2,
+    };
+    const activation = await build(
+      [system, ...earlierTurn, user, activationCall, activationResult],
+      { additionalTools, operationStartTools, ...longConversation },
+    );
+
+    const marks: Array<Record<string, unknown>> = [];
+    const collect = (value: unknown) => {
+      if (Array.isArray(value)) value.forEach(collect);
+      else if (value && typeof value === 'object') {
+        const record = value as Record<string, unknown>;
+        if (record.cache_control) marks.push(record.cache_control as Record<string, unknown>);
+        // `tool` nests the definition: a mark there would be a second one for the same block
+        for (const [key, inner] of Object.entries(record))
+          if (key !== 'cache_control') collect(inner);
+      }
+    };
+    // Render order: tools → system → messages
+    collect(activation.tools);
+    collect(activation.system);
+    collect(activation.messages);
+
+    expect(marks.length).toBeLessThanOrEqual(4);
+    const ttls = marks.map((mark) => (mark.ttl === '1h' ? 1 : 0));
+    expect(ttls).toEqual([...ttls].sort((a, b) => b - a)); // no 1h after a 5m
+    expect(marks[0]).toEqual({ ttl: '1h', type: 'ephemeral' });
+
+    const messageMarks: Array<Record<string, unknown>> = [];
+    const before = marks.length;
+    collect(activation.messages);
+    messageMarks.push(...marks.slice(before));
+    // turn-start anchor survives next to the moved tail mark
+    expect(messageMarks).toHaveLength(2);
+    const addition = activation.messages.at(-1) as any;
+    expect(addition.role).toBe('system');
+    expect(addition.content.at(-1).cache_control).toEqual(messageMarks.at(-1));
   });
 
   it('falls back to top-level tools when the activation anchor is missing', async () => {

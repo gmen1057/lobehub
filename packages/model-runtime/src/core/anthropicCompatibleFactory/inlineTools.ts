@@ -43,7 +43,8 @@ export const isAnthropicInlineToolsRejection = (error: unknown): boolean => {
     // unserialisable error body: the message alone decides
   }
   const text = `${message} ${body}`;
-  return /anthropic-beta|inline-tools|tool_addition|tool_definition/i.test(text);
+  // Only our beta or our blocks: a foreign beta from ANTHROPIC_BETA_HEADERS would fail the retry too.
+  return /inline-tools-2026-09-15|tool_addition|tool_definition/i.test(text);
 };
 
 export const disableAnthropicInlineTools = (): void => {
@@ -118,6 +119,26 @@ const hasToolResultFor = (message: Anthropic.MessageParam, toolCallId: string): 
     (block: any) => block?.type === 'tool_result' && block.tool_use_id === toolCallId,
   );
 
+/** Detach the last `cache_control` of a message (copy, input untouched). */
+const takeLastCacheControl = (
+  message: Anthropic.MessageParam,
+): { cacheControl: unknown; message: Anthropic.MessageParam } | undefined => {
+  if (!Array.isArray(message.content)) return undefined;
+  const blocks = message.content as Array<Record<string, unknown>>;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const block = blocks[i];
+    if (!block?.cache_control) continue;
+    const { cache_control: cacheControl, ...rest } = block;
+    const content = [...blocks];
+    content[i] = rest;
+    return {
+      cacheControl,
+      message: { ...message, content } as unknown as Anthropic.MessageParam,
+    };
+  }
+  return undefined;
+};
+
 export interface AnthropicToolAdditionResult {
   messages: Anthropic.MessageParam[];
   /** Tools whose anchor is missing or cannot host a system message: keep them top-level. */
@@ -130,16 +151,16 @@ export interface AnthropicToolAdditionResult {
  * message and be either last or followed by an assistant turn; otherwise the group falls back
  * to top-level tools.
  *
- * `tailCacheControl`: when the inserted message ends the request (the activation step), its last
- * block gets an extra breakpoint. Each `tool_addition` may count as its own lookback position, so
- * activating a large toolset could otherwise push the next step's breakpoint more than 20
- * positions away from the last cache write (the tail breakpoint sits on the anchoring result).
+ * When the inserted message ends the request (the activation step), the tail breakpoint moves from
+ * the anchoring result to the last `tool_addition` block (same TTL, same breakpoint count). Each
+ * `tool_addition` may count as its own lookback position, so activating a large toolset could
+ * otherwise push the next step's breakpoint more than 20 positions away from the last cache write.
+ * Moving (not adding) keeps the 1h-before-5m TTL order and the turn-start anchor intact.
  */
 export const insertAnthropicToolAdditions = (
   messages: Anthropic.MessageParam[],
   groups: AdditionalToolGroup[] | undefined,
   excludeNames: Set<string> = new Set(),
-  tailCacheControl?: Anthropic.Messages.CacheControlEphemeral,
 ): AnthropicToolAdditionResult => {
   if (!groups?.length) return { messages, unplacedTools: [] };
 
@@ -175,16 +196,19 @@ export const insertAnthropicToolAdditions = (
 
   const result: Anthropic.MessageParam[] = [];
   for (const [index, message] of messages.entries()) {
-    result.push(message);
     const definitions = insertions.get(index);
-    if (!definitions) continue;
-    const isLast = index === messages.length - 1;
+    if (!definitions) {
+      result.push(message);
+      continue;
+    }
+    const moved = index === messages.length - 1 ? takeLastCacheControl(message) : undefined;
+    result.push(moved?.message ?? message);
     result.push({
       content: definitions.map((definition, blockIndex) => ({
         tool: { definition, type: 'tool_definition' },
         type: 'tool_addition',
-        ...(isLast && tailCacheControl && blockIndex === definitions.length - 1
-          ? { cache_control: { ...tailCacheControl } }
+        ...(moved && blockIndex === definitions.length - 1
+          ? { cache_control: moved.cacheControl }
           : {}),
       })),
       role: 'system',
