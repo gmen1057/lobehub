@@ -43,6 +43,12 @@ import { type ComputeChatCostOptions } from '../usageConverters/utils/computeCha
 import { createAnthropicGenerateObject } from './generateObject';
 import { handleAnthropicError } from './handleAnthropicError';
 import {
+  buildAnthropicInlineToolsRequestHeaders,
+  excludeAdditionalAnthropicTools,
+  insertAnthropicToolAdditions,
+  supportsAnthropicInlineTools,
+} from './inlineTools';
+import {
   type AnthropicCachePayload,
   resolveCacheTTL,
   selectAnthropicCacheTTL,
@@ -159,7 +165,17 @@ export const buildDefaultAnthropicPayload = async (
     effort,
     enabledContextCaching = true,
     enabledSearch,
+    additionalTools,
+    operationStartTools,
   } = payload;
+
+  // Mid-conversation tool activations go into `tool_addition` blocks; top-level tools stay as
+  // they were at operation start so the cached prefix (tools → system → history) survives.
+  const useInlineToolAdditions =
+    directAnthropic && supportsAnthropicInlineTools(model) && (additionalTools?.length ?? 0) > 0;
+  const topLevelTools = useInlineToolAdditions
+    ? (operationStartTools ?? excludeAdditionalAnthropicTools(tools, additionalTools))
+    : tools;
 
   const { anthropic: anthropicModels } = await import('model-bank');
 
@@ -216,7 +232,7 @@ export const buildDefaultAnthropicPayload = async (
       ] as Anthropic.TextBlockParam[])
     : undefined;
 
-  const postMessages = await buildAnthropicMessages(
+  let postMessages = await buildAnthropicMessages(
     userMessages,
     directAnthropic ? { ...messageBuildOptions, directAnthropic } : messageBuildOptions,
   );
@@ -233,7 +249,19 @@ export const buildDefaultAnthropicPayload = async (
     }
   }
 
-  let postTools = buildAnthropicTools(tools, cacheOptions) as AnthropicTools[] | undefined;
+  let resolvedTopLevelTools = topLevelTools;
+  if (useInlineToolAdditions) {
+    const topLevelNames = new Set((topLevelTools ?? []).map((tool) => tool.function.name));
+    if (enabledSearch) topLevelNames.add(buildSearchTool().name);
+    const placement = insertAnthropicToolAdditions(postMessages, additionalTools, topLevelNames);
+    postMessages = placement.messages;
+    if (placement.unplacedTools.length > 0) {
+      resolvedTopLevelTools = [...(topLevelTools ?? []), ...placement.unplacedTools];
+    }
+  }
+
+  let postTools = buildAnthropicTools(resolvedTopLevelTools, cacheOptions) as
+    AnthropicTools[] | undefined;
 
   if (enabledSearch) {
     const webSearchTool = buildSearchTool();
@@ -649,8 +677,13 @@ export const createAnthropicCompatibleRuntime = <T extends Record<string, any> =
           console.log(JSON.stringify(finalPayload), '\n');
         }
 
+        const requestHeaders =
+          provider === 'anthropic' && supportsAnthropicInlineTools(payload.model)
+            ? buildAnthropicInlineToolsRequestHeaders(options?.requestHeaders)
+            : options?.requestHeaders;
+
         const response = await this.client.messages.create(finalPayload, {
-          headers: options?.requestHeaders,
+          headers: requestHeaders,
           signal: options?.signal,
         });
 

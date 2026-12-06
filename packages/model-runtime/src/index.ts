@@ -1,5 +1,6 @@
 export * from './const/models';
 export * from './const/timeout';
+export { supportsAnthropicInlineTools } from './core/anthropicCompatibleFactory/inlineTools';
 export * from './core/BaseAI';
 export * from './core/cacheTtl';
 export { pruneReasoningPayload } from './core/contextBuilders/openai';

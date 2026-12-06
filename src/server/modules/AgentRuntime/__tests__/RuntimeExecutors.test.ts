@@ -69,6 +69,9 @@ vi.mock('@lobechat/model-runtime', async () => ({
   countAnthropicUserTurns: (
     await import('../../../../../packages/model-runtime/src/core/anthropicCompatibleFactory/resolveCacheTTL')
   ).countAnthropicUserTurns,
+  supportsAnthropicInlineTools: (
+    await import('../../../../../packages/model-runtime/src/core/anthropicCompatibleFactory/inlineTools')
+  ).supportsAnthropicInlineTools,
 }));
 
 // model-bank is a TypeScript source file that cannot be dynamically imported in vitest
@@ -2016,6 +2019,64 @@ describe('RuntimeExecutors', () => {
           'mcp-arckep-studio-images',
         );
         expect(engineInput.toolsConfig.tools).not.toContain('mcp-arckep-studio-images');
+      });
+
+      it('mid-turn activateTools для Claude уходит в tool_addition, а не в верхний tools[]', async () => {
+        const activationToolMessage = {
+          content: 'Activated tools',
+          pluginState: {
+            activatedTools: [{ identifier: 'mcp-arckep-studio-images', name: 'Images' }],
+          },
+          role: 'tool',
+          tool_call_id: 'toolu_activate_1',
+        };
+        const state = {
+          activatedStepTools: [
+            {
+              activatedAtStep: 0,
+              id: 'mcp-arckep-studio-images',
+              manifest: studioImages,
+              source: 'discovery' as const,
+            },
+          ],
+          messages: [{ content: 'Нарисуй собаку', role: 'user' }, activationToolMessage] as any,
+          metadata: {
+            agentId: 'agent-123',
+            threadId: 'thread-123',
+            topicCacheWarm: false,
+            topicId: 'topic-123',
+          },
+        };
+
+        await callLlm(state, { model: 'claude-sonnet-5-5', provider: 'anthropic' });
+        const payload = mockChat.mock.calls.at(-1)[0];
+        expect(payload.additionalTools).toEqual([
+          {
+            afterToolCallId: 'toolu_activate_1',
+            tools: [
+              expect.objectContaining({
+                function: expect.objectContaining({
+                  name: expect.stringContaining('mcp-arckep-studio-images'),
+                }),
+              }),
+            ],
+          },
+        ]);
+        expect(
+          (payload.operationStartTools as any[]).some((tool) =>
+            tool.function.name.includes('mcp-arckep-studio-images'),
+          ),
+        ).toBe(false);
+
+        // Claude Sonnet 5 не принимает tool_addition — остаётся прежний полный tools[].
+        await callLlm(state, { model: 'claude-sonnet-5', provider: 'anthropic' });
+        const legacyPayload = mockChat.mock.calls.at(-1)[0];
+        expect(legacyPayload.additionalTools).toBeUndefined();
+        expect(
+          (legacyPayload.tools as any[]).some((tool) =>
+            tool.function.name.includes('mcp-arckep-studio-images'),
+          ),
+        ).toBe(true);
       });
 
       it('передаёт cache TTL hints только Anthropic-семейству', async () => {

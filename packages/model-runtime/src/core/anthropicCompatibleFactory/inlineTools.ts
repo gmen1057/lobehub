@@ -1,0 +1,155 @@
+import type Anthropic from '@anthropic-ai/sdk';
+
+import type { AdditionalToolGroup } from '../../types/chat';
+import { buildAnthropicTools } from '../contextBuilders/anthropic';
+
+/**
+ * arckep (06.12.2026): mid-conversation tool changes for Claude.
+ *
+ * Editing top-level `tools[]` changes the very front of the prompt and drops the whole
+ * provider prefix cache. Tools activated mid-conversation (activateTools) are therefore
+ * delivered as append-only `tool_addition` blocks in a `role: "system"` message placed right
+ * after the activation tool result, while `tools[]` keeps the operation-start list.
+ *
+ * The beta is sent on every request of a supported model (not only when an addition exists):
+ * the set of active `anthropic-beta` values is part of the cached prompt, so toggling it at
+ * the activation step would itself break the cache.
+ */
+export const ANTHROPIC_INLINE_TOOLS_BETA = 'inline-tools-2026-09-15';
+
+// Claude API models that accept `tool_addition` blocks (Claude Sonnet 5 does not).
+const INLINE_TOOLS_MODEL_RE =
+  /^claude-(?:opus-5(?:-5)?|opus-4-8|sonnet-5-5|haiku-5-5|fable-5(?:-[12])?|mythos-5(?:-[12])?)(?:-\d{8})?$/;
+
+/** Kill switch: `ARCKEP_ANTHROPIC_INLINE_TOOLS=0` restores the legacy top-level tools mutation. */
+export const isAnthropicInlineToolsEnabled = (): boolean =>
+  process.env.ARCKEP_ANTHROPIC_INLINE_TOOLS !== '0';
+
+export const supportsAnthropicInlineTools = (model?: string | null): boolean =>
+  typeof model === 'string' &&
+  isAnthropicInlineToolsEnabled() &&
+  INLINE_TOOLS_MODEL_RE.test(model.trim().toLowerCase());
+
+/** Merge a beta value into an existing comma-separated `anthropic-beta` header value. */
+export const mergeAnthropicBetaHeader = (existing: unknown, beta: string): string => {
+  const values =
+    typeof existing === 'string'
+      ? existing
+          .split(',')
+          .map((value) => value.trim())
+          .filter(Boolean)
+      : [];
+  if (!values.includes(beta)) values.push(beta);
+  return values.join(',');
+};
+
+const getAnthropicBetaHeader = (headers: unknown): string | undefined => {
+  if (!headers || typeof headers !== 'object') return undefined;
+  for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+    if (key.toLowerCase() === 'anthropic-beta' && typeof value === 'string') return value;
+  }
+  return undefined;
+};
+
+/**
+ * Per-request headers for a direct Claude API call: keeps the process-wide
+ * `ANTHROPIC_BETA_HEADERS` value and any caller beta, and adds the inline-tools beta.
+ */
+export const buildAnthropicInlineToolsRequestHeaders = (
+  requestHeaders: Record<string, any> | undefined,
+): Record<string, any> => {
+  const merged = [process.env.ANTHROPIC_BETA_HEADERS, getAnthropicBetaHeader(requestHeaders)]
+    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    .join(',');
+  const rest = Object.fromEntries(
+    Object.entries(requestHeaders ?? {}).filter(([key]) => key.toLowerCase() !== 'anthropic-beta'),
+  );
+  return {
+    ...rest,
+    'anthropic-beta': mergeAnthropicBetaHeader(merged, ANTHROPIC_INLINE_TOOLS_BETA),
+  };
+};
+
+export const excludeAdditionalAnthropicTools = <T extends { function: { name: string } }>(
+  tools: T[] | undefined,
+  additionalTools: AdditionalToolGroup[] | undefined,
+): T[] | undefined => {
+  if (!tools || !additionalTools?.length) return tools;
+  const additionalNames = new Set(
+    additionalTools.flatMap((group) => group.tools.map((tool) => tool.function.name)),
+  );
+  return tools.filter((tool) => !additionalNames.has(tool.function.name));
+};
+
+const hasToolResultFor = (message: Anthropic.MessageParam, toolCallId: string): boolean =>
+  message.role === 'user' &&
+  Array.isArray(message.content) &&
+  message.content.some(
+    (block: any) => block?.type === 'tool_result' && block.tool_use_id === toolCallId,
+  );
+
+export interface AnthropicToolAdditionResult {
+  messages: Anthropic.MessageParam[];
+  /** Tools whose anchor is missing or cannot host a system message: keep them top-level. */
+  unplacedTools: AdditionalToolGroup['tools'];
+}
+
+/**
+ * Insert one `role: "system"` message with `tool_addition` blocks after the user message that
+ * carries the anchoring `tool_result`. A mid-conversation system message must follow a user
+ * message and be either last or followed by an assistant turn; otherwise the group falls back
+ * to top-level tools.
+ */
+export const insertAnthropicToolAdditions = (
+  messages: Anthropic.MessageParam[],
+  groups: AdditionalToolGroup[] | undefined,
+  excludeNames: Set<string> = new Set(),
+): AnthropicToolAdditionResult => {
+  if (!groups?.length) return { messages, unplacedTools: [] };
+
+  const insertions = new Map<number, Anthropic.Tool[]>();
+  const unplacedTools: AdditionalToolGroup['tools'] = [];
+  const seenNames = new Set(excludeNames);
+
+  for (const group of groups) {
+    const tools = group.tools.filter((tool) => {
+      const name = tool.function.name;
+      if (seenNames.has(name)) return false;
+      seenNames.add(name);
+      return true;
+    });
+    if (tools.length === 0) continue;
+
+    const index = group.afterToolCallId
+      ? messages.findIndex((message) => hasToolResultFor(message, group.afterToolCallId!))
+      : -1;
+    const next = index >= 0 ? messages[index + 1] : undefined;
+    if (index < 0 || (next && next.role !== 'assistant')) {
+      unplacedTools.push(...tools);
+      continue;
+    }
+
+    const definitions = (buildAnthropicTools(tools) ?? []).map(
+      ({ cache_control: _cacheControl, ...definition }) => definition as Anthropic.Tool,
+    );
+    insertions.set(index, [...(insertions.get(index) ?? []), ...definitions]);
+  }
+
+  if (insertions.size === 0) return { messages, unplacedTools };
+
+  const result: Anthropic.MessageParam[] = [];
+  for (const [index, message] of messages.entries()) {
+    result.push(message);
+    const definitions = insertions.get(index);
+    if (!definitions) continue;
+    result.push({
+      content: definitions.map((definition) => ({
+        tool: { definition, type: 'tool_definition' },
+        type: 'tool_addition',
+      })),
+      role: 'system',
+    } as unknown as Anthropic.MessageParam);
+  }
+
+  return { messages: result, unplacedTools };
+};

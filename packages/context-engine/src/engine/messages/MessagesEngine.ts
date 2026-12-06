@@ -591,8 +591,6 @@ export class MessagesEngine {
 
       // Input template processing
       new InputTemplateProcessor({ inputTemplate }),
-      // Placeholder variables processing
-      new PlaceholderVariablesProcessor({ variableGenerators: variableGenerators || {} }),
       // AgentCouncil message flatten
       new AgentCouncilFlattenProcessor(),
       // Group message flatten
@@ -605,6 +603,11 @@ export class MessagesEngine {
       new SupervisorRoleRestoreProcessor(),
       // Compressed group role transform
       new CompressedGroupRoleTransformProcessor(),
+      // Placeholder variables processing — AFTER every flatten step. Before them, tool results
+      // nested in assistantGroup/tasks rows were skipped while the same rows stored flat were
+      // rendered, so one history alternated between `{{date}}` and the resolved date from step
+      // to step and broke the provider prompt cache in the middle of the conversation.
+      new PlaceholderVariablesProcessor({ variableGenerators: variableGenerators || {} }),
       // Placeholder/empty assistant stub filter (must run BEFORE GroupOrchestrationFilter/MessageContent/MessageCleanup)
       new PlaceholderMessageFilter(),
       // Group orchestration filter (must run BEFORE GroupRoleTransformProcessor)
