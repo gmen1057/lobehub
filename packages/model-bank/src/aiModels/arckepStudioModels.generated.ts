@@ -28,7 +28,7 @@ export interface ArckepStudioReasoningSpec {
   levels: readonly ArckepReasoningLevel[];
 }
 
-export const ARCKEP_STUDIO_MODEL_COUNT = 35;
+export const ARCKEP_STUDIO_MODEL_COUNT = 34;
 
 export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, AIChatModelCard[]> = {
   anthropic: [
@@ -306,34 +306,6 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, AIChatMod
       },
       settings: {
         extendParams: ['thinkingLevel3', 'urlContext'],
-        searchImpl: 'params',
-        searchProvider: 'google',
-      },
-      type: 'chat',
-    },
-    {
-      abilities: {
-        functionCall: true,
-        reasoning: false,
-        search: true,
-        structuredOutput: true,
-        video: true,
-        vision: true,
-      },
-      contextWindowTokens: 1_048_576,
-      description: 'Самая дешёвая Gemini, мультимодальная, 1M контекст',
-      displayName: 'Gemini 3.1 Flash Lite',
-      enabled: true,
-      id: 'gemini-3.1-flash-lite',
-      maxOutput: 65_536,
-      pricing: {
-        units: [
-          { name: 'textInput', rate: 0.25, strategy: 'fixed', unit: 'millionTokens' },
-          { name: 'textOutput', rate: 1.5, strategy: 'fixed', unit: 'millionTokens' },
-        ],
-      },
-      settings: {
-        extendParams: ['thinkingLevel5', 'urlContext'],
         searchImpl: 'params',
         searchProvider: 'google',
       },
@@ -975,7 +947,6 @@ export const ARCKEP_STUDIO_CHAT_MODEL_STRINGS: Record<ArckepStudioProviderId, re
     '+gemini-4-carbon=Gemini 4 Carbon<1048576:fc:vision:reasoning>',
     '+gemini-4-neon=Gemini 4 Neon<1048576:fc:vision:reasoning>',
     '+gemini-3.8-flash=Gemini 3.8 Flash<1048576:fc:vision:reasoning>',
-    '+gemini-3.1-flash-lite=Gemini 3.1 Flash Lite<1048576:fc:vision>',
   ],
   openai: [
     '+gpt-6.2-sol=GPT-6.2 Sol<1050000:fc:vision:reasoning>',
@@ -1040,11 +1011,6 @@ export const ARCKEP_STUDIO_REASONING_SPECS: Record<
     'deepseek-v4-pro': { auto: 'high', kind: 'deepseek', levels: ['none', 'low', 'high', 'max'] },
   },
   google: {
-    'gemini-3.1-flash-lite': {
-      auto: 'auto',
-      kind: 'geminiLevel',
-      levels: ['minimal', 'low', 'medium', 'high'],
-    },
     'gemini-3.8-flash': { auto: 'medium', kind: 'geminiLevel', levels: ['low', 'medium', 'high'] },
     'gemini-4-carbon': { auto: 'medium', kind: 'geminiLevel', levels: ['low', 'medium', 'high'] },
     'gemini-4-hydrogen': {
