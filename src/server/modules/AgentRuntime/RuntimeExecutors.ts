@@ -2883,8 +2883,6 @@ export const createRuntimeExecutors = (
       await closeInterruptedPlaceholder({
         assistantMessageId: incomingAssistantMessageId,
         db: ctx.serverDB,
-        parentMessageId: incomingParentMessageId,
-        topicId,
         userId: ctx.userId,
       });
       return { events, newState };

@@ -2,7 +2,7 @@ import { LOADING_FLAT } from '@lobechat/const';
 import debug from 'debug';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 
-import { messages } from '@/database/schemas';
+import { messages, messagesFiles } from '@/database/schemas';
 import type { LobeChatDatabase } from '@/database/type';
 
 const log = debug('lobe-server:agent-runtime:close-interrupted-placeholder');
@@ -10,33 +10,41 @@ const log = debug('lobe-server:agent-runtime:close-interrupted-placeholder');
 const INTERRUPTED_METADATA = { finishReason: 'interrupted', usageReported: false };
 
 /**
+ * SQL twin of `isEmptyAssistantPlaceholder` (packages/agent-runtime/src/utils/activeTurn.ts) for a
+ * still-loading row: no tools, no reasoning text, no attached images, no error and no recorded
+ * finish/usage. A row that already carries any answer content is never rewritten.
+ */
+const isStillEmptyLoadingPlaceholder = and(
+  eq(messages.role, 'assistant'),
+  eq(messages.content, LOADING_FLAT),
+  isNull(messages.error),
+  sql`(${messages.tools} is null or jsonb_typeof(${messages.tools}) <> 'array' or jsonb_array_length(${messages.tools}) = 0)`,
+  sql`coalesce(btrim(case jsonb_typeof(${messages.reasoning}) when 'string' then ${messages.reasoning} #>> '{}' when 'object' then ${messages.reasoning} ->> 'content' end), '') = ''`,
+  sql`coalesce(${messages.metadata} ->> 'finishReason', '') = ''`,
+  sql`coalesce(${messages.metadata} ->> 'usageReported', 'false') <> 'true'`,
+  sql`not exists (select 1 from ${messagesFiles} where ${messagesFiles.messageId} = ${messages.id})`,
+);
+
+/**
  * #bug-104: closes the still-loading assistant placeholder of a step stopped by the user before the
  * answer model wrote anything (Stop during auto-compression), like call_llm's persistInterruptedLLM.
  *
  * One conditional UPDATE in PostgreSQL, never a read-then-write on a message snapshot:
- * - by the known `assistantMessageId` (no dependency on the size of a loaded message page);
- * - without it, by this turn's `parentMessageId` inside the topic;
- * - only while the row is still an empty `LOADING_FLAT` placeholder of this user without error, so a
- *   concurrently saved answer/error is never overwritten (same CAS guard as the orphan sweeper).
+ * - only by the operation's own pre-allocated `assistantMessageId` (no dependency on the size of a
+ *   loaded message page). Without it nothing is written: a parent message may have several
+ *   assistant children, and the tool-continuation path has no pre-allocated placeholder at all;
+ * - only while the row is still an empty `LOADING_FLAT` placeholder of this user (same criteria as
+ *   `isEmptyAssistantPlaceholder`), so a concurrently saved answer/reasoning/error is never touched.
  *
  * Returns the ids actually closed. Never throws: a failed close leaves the orphan sweeper as fallback.
  */
 export const closeInterruptedPlaceholder = async (params: {
   assistantMessageId?: string;
   db: LobeChatDatabase;
-  parentMessageId?: string;
-  topicId?: string;
   userId?: string;
 }): Promise<string[]> => {
-  const { assistantMessageId, db, parentMessageId, topicId, userId } = params;
-  if (!userId) return [];
-
-  const target = assistantMessageId
-    ? eq(messages.id, assistantMessageId)
-    : parentMessageId && topicId
-      ? and(eq(messages.parentId, parentMessageId), eq(messages.topicId, topicId))
-      : undefined;
-  if (!target) return [];
+  const { assistantMessageId, db, userId } = params;
+  if (!userId || !assistantMessageId) return [];
 
   try {
     const closed = await db
@@ -48,17 +56,15 @@ export const closeInterruptedPlaceholder = async (params: {
       })
       .where(
         and(
-          target,
+          eq(messages.id, assistantMessageId),
           eq(messages.userId, userId),
-          eq(messages.role, 'assistant'),
-          eq(messages.content, LOADING_FLAT),
-          isNull(messages.error),
+          isStillEmptyLoadingPlaceholder,
         ),
       )
       .returning({ id: messages.id });
     return closed.map((row) => row.id);
   } catch (error) {
-    log('failed to close placeholder %s: %O', assistantMessageId ?? parentMessageId, error);
+    log('failed to close placeholder %s: %O', assistantMessageId, error);
     return [];
   }
 };
@@ -72,17 +78,15 @@ export const closeInterruptedPlaceholder = async (params: {
 export const closeInterruptedCompressionStep = async (params: {
   db: LobeChatDatabase;
   nextContext?: { payload?: unknown; phase?: string };
-  topicId?: string;
   userId?: string;
 }): Promise<string[]> => {
-  const { db, nextContext, topicId, userId } = params;
+  const { db, nextContext, userId } = params;
   if (nextContext?.phase !== 'compression_result') return [];
   const payload = (nextContext.payload ?? {}) as { assistantMessageId?: string };
   if (!payload.assistantMessageId) return [];
   return closeInterruptedPlaceholder({
     assistantMessageId: payload.assistantMessageId,
     db,
-    topicId,
     userId,
   });
 };

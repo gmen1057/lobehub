@@ -7,7 +7,7 @@
 import { AgentRuntime } from '@lobechat/agent-runtime';
 import { LOADING_FLAT } from '@lobechat/const';
 import { type LobeChatDatabase } from '@lobechat/database';
-import { messages } from '@lobechat/database/schemas';
+import { files, messages, messagesFiles } from '@lobechat/database/schemas';
 import { getTestDB } from '@lobechat/database/test-utils';
 import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -68,6 +68,21 @@ const seedTurn = async (): Promise<Turn> => {
     userId,
   });
   return { answerId, history, userTurnId: u2 };
+};
+
+/** A second still-loading answer of the same user turn (same user, topic and parent). */
+const seedSiblingPlaceholder = async (turn: Turn): Promise<string> => {
+  const siblingId = `msg_sibling_${uuid().slice(0, 8)}`;
+  await db.insert(messages).values({
+    content: LOADING_FLAT,
+    id: siblingId,
+    metadata: { createdBy: 'execAgent' },
+    parentId: turn.userTurnId,
+    role: 'assistant',
+    topicId,
+    userId,
+  });
+  return siblingId;
 };
 
 const readRow = async (messageId: string) =>
@@ -253,17 +268,9 @@ describe('#bug-104: Stop during compress_context closes the answer placeholder',
     expect(row.metadata).toMatchObject({ finishReason: 'interrupted' });
   });
 
-  it('scenario 3: without assistantMessageId closes only this turn’s placeholder found by parent, not by page', async () => {
+  it('without assistantMessageId writes nothing: sibling placeholders of the same parent stay loading', async () => {
     const turn = await seedTurn();
-    const otherTopicId = await createTestTopic(db, userId);
-    const foreignId = `msg_foreign_${uuid().slice(0, 8)}`;
-    await db.insert(messages).values({
-      content: LOADING_FLAT,
-      id: foreignId,
-      role: 'assistant',
-      topicId: otherTopicId,
-      userId,
-    });
+    const siblingId = await seedSiblingPlaceholder(turn);
 
     const { result } = await runCompression({
       snapshot: [...turn.history],
@@ -273,8 +280,114 @@ describe('#bug-104: Stop during compress_context closes the answer placeholder',
     });
 
     expect(result.newState.status).toBe('interrupted');
-    expect((await readRow(turn.answerId)).content).toBe('');
-    expect((await readRow(foreignId)).content).toBe(LOADING_FLAT);
+    for (const messageId of [turn.answerId, siblingId]) {
+      const row = await readRow(messageId);
+      expect(row.content).toBe(LOADING_FLAT);
+      expect((row.metadata as any)?.finishReason).toBeUndefined();
+    }
+  });
+
+  it('with assistantMessageId closes only that placeholder, not a sibling of the same parent', async () => {
+    const turn = await seedTurn();
+    const siblingId = await seedSiblingPlaceholder(turn);
+
+    await runCompression({ snapshot: [...turn.history], summarizer: stopInsideSummarizer, turn });
+
+    expect((await readRow(turn.answerId)).metadata).toMatchObject({ finishReason: 'interrupted' });
+    const sibling = await readRow(siblingId);
+    expect(sibling.content).toBe(LOADING_FLAT);
+    expect((sibling.metadata as any)?.finishReason).toBeUndefined();
+  });
+
+  it('never marks a LOADING_FLAT row with saved reasoning as interrupted', async () => {
+    const turn = await seedTurn();
+    await db
+      .update(messages)
+      .set({
+        metadata: { createdBy: 'execAgent', finishReason: 'stop', usageReported: true },
+        reasoning: { content: 'Thinking already saved' },
+      })
+      .where(eq(messages.id, turn.answerId));
+
+    const { result } = await runCompression({
+      snapshot: [...turn.history],
+      summarizer: stopInsideSummarizer,
+      turn,
+    });
+
+    expect(result.newState.status).toBe('interrupted');
+    const row = await readRow(turn.answerId);
+    expect(row.content).toBe(LOADING_FLAT);
+    expect(row.reasoning).toEqual({ content: 'Thinking already saved' });
+    expect(row.metadata).toEqual({
+      createdBy: 'execAgent',
+      finishReason: 'stop',
+      usageReported: true,
+    });
+  });
+
+  it('keeps every non-empty LOADING_FLAT row untouched (tools, reasoning text, finishReason, usage)', async () => {
+    const variants: Record<string, unknown>[] = [
+      { tools: [{ apiName: 'search', id: 'call_1', identifier: 'web', type: 'default' }] },
+      { reasoning: 'Plain reasoning string' },
+      { metadata: { finishReason: 'stop' } },
+      { metadata: { usageReported: true } },
+      { error: { type: 'ProviderBizError' } },
+    ];
+    for (const patch of variants) {
+      const turn = await seedTurn();
+      await db.update(messages).set(patch).where(eq(messages.id, turn.answerId));
+      const closed = await closeInterruptedCompressionStep({
+        db,
+        nextContext: {
+          payload: { assistantMessageId: turn.answerId },
+          phase: 'compression_result',
+        },
+        userId,
+      });
+      expect(closed, JSON.stringify(patch)).toEqual([]);
+      expect((await readRow(turn.answerId)).content).toBe(LOADING_FLAT);
+    }
+    // An attached image (e.g. a generated picture) is answer content too.
+    const imageTurn = await seedTurn();
+    const fileId = `file_${uuid().slice(0, 8)}`;
+    await db.insert(files).values({
+      fileType: 'image/png',
+      id: fileId,
+      name: 'image.png',
+      size: 1,
+      url: 'files/image.png',
+      userId,
+    });
+    await db.insert(messagesFiles).values({ fileId, messageId: imageTurn.answerId, userId });
+    expect(
+      await closeInterruptedCompressionStep({
+        db,
+        nextContext: {
+          payload: { assistantMessageId: imageTurn.answerId },
+          phase: 'compression_result',
+        },
+        userId,
+      }),
+    ).toEqual([]);
+    expect((await readRow(imageTurn.answerId)).content).toBe(LOADING_FLAT);
+
+    // Empty reasoning / tools still count as an empty placeholder.
+    const emptyTurn = await seedTurn();
+    await db
+      .update(messages)
+      .set({ reasoning: { content: '  ' }, tools: [] })
+      .where(eq(messages.id, emptyTurn.answerId));
+    expect(
+      await closeInterruptedCompressionStep({
+        db,
+        nextContext: {
+          payload: { assistantMessageId: emptyTurn.answerId },
+          phase: 'compression_result',
+        },
+        userId,
+      }),
+    ).toEqual([emptyTurn.answerId]);
   });
 
   it('step runner safety net closes the placeholder of a finished compression step interrupted afterwards', async () => {
@@ -284,7 +397,6 @@ describe('#bug-104: Stop during compress_context closes the answer placeholder',
       await closeInterruptedCompressionStep({
         db,
         nextContext: { payload: { assistantMessageId: turn.answerId }, phase: 'call_llm' },
-        topicId,
         userId,
       }),
     ).toEqual([]);
@@ -293,7 +405,6 @@ describe('#bug-104: Stop during compress_context closes the answer placeholder',
     const closed = await closeInterruptedCompressionStep({
       db,
       nextContext: { payload: { assistantMessageId: turn.answerId }, phase: 'compression_result' },
-      topicId,
       userId,
     });
     expect(closed).toEqual([turn.answerId]);
@@ -306,7 +417,6 @@ describe('#bug-104: Stop during compress_context closes the answer placeholder',
           payload: { assistantMessageId: turn.answerId },
           phase: 'compression_result',
         },
-        topicId,
         userId,
       }),
     ).toEqual([]);
@@ -320,7 +430,6 @@ describe('#bug-104: Stop during compress_context closes the answer placeholder',
           payload: { assistantMessageId: otherTurn.answerId },
           phase: 'compression_result',
         },
-        topicId,
         userId: await createTestUser(db),
       }),
     ).toEqual([]);

@@ -851,7 +851,6 @@ export class AgentRuntimeService {
         await closeInterruptedCompressionStep({
           db: this.serverDB,
           nextContext: stepResult.nextContext,
-          topicId: stepResult.newState.metadata?.topicId,
           userId: this.userId,
         });
         log('[%s][%d] Operation was interrupted during step execution', operationId, stepIndex);
