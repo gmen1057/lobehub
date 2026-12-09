@@ -24,8 +24,8 @@ import {
   type TaskResultPayload,
   type TasksBatchResultPayload,
 } from '../types';
-import { hasCompressibleHistory } from '../utils/activeTurn';
-import { shouldCompress } from '../utils/tokenCounter';
+import { findActiveTurnStartIndex, hasCompressibleHistory } from '../utils/activeTurn';
+import { calculateMessageTokens, estimateTokens, shouldCompress } from '../utils/tokenCounter';
 import { isToolErrorCircuitBreakerTripped } from '../utils/toolErrorCircuitBreaker';
 
 // Leave 35% of the model window after the first compression so a small
@@ -38,6 +38,12 @@ const MAX_CONSECUTIVE_COMPRESSION_FAILURES = 2;
 
 // Fallback ratio for mid-turn emergency compression when only physicalWindowToken is configured.
 const DEFAULT_MID_TURN_THRESHOLD_RATIO = 0.85;
+
+// For price-cliff mid-turn compression well below the model's physical window, require
+// enough compressible prior history to justify breaking warm prompt cache.
+const MID_TURN_MIN_COMPRESSIBLE_SHARE = 0.25;
+const MID_TURN_MIN_COMPRESSIBLE_TOKENS = 20_000;
+const MID_TURN_PHYSICAL_SAFETY_RATIO = 0.85;
 
 /**
  * ChatAgent - The "Brain" of the chat agent
@@ -399,6 +405,43 @@ export class GeneralChatAgent implements Agent {
     );
 
     if (!compressionCheck.needsCompression) return undefined;
+
+    // Guard against wasteful mid-turn compression on price-cliff models when we are still safely
+    // below the real physical context window and only a small slice of history precedes the active
+    // turn. Breaking warm prompt cache for a <25% / <20K reduction costs more in cache rebuild and
+    // quality discontinuity than finishing the active turn and compressing cleanly at Step 0.
+    if (
+      options?.midTurn === true &&
+      compressionConfig?.midTurnWindowToken !== undefined &&
+      compressionConfig?.physicalWindowToken !== undefined &&
+      compressionConfig.midTurnWindowToken < compressionConfig.physicalWindowToken &&
+      compressionCheck.currentTokenCount <
+        Math.floor(compressionConfig.physicalWindowToken * MID_TURN_PHYSICAL_SAFETY_RATIO)
+    ) {
+      const activeTurnStart = findActiveTurnStartIndex(messages);
+      const priorHistory = activeTurnStart >= 0 ? messages.slice(0, activeTurnStart) : [];
+      const priorCompressedGroups = priorHistory.filter((m) => m?.role === 'compressedGroup');
+      if (priorCompressedGroups.length < 2) {
+        const existingSummaryTokens = priorCompressedGroups.reduce(
+          (sum, g) => sum + estimateTokens(g?.content),
+          0,
+        );
+        const compressibleTokens = Math.max(
+          0,
+          calculateMessageTokens(priorHistory) - existingSummaryTokens,
+        );
+        const minTokens = Math.min(
+          MID_TURN_MIN_COMPRESSIBLE_TOKENS,
+          Math.floor(compressionConfig.midTurnWindowToken * 0.2),
+        );
+        const minShareTokens = Math.floor(
+          compressionCheck.currentTokenCount * MID_TURN_MIN_COMPRESSIBLE_SHARE,
+        );
+        if (compressibleTokens < Math.max(minTokens, minShareTokens)) {
+          return undefined;
+        }
+      }
+    }
 
     return {
       payload: {

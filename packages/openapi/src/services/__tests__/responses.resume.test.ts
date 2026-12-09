@@ -600,3 +600,42 @@ it('resets accumulatedText on stream_retry with resetText=true so repair retry n
   expect(JSON.stringify(completed)).not.toContain('черновик');
   expect(JSON.stringify(completed)).not.toContain('omitted invalid');
 });
+
+it('streams response.status events for compressing phase live and on reconnect replay', async () => {
+  responsesStreamHub.clear();
+  mockExecAgent.mockResolvedValue({ operationId: OP, success: true, topicId: 'tpc_1' });
+  mockExecuteSync.mockImplementation(async () => {
+    await responsesStreamHub.publishStreamChunk(OP, 0, {
+      chunkType: 'status',
+      status: { phase: 'compressing', state: 'started' },
+    });
+    await responsesStreamHub.publishStreamChunk(OP, 0, {
+      chunkType: 'status',
+      status: { phase: 'compressing', state: 'completed' },
+    });
+    await responsesStreamHub.publishStreamChunk(OP, 1, {
+      chunkType: 'text',
+      content: 'Ответ после сжатия.',
+    });
+    return {
+      messages: [{ content: 'Ответ после сжатия.', role: 'assistant' }],
+      status: 'done',
+    };
+  });
+
+  const service = new ResponsesService({} as any, 'u1');
+  const liveEvents = await drain(service.createStreamingResponse(params));
+  const statusEvents = liveEvents.filter((event) => event.type === 'response.status');
+  expect(statusEvents.map((e) => ({ phase: e.phase, state: e.state }))).toEqual([
+    { phase: 'compressing', state: 'started' },
+    { phase: 'compressing', state: 'completed' },
+  ]);
+
+  const replayEvents = await drain(service.resumeStreamingResponse('tpc_1'));
+  const replayStatus = replayEvents.filter((event) => event.type === 'response.status');
+  expect(replayStatus.map((e) => ({ phase: e.phase, state: e.state }))).toEqual([
+    { phase: 'compressing', state: 'started' },
+    { phase: 'compressing', state: 'completed' },
+  ]);
+  expect(replayEvents.at(-1).response.output_text).toBe('Ответ после сжатия.');
+});
