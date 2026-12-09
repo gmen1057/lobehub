@@ -213,15 +213,39 @@ describe('chainCompressContext', () => {
     expect(userContent).toContain('"fileId":"file-legacy-1"');
   });
 
-  it('includes rolling consolidation, fidelity, and length ceiling guidance in system prompt', () => {
+  it('includes <current_user_request> focus block when currentUserRequest is provided and omits it when blank', () => {
+    const messages = [makeMessage({ content: 'Earlier turn', id: 'msg-1', role: 'user' })];
+
+    const withFocus = chainCompressContext(messages, {
+      currentUserRequest: '  Update section 3 budget to 150K  ',
+    });
+    const focusContent = String(withFocus.messages?.[1]?.content ?? '');
+    expect(focusContent).toContain(
+      '<current_user_request>\nUpdate section 3 budget to 150K\n</current_user_request>',
+    );
+    expect(focusContent.indexOf('<chat_history>')).toBeLessThan(
+      focusContent.indexOf('<current_user_request>'),
+    );
+    expect(focusContent.indexOf('<current_user_request>')).toBeLessThan(
+      focusContent.indexOf('Output ONLY the structured summary'),
+    );
+
+    const blankFocus = chainCompressContext(messages, { currentUserRequest: '   \n\t ' });
+    expect(String(blankFocus.messages?.[1]?.content ?? '')).not.toContain('<current_user_request>');
+  });
+
+  it('includes rolling consolidation, immutable constraints, rejected approaches, focus, and length guidance in system prompt', () => {
     expect(compressContextSystemPrompt).toContain('<existing_summary>');
     expect(compressContextSystemPrompt).toContain('<chat_history>');
+    expect(compressContextSystemPrompt).toContain('<current_user_request>');
+    expect(compressContextSystemPrompt).toMatch(/Immutable Constraints & Requirements/i);
+    expect(compressContextSystemPrompt).toMatch(/Rejected Approaches & Dead Ends/i);
     expect(compressContextSystemPrompt).toMatch(/duplicate sections/i);
     expect(compressContextSystemPrompt).toMatch(/superseded drafts/i);
     expect(compressContextSystemPrompt).toMatch(/source_message_id/);
     expect(compressContextSystemPrompt).toMatch(/fileIds/i);
     expect(compressContextSystemPrompt).toMatch(/never invent|extrapolate/i);
-    expect(compressContextSystemPrompt).toMatch(/1,500-2,500 words/);
-    expect(compressContextSystemPrompt).toMatch(/3,500 tokens/);
+    expect(compressContextSystemPrompt).toMatch(/2,500-4,500 tokens/);
+    expect(compressContextSystemPrompt).toMatch(/section headings/i);
   });
 });

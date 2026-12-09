@@ -1259,6 +1259,7 @@ describe('ENG-2A: RuntimeExecutors.compress_context cache disable & LOADING_FLAT
     );
 
     expect(chainCompressContext).toHaveBeenCalledWith([], {
+      currentUserRequest: 'Next question',
       existingSummary: 'Legacy summary part 1\n\nLegacy summary part 2',
       priorMessages: [grp1, grp2],
     });
@@ -2398,5 +2399,290 @@ describe('ENG-2A: RuntimeExecutors.compress_context cache disable & LOADING_FLAT
       expect(msg).not.toHaveProperty('id');
       expect(msg).not.toHaveProperty('search');
     }
+  });
+
+  it('preserves up to 2 recent completed turns verbatim on Step-0 compression and passes currentUserRequest focus', async () => {
+    const dbMessages = [
+      { content: 'Turn 1 question with older facts', id: 'msg-u1', role: 'user' },
+      {
+        content: 'Turn 1 detailed reply',
+        id: 'msg-a1',
+        metadata: { usage: { totalInputTokens: 290_000, totalOutputTokens: 1_200 } },
+        role: 'assistant',
+      },
+      { content: 'Turn 2 question', id: 'msg-u2', role: 'user' },
+      {
+        content: 'Turn 2 detailed reply',
+        id: 'msg-a2',
+        metadata: { usage: { totalInputTokens: 300_000, totalOutputTokens: 1_100 } },
+        role: 'assistant',
+      },
+      { content: 'Turn 3 recent question', id: 'msg-u3', role: 'user' },
+      {
+        content: 'Turn 3 exact table and numbers',
+        id: 'msg-a3',
+        metadata: { usage: { totalInputTokens: 310_000, totalOutputTokens: 900 } },
+        role: 'assistant',
+      },
+      { content: 'Turn 4 latest completed question', id: 'msg-u4', role: 'user' },
+      {
+        content: 'Turn 4 exact wording user just read',
+        id: 'msg-a4',
+        metadata: { usage: { totalInputTokens: 315_000, totalOutputTokens: 800 } },
+        role: 'assistant',
+      },
+      { content: 'Please revise item 3 from your last reply', id: 'msg-u5', role: 'user' },
+    ];
+
+    const upsertRollingCompressionGroup = vi.fn(async () => ({
+      messageGroupId: 'grp-tail',
+      messages: [
+        { content: 'Summary of turns 1-2', id: 'grp-tail', role: 'compressedGroup' },
+        ...dbMessages.slice(4),
+      ],
+    }));
+    vi.mocked(MessageService).mockImplementationOnce(function () {
+      return { upsertRollingCompressionGroup } as unknown as MessageService;
+    });
+
+    const summarizeChat = vi.fn(async (_payload: ChatStreamPayload, options: any) => {
+      await options.callback.onText('Summary of turns 1-2');
+      return new Response('');
+    });
+    vi.mocked(initModelRuntimeFromDB).mockResolvedValueOnce({ chat: summarizeChat } as any);
+
+    const publishStreamChunk = vi.fn();
+    const state = AgentRuntime.createInitialState({
+      messages: dbMessages as any,
+      metadata: { agentId: 'agent-tail', topicId: 'topic-tail' },
+      modelRuntimeConfig: {
+        compressionModel: { model: 'deepseek-flash', provider: 'deepseek' },
+        model: 'claude-sonnet-5-5',
+        provider: 'anthropic',
+      },
+      operationId: 'op-tail',
+      status: 'running',
+    });
+
+    const ctx: any = {
+      messageModel: {
+        create: vi.fn(),
+        query: vi.fn(async () => dbMessages),
+        update: vi.fn(),
+      },
+      operationId: 'op-tail',
+      serverDB: {},
+      stepIndex: 0,
+      streamManager: { publishStreamChunk, publishStreamEvent: vi.fn() },
+      toolExecutionService: { executeTool: vi.fn() },
+      userId: 'user-tail',
+    };
+
+    const result = await createRuntimeExecutors(ctx).compress_context!(
+      {
+        payload: {
+          currentTokenCount: 315_000,
+          messages: state.messages,
+          parentMessageId: 'msg-u5',
+        },
+        type: 'compress_context',
+      },
+      state,
+    );
+
+    // Turns 3 & 4 stay verbatim; only turns 1 & 2 are folded into the rolling summary.
+    expect(upsertRollingCompressionGroup).toHaveBeenCalledWith(
+      'topic-tail',
+      ['msg-u1', 'msg-a1', 'msg-u2', 'msg-a2'],
+      { agentId: 'agent-tail', threadId: undefined, topicId: 'topic-tail' },
+      'Summary of turns 1-2',
+    );
+    expect(chainCompressContext).toHaveBeenCalledWith(
+      dbMessages.slice(0, 4),
+      expect.objectContaining({
+        currentUserRequest: 'Please revise item 3 from your last reply',
+      }),
+    );
+    expect((result.nextContext?.payload as any).compressedMessages.map((m: any) => m.id)).toEqual([
+      'grp-tail',
+      'msg-u3',
+      'msg-a3',
+      'msg-u4',
+      'msg-a4',
+      'msg-u5',
+    ]);
+
+    // Emits compressing status started before chat() and completed after
+    expect(publishStreamChunk).toHaveBeenNthCalledWith(1, 'op-tail', 0, {
+      chunkType: 'status',
+      status: { phase: 'compressing', state: 'started' },
+    });
+    expect(publishStreamChunk).toHaveBeenNthCalledWith(2, 'op-tail', 0, {
+      chunkType: 'status',
+      status: { phase: 'compressing', state: 'completed' },
+    });
+  });
+
+  it('does not preserve an oversized recent turn exceeding the fresh-tail budget and keeps mid-turn compression compressing all prior turns', async () => {
+    const hugeReply = 'Большой отчёт с подробными строками данных и цифрами. '.repeat(2000);
+    const dbMessages = [
+      { content: 'Turn 1', id: 'msg-u1', role: 'user' },
+      { content: 'Turn 1 reply', id: 'msg-a1', role: 'assistant' },
+      { content: 'Turn 2 huge turn', id: 'msg-u2', role: 'user' },
+      { content: hugeReply, id: 'msg-a2', role: 'assistant' },
+      { content: 'Turn 3 active', id: 'msg-u3', role: 'user' },
+    ];
+
+    const upsertRollingCompressionGroup = vi.fn(async () => ({
+      messageGroupId: 'grp-huge',
+      messages: [
+        { content: 'Summary of turns 1-2', id: 'grp-huge', role: 'compressedGroup' },
+        dbMessages[4],
+      ],
+    }));
+    vi.mocked(MessageService).mockImplementationOnce(function () {
+      return { upsertRollingCompressionGroup } as unknown as MessageService;
+    });
+
+    let capturedPayload: ChatStreamPayload | undefined;
+    vi.mocked(initModelRuntimeFromDB).mockResolvedValueOnce({
+      chat: vi.fn(async (payload: ChatStreamPayload, options: any) => {
+        capturedPayload = payload;
+        await options.callback.onText('Summary of turns 1-2');
+        return new Response('');
+      }),
+    } as any);
+
+    const state = AgentRuntime.createInitialState({
+      messages: dbMessages as any,
+      metadata: { agentId: 'agent-huge', topicId: 'topic-huge' },
+      modelRuntimeConfig: {
+        compressionModel: { model: 'deepseek-flash', provider: 'deepseek' },
+        model: 'deepseek-flash',
+        provider: 'deepseek',
+      },
+      operationId: 'op-huge',
+      status: 'running',
+    });
+
+    const ctx: any = {
+      messageModel: {
+        create: vi.fn(),
+        query: vi.fn(async () => dbMessages),
+        update: vi.fn(),
+      },
+      operationId: 'op-huge',
+      serverDB: {},
+      stepIndex: 0,
+      streamManager: { publishStreamChunk: vi.fn(), publishStreamEvent: vi.fn() },
+      toolExecutionService: { executeTool: vi.fn() },
+      userId: 'user-huge',
+    };
+
+    await createRuntimeExecutors(ctx).compress_context!(
+      {
+        payload: {
+          currentTokenCount: 280_000,
+          messages: state.messages,
+          parentMessageId: 'msg-u3',
+        },
+        type: 'compress_context',
+      },
+      state,
+    );
+
+    // Oversized Turn 2 (>20K tokens) was NOT preserved verbatim, so compression actually frees space.
+    expect(upsertRollingCompressionGroup).toHaveBeenCalledWith(
+      'topic-huge',
+      ['msg-u1', 'msg-a1', 'msg-u2', 'msg-a2'],
+      expect.any(Object),
+      'Summary of turns 1-2',
+    );
+    // Chunked DeepSeek final user message still includes <current_user_request> within 20K/60KB budget.
+    const lastUserMsg = capturedPayload?.messages.at(-1);
+    expect(lastUserMsg?.role).toBe('user');
+    expect(String(lastUserMsg?.content)).toContain(
+      '<current_user_request>\nTurn 3 active\n</current_user_request>',
+    );
+    expect(Buffer.byteLength(String(lastUserMsg?.content), 'utf8')).toBeLessThanOrEqual(60_000);
+  });
+
+  it('clears compressing status in finally when summarizer fails and emits no status when compression is skipped', async () => {
+    const publishStreamChunk = vi.fn();
+    vi.mocked(initModelRuntimeFromDB).mockResolvedValueOnce({
+      chat: vi.fn(async () => {
+        throw new Error('Transient DeepSeek 502');
+      }),
+    } as any);
+
+    const state = AgentRuntime.createInitialState({
+      messages: [
+        { content: 'Old', id: 'msg-1', role: 'user' },
+        { content: 'New', id: 'msg-2', role: 'user' },
+      ] as any,
+      metadata: { agentId: 'agent-err', topicId: 'topic-err' },
+      modelRuntimeConfig: {
+        compressionModel: { model: 'deepseek-flash', provider: 'deepseek' },
+        model: 'claude-sonnet-5-5',
+        provider: 'anthropic',
+      },
+      operationId: 'op-err',
+      status: 'running',
+    });
+
+    const ctx: any = {
+      messageModel: {
+        create: vi.fn(),
+        query: vi.fn(async () => state.messages),
+        update: vi.fn(),
+      },
+      operationId: 'op-err',
+      serverDB: {},
+      stepIndex: 0,
+      streamManager: { publishStreamChunk, publishStreamEvent: vi.fn() },
+      toolExecutionService: { executeTool: vi.fn() },
+      userId: 'user-err',
+    };
+
+    await createRuntimeExecutors(ctx).compress_context!(
+      {
+        payload: {
+          currentTokenCount: 300_000,
+          messages: state.messages,
+          parentMessageId: 'msg-2',
+        },
+        type: 'compress_context',
+      },
+      state,
+    );
+
+    expect(publishStreamChunk).toHaveBeenNthCalledWith(1, 'op-err', 0, {
+      chunkType: 'status',
+      status: { phase: 'compressing', state: 'started' },
+    });
+    expect(publishStreamChunk).toHaveBeenNthCalledWith(2, 'op-err', 0, {
+      chunkType: 'status',
+      status: { phase: 'compressing', state: 'completed' },
+    });
+
+    // Skipped compression (Turn 1 only) must NOT emit compressing status at all.
+    const skipPublish = vi.fn();
+    const turn1Only = [{ content: 'Only turn', id: 'msg-only', role: 'user' }];
+    await createRuntimeExecutors({
+      ...ctx,
+      messageModel: { ...ctx.messageModel, query: vi.fn(async () => turn1Only) },
+      streamManager: { publishStreamChunk: skipPublish, publishStreamEvent: vi.fn() },
+    }).compress_context!(
+      {
+        payload: {
+          currentTokenCount: 300_000,
+          messages: turn1Only as any,
+          parentMessageId: 'msg-only',
+        },
+        type: 'compress_context',
+      },
+      state,
+    );
+    expect(skipPublish).not.toHaveBeenCalled();
   });
 });

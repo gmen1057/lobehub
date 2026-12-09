@@ -1151,6 +1151,13 @@ export class ResponsesService extends BaseService {
                 sequence_number: seq.n++,
                 type: 'response.grounding' as const,
               };
+            } else if (chunk.chunkType === 'status' && chunk.status) {
+              yield {
+                phase: chunk.status.phase,
+                sequence_number: seq.n++,
+                state: chunk.status.state,
+                type: 'response.status' as const,
+              };
             } else if (chunk.chunkType === 'text' && chunk.content) {
               // Start text message output item if not already started
               yield* startTextMessage(seq);

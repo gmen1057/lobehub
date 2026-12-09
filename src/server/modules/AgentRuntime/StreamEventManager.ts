@@ -42,6 +42,11 @@ export interface StreamEvent {
     | 'error';
 }
 
+export interface StreamStatusData {
+  phase: string;
+  state: 'started' | 'completed';
+}
+
 export interface StreamChunkData {
   chunkType:
     | 'text'
@@ -49,6 +54,7 @@ export interface StreamChunkData {
     | 'tools_calling'
     | 'image'
     | 'grounding'
+    | 'status'
     | 'base64_image'
     | 'content_part'
     | 'reasoning_part';
@@ -63,6 +69,8 @@ export interface StreamChunkData {
   reasoning?: string;
   /** Multimodal reasoning parts (text + images) */
   reasoningParts?: Array<{ text: string; type: 'text' } | { image: string; type: 'image' }>;
+  /** Transient runtime phase status (e.g. auto-compression progress) */
+  status?: StreamStatusData;
   toolsCalling?: ChatToolPayload[];
 }
 

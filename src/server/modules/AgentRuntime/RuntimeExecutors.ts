@@ -60,6 +60,7 @@ import {
   compressContextSystemPrompt,
   compressContextUserPrompt,
   fileReferences,
+  formatCurrentUserRequestBlock,
 } from '@lobechat/prompts';
 import { type ChatToolPayload, type MessageToolCall, type UIChatMessage } from '@lobechat/types';
 import { serializePartsForStorage } from '@lobechat/utils';
@@ -135,6 +136,11 @@ const DEEPSEEK_CHUNK_ACK = 'Фрагмент истории принят.';
 const SUMMARIZER_TOOL_BODY_MAX_CHARS = 8_000;
 const SUMMARIZER_TOOL_HEAD_CHARS = 5_500;
 const SUMMARIZER_TOOL_TAIL_CHARS = 2_000;
+const FRESH_TAIL_MAX_TURNS = 2;
+const FRESH_TAIL_MAX_TOKENS = 20_000;
+const FRESH_TAIL_MAX_SHARE = 0.25;
+const FRESH_TAIL_MIN_BUDGET_TOKENS = 500;
+const CURRENT_USER_REQUEST_MAX_CHARS = 2_000;
 const VIRTUAL_GROUP_ROLES = new Set([
   'agentCouncil',
   'assistantGroup',
@@ -350,12 +356,111 @@ export const splitTextToTokenBudget = (text: string, maxTokens: number): string[
  * into alternating `user` chunks separated by a short `assistant` acknowledgment, ending with
  * a short final `user` instruction so the entire compression still runs in ONE LLM call.
  */
+const estimateTurnVerbatimTokens = (turnRows: readonly UIChatMessage[]): number => {
+  let total = 0;
+  for (const msg of turnRows) {
+    total +=
+      estimateTokens(msg.content) +
+      estimateTokens((msg as any).tools ?? (msg as any).tool_calls) +
+      estimateTokens((msg as any).reasoning ?? (msg as any).reasoning_content) +
+      16;
+    if (Array.isArray(msg.fileList)) {
+      for (const file of msg.fileList) {
+        total += estimateTokens((file.content || '').slice(0, 4_000)) + 160;
+      }
+    }
+  }
+  return total;
+};
+
+/**
+ * Keep the most recent 1-2 completed user turns verbatim on Step-0 auto-compression so
+ * the assistant never loses exact wording, tables, or code from the exchange the user is
+ * directly replying to. Disabled during mid-turn emergency compression (where the active
+ * turn itself already holds recent context) and bounded by a strict token budget while
+ * always leaving at least one older turn to summarize.
+ */
+export const splitFreshVerbatimTail = (
+  eligibleHistoryRows: UIChatMessage[],
+  options: { currentTokenCount: number; isMidTurn: boolean },
+): { preservedTail: UIChatMessage[]; toSummarize: UIChatMessage[] } => {
+  if (options.isMidTurn || eligibleHistoryRows.length === 0) {
+    return { preservedTail: [], toSummarize: eligibleHistoryRows };
+  }
+
+  const tailBudget = Math.min(
+    FRESH_TAIL_MAX_TOKENS,
+    Math.floor(Math.max(0, options.currentTokenCount) * FRESH_TAIL_MAX_SHARE),
+  );
+  if (tailBudget < FRESH_TAIL_MIN_BUDGET_TOKENS) {
+    return { preservedTail: [], toSummarize: eligibleHistoryRows };
+  }
+
+  const turns: UIChatMessage[][] = [];
+  for (const row of eligibleHistoryRows) {
+    if (row.role === 'user' || turns.length === 0) {
+      turns.push([row]);
+    } else {
+      turns.at(-1).push(row);
+    }
+  }
+
+  // Always leave at least turns[0] to be compressed so Step-0 never turns into a no-op skip.
+  if (turns.length < 2) {
+    return { preservedTail: [], toSummarize: eligibleHistoryRows };
+  }
+
+  const stopIndex = Math.max(1, turns.length - FRESH_TAIL_MAX_TURNS);
+  let preservedCount = 0;
+  let preservedTokens = 0;
+
+  for (let i = turns.length - 1; i >= stopIndex; i--) {
+    const turn = turns[i];
+    if (turn[0]?.role !== 'user') break;
+    const turnTokens = estimateTurnVerbatimTokens(turn);
+    if (preservedTokens + turnTokens > tailBudget) break;
+    preservedTokens += turnTokens;
+    preservedCount += 1;
+  }
+
+  if (preservedCount === 0) {
+    return { preservedTail: [], toSummarize: eligibleHistoryRows };
+  }
+
+  const splitAt = turns.length - preservedCount;
+  return {
+    preservedTail: turns.slice(splitAt).flat(),
+    toSummarize: turns.slice(0, splitAt).flat(),
+  };
+};
+
+const extractCurrentUserRequestForSummarizer = (
+  activeTurnDbRows: readonly UIChatMessage[],
+  options: { dataGuardProtected: boolean; workspaceDataGuardReady: boolean },
+): string | undefined => {
+  const activeUserRow = activeTurnDbRows[0];
+  if (!activeUserRow || activeUserRow.role !== 'user') return undefined;
+
+  const sourceRow =
+    options.dataGuardProtected && !options.workspaceDataGuardReady
+      ? maskUnmaskedWorkspaceHistoryForSummarizer([activeUserRow])[0]
+      : activeUserRow;
+
+  const rawText = extractTextForDeepSeekTurn(sourceRow?.content);
+  const sanitized = rewriteSavedCodeArtifactTagsForLLM(rawText).trim();
+  if (!sanitized) return undefined;
+  if (sanitized.length <= CURRENT_USER_REQUEST_MAX_CHARS) return sanitized;
+  const end = adjustSliceEndForSurrogatePair(sanitized, 0, CURRENT_USER_REQUEST_MAX_CHARS);
+  return `${sanitized.slice(0, end).trimEnd()}…`;
+};
+
 const buildDeepSeekAlternatingCompressionMessages = (params: {
+  currentUserRequest?: string;
   existingSummary?: string;
   messages: UIChatMessage[];
   priorCompressedGroups: UIChatMessage[];
 }): ChatStreamPayload['messages'] => {
-  const { existingSummary, messages, priorCompressedGroups } = params;
+  const { currentUserRequest, existingSummary, messages, priorCompressedGroups } = params;
   const result: ChatStreamPayload['messages'] = [
     { content: compressContextSystemPrompt, role: 'system' },
   ];
@@ -435,9 +540,13 @@ const buildDeepSeekAlternatingCompressionMessages = (params: {
   const fileReferenceSources =
     priorCompressedGroups.length > 0 ? [...priorCompressedGroups, ...messages] : messages;
   const fileRefsText = fileReferences(fileReferenceSources).trim();
+  const currentUserRequestBlock = formatCurrentUserRequestBlock(currentUserRequest);
+  const finalPromptTail = [currentUserRequestBlock, compressContextUserPrompt]
+    .filter(Boolean)
+    .join('\n\n');
   const finalInstructionContent = fileRefsText
-    ? `${fileRefsText}\n\n${compressContextUserPrompt}`
-    : compressContextUserPrompt;
+    ? `${fileRefsText}\n\n${finalPromptTail}`
+    : finalPromptTail;
 
   if (
     estimateDeepSeekPromptUserTurnTokens({ content: finalInstructionContent, role: 'user' }) <=
@@ -452,7 +561,7 @@ const buildDeepSeekAlternatingCompressionMessages = (params: {
     for (const slice of refSlices) {
       pushAlternatingUserSegment(slice);
     }
-    result.push({ content: compressContextUserPrompt, role: 'user' });
+    result.push({ content: finalPromptTail, role: 'user' });
   }
 
   return result;
@@ -2867,6 +2976,7 @@ export const createRuntimeExecutors = (
       ? undefined
       : newState.modelRuntimeConfig?.compressionModel?.effort;
     let summaryUsage: any;
+    let emittedCompressingStatus = false;
 
     // #bug-104: Stop during auto-compression must close the still-empty assistant placeholder as a
     // user stop, like call_llm does via persistInterruptedLLM. Otherwise the row stays LOADING_FLAT
@@ -2939,13 +3049,18 @@ export const createRuntimeExecutors = (
       );
       // Exclude the active turn, incomingAssistantMessageId, and any historical empty/loading
       // assistant stubs without tools or reasoning.
-      const messagesToSummarize = historyDbRows.filter(
+      const eligibleHistoryRows = historyDbRows.filter(
         (message) =>
           message.role !== 'compressedGroup' &&
           Boolean(message.id) &&
           !preservedMessageIds.has(message.id) &&
           !isEmptyAssistantPlaceholder(message),
       );
+      const isMidTurn =
+        stepIndex > 0 ||
+        activeTurnDbRows.slice(1).some((message) => !isEmptyAssistantPlaceholder(message));
+      const { preservedTail: preservedTailRows, toSummarize: messagesToSummarize } =
+        splitFreshVerbatimTail(eligibleHistoryRows, { currentTokenCount, isMidTurn });
       const messageIds = messagesToSummarize.map((message) => message.id);
 
       const dbExistingSummary = priorCompressedGroups
@@ -3024,9 +3139,14 @@ export const createRuntimeExecutors = (
         const rewritten = rewriteSavedCodeArtifactTagsForLLM(group.content);
         return rewritten !== group.content ? { ...group, content: rewritten } : group;
       });
+      const currentUserRequest = extractCurrentUserRequestForSummarizer(activeTurnDbRows, {
+        dataGuardProtected,
+        workspaceDataGuardReady: stateWorkspaceDataGuardReady,
+      });
       const compressOptions =
-        sanitizedExistingSummary || sanitizedPriorCompressedGroups.length > 0
+        sanitizedExistingSummary || sanitizedPriorCompressedGroups.length > 0 || currentUserRequest
           ? {
+              ...(currentUserRequest ? { currentUserRequest } : {}),
               ...(sanitizedExistingSummary ? { existingSummary: sanitizedExistingSummary } : {}),
               ...(sanitizedPriorCompressedGroups.length > 0
                 ? { priorMessages: sanitizedPriorCompressedGroups }
@@ -3045,6 +3165,7 @@ export const createRuntimeExecutors = (
         );
       const compressionMessages = needsDeepSeekTurnChunking
         ? buildDeepSeekAlternatingCompressionMessages({
+            currentUserRequest,
             existingSummary: sanitizedExistingSummary,
             messages: preparedMessages,
             priorCompressedGroups: sanitizedPriorCompressedGroups,
@@ -3071,6 +3192,13 @@ export const createRuntimeExecutors = (
       let summaryError: any;
 
       ctx.signal?.throwIfAborted();
+      if (ctx.streamManager?.publishStreamChunk) {
+        await ctx.streamManager.publishStreamChunk(operationId, stepIndex, {
+          chunkType: 'status',
+          status: { phase: 'compressing', state: 'started' },
+        });
+        emittedCompressingStatus = true;
+      }
       const compressionResponse = await compressionRuntime.chat(
         {
           enabledContextCaching: false,
@@ -3143,6 +3271,7 @@ export const createRuntimeExecutors = (
           : activeTurnDbRows;
       const rawCompressedBase = compressionResult.messages || [
         ...messagesToSummarize,
+        ...preservedTailRows,
         ...fallbackActiveRows,
       ];
       const compressedMessagesBase = rawCompressedBase.filter(
@@ -3433,6 +3562,16 @@ export const createRuntimeExecutors = (
         },
       };
     } finally {
+      if (emittedCompressingStatus && ctx.streamManager?.publishStreamChunk) {
+        try {
+          await ctx.streamManager.publishStreamChunk(operationId, stepIndex, {
+            chunkType: 'status',
+            status: { phase: 'compressing', state: 'completed' },
+          });
+        } catch {
+          // Never mask compression results or abort signals with a status cleanup failure.
+        }
+      }
       // A reported completion still incurred usage when Stop won the publication
       // race. Preserve it once without publishing an incomplete summary.
       if (summaryUsage && compressionModel?.model && compressionModel.provider) {

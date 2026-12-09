@@ -2250,6 +2250,114 @@ describe('GeneralChatAgent', () => {
         type: 'compress_context',
       });
     });
+
+    it('skips wasteful price-cliff mid-turn compression when prior history is small, while still firing for large prior history or near physical window', async () => {
+      const gptCliffAgent = new GeneralChatAgent({
+        agentConfig: { maxSteps: 100 },
+        compressionConfig: {
+          enabled: true,
+          maxWindowToken: 272_000,
+          midTurnThresholdRatio: 0.92,
+          midTurnWindowToken: 272_000,
+          physicalWindowToken: 1_050_000,
+          recompressionThresholdRatio: 0.88,
+          thresholdRatio: 0.8,
+        },
+        modelRuntimeConfig: { model: 'gpt-6.1-terra', provider: 'openai' },
+        operationId: 'test-cliff-guard',
+      });
+
+      // Tiny prior history (15K) + huge active turn (240K) => total 255K (> 250.2K cliff threshold),
+      // but prior history is only ~6% of context and far below 1.05M physical window -> skip mid-turn!
+      const smallPriorState = createMockState({
+        messages: [
+          { content: 'Earlier turn', id: 'u1', role: 'user' },
+          {
+            content: '',
+            id: 'a1',
+            metadata: { usage: { totalOutputTokens: 15_000 } },
+            role: 'assistant',
+          },
+          { content: 'Huge active turn', id: 'u2', role: 'user' },
+          {
+            content: '',
+            id: 'a2',
+            metadata: { usage: { totalOutputTokens: 240_000 } },
+            role: 'assistant',
+          },
+          { content: 'Tool output', id: 't2', role: 'tool' },
+        ] as any,
+      });
+
+      await expect(
+        gptCliffAgent.runner(
+          createMockContext('tool_result', { parentMessageId: 't2' }),
+          smallPriorState,
+        ),
+      ).resolves.toMatchObject({ type: 'call_llm' });
+
+      // Substantial prior history (120K = 47% of 255K, >= 20K and >= 25%) -> triggers mid-turn compress!
+      const largePriorState = createMockState({
+        messages: [
+          { content: 'Earlier turns', id: 'u1', role: 'user' },
+          {
+            content: '',
+            id: 'a1',
+            metadata: { usage: { totalOutputTokens: 120_000 } },
+            role: 'assistant',
+          },
+          { content: 'Active turn', id: 'u2', role: 'user' },
+          {
+            content: '',
+            id: 'a2',
+            metadata: { usage: { totalOutputTokens: 135_000 } },
+            role: 'assistant',
+          },
+          { content: 'Tool output', id: 't2', role: 'tool' },
+        ] as any,
+      });
+
+      await expect(
+        gptCliffAgent.runner(
+          createMockContext('tool_result', { parentMessageId: 't2' }),
+          largePriorState,
+        ),
+      ).resolves.toMatchObject({
+        payload: { parentMessageId: 't2' },
+        type: 'compress_context',
+      });
+
+      // Near real physical window (910K >= 85% of 1.05M) -> fires even with tiny prior history (413 safety).
+      const nearPhysicalState = createMockState({
+        messages: [
+          { content: 'Earlier turn', id: 'u1', role: 'user' },
+          {
+            content: '',
+            id: 'a1',
+            metadata: { usage: { totalOutputTokens: 15_000 } },
+            role: 'assistant',
+          },
+          { content: 'Massive active turn', id: 'u2', role: 'user' },
+          {
+            content: '',
+            id: 'a2',
+            metadata: { usage: { totalOutputTokens: 900_000 } },
+            role: 'assistant',
+          },
+          { content: 'Tool output', id: 't2', role: 'tool' },
+        ] as any,
+      });
+
+      await expect(
+        gptCliffAgent.runner(
+          createMockContext('tool_result', { parentMessageId: 't2' }),
+          nearPhysicalState,
+        ),
+      ).resolves.toMatchObject({
+        payload: { parentMessageId: 't2' },
+        type: 'compress_context',
+      });
+    });
   });
 
   describe('unknown phase', () => {

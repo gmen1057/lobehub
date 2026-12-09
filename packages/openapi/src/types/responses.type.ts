@@ -276,6 +276,7 @@ export interface ResponseObject {
 
 export type ResponseStreamEventType =
   | 'response.grounding'
+  | 'response.status'
   | 'response.created'
   | 'response.in_progress'
   | 'response.completed'
@@ -415,8 +416,15 @@ export interface ResponseGroundingEvent extends BaseStreamEvent {
   type: 'response.grounding';
 }
 
+export interface ResponseStatusEvent extends BaseStreamEvent {
+  phase: string;
+  state: 'started' | 'completed';
+  type: 'response.status';
+}
+
 export type ResponseStreamEvent =
   | ResponseGroundingEvent
+  | ResponseStatusEvent
   | ContentPartAddedEvent
   | ContentPartDoneEvent
   | FunctionCallArgumentsDeltaEvent

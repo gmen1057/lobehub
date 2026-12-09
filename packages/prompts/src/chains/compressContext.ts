@@ -8,10 +8,21 @@ import {
 } from '../prompts';
 
 export interface CompressContextOptions {
+  /**
+   * Read-only excerpt of the active user message that triggered compression.
+   * Not included in the summary; guides the summarizer on which historical details matter most next.
+   */
+  currentUserRequest?: string;
   existingSummary?: string;
   /** Prior compressedGroup nodes so fileReferences() preserves earlier fileIds */
   priorMessages?: UIChatMessage[];
 }
+
+export const formatCurrentUserRequestBlock = (currentUserRequest?: string): string => {
+  const trimmed = currentUserRequest?.trim();
+  if (!trimmed) return '';
+  return `<current_user_request>\n${trimmed}\n</current_user_request>`;
+};
 
 /**
  * Chain for compressing conversation context into a summary
@@ -25,12 +36,22 @@ export const chainCompressContext = (
     typeof options === 'string' ? { existingSummary: options } : (options ?? {});
   const existingSummary = normalizedOptions.existingSummary?.trim();
   const priorMessages = normalizedOptions.priorMessages ?? [];
+  const currentUserRequestBlock = formatCurrentUserRequestBlock(
+    normalizedOptions.currentUserRequest,
+  );
 
   const existingSummaryBlock = existingSummary
     ? `<existing_summary>\n${existingSummary}\n</existing_summary>\n\n`
     : '';
   const fileReferenceSources =
     priorMessages.length > 0 ? [...priorMessages, ...messages] : messages;
+  const trailingBlocks = [
+    fileReferences(fileReferenceSources).trim(),
+    currentUserRequestBlock,
+    compressContextUserPrompt,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
   return {
     messages: [
@@ -46,10 +67,7 @@ export const chainCompressContext = (
               `[source_message_id: ${message.id}]\n${message.content || ''}` +
               (message.tools?.length ? `\nTool calls: ${JSON.stringify(message.tools)}` : ''),
           })),
-        )}
-${fileReferences(fileReferenceSources)}
-
-${compressContextUserPrompt}`,
+        )}\n${trailingBlocks}`,
         role: 'user',
       },
     ],
