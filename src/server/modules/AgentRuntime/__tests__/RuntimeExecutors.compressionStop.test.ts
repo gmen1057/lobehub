@@ -390,6 +390,24 @@ describe('#bug-104: Stop during compress_context closes the answer placeholder',
     ).toEqual([emptyTurn.answerId]);
   });
 
+  it('closes a placeholder whose reasoning is only whitespace, like JS trim() (\\n\\t, NBSP)', async () => {
+    for (const reasoning of [{ content: '\n\t' }, '  \r\n', { content: '　﻿' }]) {
+      const turn = await seedTurn();
+      await db.update(messages).set({ reasoning }).where(eq(messages.id, turn.answerId));
+
+      const { result } = await runCompression({
+        snapshot: [...turn.history],
+        summarizer: stopInsideSummarizer,
+        turn,
+      });
+
+      expect(result.newState.status).toBe('interrupted');
+      const row = await readRow(turn.answerId);
+      expect(row.content, JSON.stringify(reasoning)).toBe('');
+      expect(row.metadata).toMatchObject({ finishReason: 'interrupted', usageReported: false });
+    }
+  });
+
   it('step runner safety net closes the placeholder of a finished compression step interrupted afterwards', async () => {
     const turn = await seedTurn();
 

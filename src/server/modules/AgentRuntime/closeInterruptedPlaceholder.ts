@@ -10,6 +10,13 @@ const log = debug('lobe-server:agent-runtime:close-interrupted-placeholder');
 const INTERRUPTED_METADATA = { finishReason: 'interrupted', usageReported: false };
 
 /**
+ * Any character JS `String.prototype.trim()` would keep: a reasoning text matching it is not blank.
+ * `btrim()` strips only plain spaces, so `\n\t` would otherwise count as reasoning.
+ */
+const NON_BLANK_CHAR_RE =
+  '[^[:space:]\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]';
+
+/**
  * SQL twin of `isEmptyAssistantPlaceholder` (packages/agent-runtime/src/utils/activeTurn.ts) for a
  * still-loading row: no tools, no reasoning text, no attached images, no error and no recorded
  * finish/usage. A row that already carries any answer content is never rewritten.
@@ -19,7 +26,7 @@ const isStillEmptyLoadingPlaceholder = and(
   eq(messages.content, LOADING_FLAT),
   isNull(messages.error),
   sql`(${messages.tools} is null or jsonb_typeof(${messages.tools}) <> 'array' or jsonb_array_length(${messages.tools}) = 0)`,
-  sql`coalesce(btrim(case jsonb_typeof(${messages.reasoning}) when 'string' then ${messages.reasoning} #>> '{}' when 'object' then ${messages.reasoning} ->> 'content' end), '') = ''`,
+  sql`coalesce(case jsonb_typeof(${messages.reasoning}) when 'string' then ${messages.reasoning} #>> '{}' when 'object' then ${messages.reasoning} ->> 'content' end, '') !~ ${NON_BLANK_CHAR_RE}`,
   sql`coalesce(${messages.metadata} ->> 'finishReason', '') = ''`,
   sql`coalesce(${messages.metadata} ->> 'usageReported', 'false') <> 'true'`,
   sql`not exists (select 1 from ${messagesFiles} where ${messagesFiles.messageId} = ${messages.id})`,
