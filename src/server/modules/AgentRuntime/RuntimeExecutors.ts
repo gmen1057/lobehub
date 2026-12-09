@@ -2866,6 +2866,7 @@ export const createRuntimeExecutors = (
       ? undefined
       : newState.modelRuntimeConfig?.compressionModel?.effort;
     let summaryUsage: any;
+    let dbMessagesSnapshot: { content?: unknown; id?: string; role?: string }[] | undefined;
 
     if (!topicId || !ctx.userId) {
       return {
@@ -2896,6 +2897,7 @@ export const createRuntimeExecutors = (
         threadId: state.metadata?.threadId,
         topicId,
       });
+      dbMessagesSnapshot = dbMessages as typeof dbMessagesSnapshot;
 
       // Preserve the entire active turn in DB (from the last persisted user message through
       // all in-flight assistant/tool/task rows of the active turn) plus incomingAssistantMessageId.
@@ -3374,6 +3376,37 @@ export const createRuntimeExecutors = (
     } catch (error) {
       if (ctx.signal?.aborted) {
         newState.status = 'interrupted';
+        newState.interruption = {
+          canResume: false,
+          interruptedAt: new Date().toISOString(),
+          reason: 'user_cancelled',
+        };
+        // #bug-104: Stop during auto-compression must close the still-empty assistant
+        // placeholder as a user stop, like call_llm does via persistInterruptedLLM. Otherwise the
+        // row stays LOADING_FLAT and the orphan sweeper later writes ProviderStreamInterrupted
+        // ("chat temporarily unavailable") although the answer model was never called.
+        // Only a still-loading placeholder is closed: a reused assistant with content keeps its text.
+        const targetRow = incomingAssistantMessageId
+          ? dbMessagesSnapshot?.find((message) => message.id === incomingAssistantMessageId)
+          : undefined;
+        if (
+          incomingAssistantMessageId &&
+          targetRow?.content === LOADING_FLAT &&
+          isEmptyAssistantPlaceholder(targetRow as any)
+        ) {
+          try {
+            await ctx.messageModel.update(incomingAssistantMessageId, {
+              content: '',
+              // Same untyped keys persistInterruptedLLM writes for a call_llm Stop.
+              metadata: { finishReason: 'interrupted', usageReported: false } as Record<
+                string,
+                any
+              >,
+            });
+          } catch (persistError) {
+            log(`${stagePrefix} failed to close interrupted placeholder: %O`, persistError);
+          }
+        }
         return { events, newState };
       }
       newState.metadata = {
