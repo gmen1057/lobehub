@@ -361,15 +361,20 @@ export class UserMemoryPreferenceModel {
       applyOrder(userMemoriesPreferences.createdAt as AnyColumn),
     ];
 
+    // NOTE: the `type <> 'rule'` condition MUST stay in the JOIN's ON clause, not in WHERE.
+    // pg_search 0.24.1 (aggregate custom scan + filter pushdown) fails at planning time with
+    // `ERROR: unrecognized node type: 1` for `SELECT COUNT(*) FROM user_memories JOIN
+    // user_memories_preferences ... WHERE <fast-field of the joined bm25 table>` (our totalQuery).
+    // For INNER JOIN, a condition in ON is equivalent to the same condition in WHERE.
     const joinCondition = and(
       eq(userMemories.id, userMemoriesPreferences.userMemoryId),
       eq(userMemoriesPreferences.userId, this.userId),
+      sql`COALESCE(${userMemoriesPreferences.type}, '') <> 'rule'`,
     );
 
     const filters: Array<SQL | undefined> = [
       eq(userMemories.userId, this.userId),
       eq(userMemories.memoryLayer, LayersEnum.Preference),
-      sql`COALESCE(${userMemoriesPreferences.type}, '') <> 'rule'`,
       bm25Query
         ? sql`(${userMemories.title} @@@ ${bm25Query} OR ${userMemories.summary} @@@ ${bm25Query} OR ${userMemories.details} @@@ ${bm25Query} OR ${userMemoriesPreferences.conclusionDirectives} @@@ ${bm25Query} OR ${userMemoriesPreferences.suggestions} @@@ ${bm25Query})`
         : undefined,

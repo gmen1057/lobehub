@@ -194,4 +194,81 @@ describe('UserMemoryPreferenceModel rules CRUD & filtering', () => {
       [autoPref.id, nullPref.id].sort(),
     );
   });
+
+  it('queryPreferencesExcludingRules keeps the type <> "rule" condition in JOIN ... ON, not in WHERE (pg_search 0.24.1)', async () => {
+    // Regression guard (bug-69). pg_search 0.24.1 (aggregate custom scan + filter pushdown) fails
+    // at planning time with `ERROR: unrecognized node type: 1` for
+    // `SELECT COUNT(*) FROM user_memories JOIN user_memories_preferences ... WHERE <fast-field of
+    // the joined bm25 table>`. The in-memory test DB has no pg_search, so assert the SQL shape:
+    // the condition must live in ON (equivalent for INNER JOIN), never in WHERE.
+    const captured: Array<{ params: unknown[]; sql: string }> = [];
+    const capturingModel = new UserMemoryPreferenceModel(
+      withSqlCapture(serverDB, captured),
+      userId,
+    );
+
+    await capturingModel.queryPreferencesExcludingRules({ page: 1, pageSize: 50 });
+
+    const totalQuery = captured.find((q) => /count\(\*\)/i.test(q.sql));
+    const rowsQuery = captured.find((q) => !/count\(\*\)/i.test(q.sql));
+    expect(captured).toHaveLength(2);
+    expect(totalQuery).toBeDefined();
+    expect(rowsQuery).toBeDefined();
+
+    for (const query of [totalQuery!, rowsQuery!]) {
+      const [beforeWhere, afterWhere] = query.sql.split(/\swhere\s/i);
+      expect(afterWhere).toBeDefined();
+
+      const [, onClause] = beforeWhere.split(/\son\s/i);
+      expect(onClause).toContain(`COALESCE("user_memories_preferences"."type", '') <> 'rule'`);
+
+      // Nothing about the joined table's `type` may be left in WHERE.
+      const whereClause = afterWhere.split(/\sorder by\s/i)[0];
+      expect(whereClause).not.toContain("<> 'rule'");
+      expect(whereClause).not.toContain('"user_memories_preferences"."type"');
+    }
+  });
 });
+
+/**
+ * Wraps a drizzle db so that every awaited `select()` query reports its SQL into `sink`.
+ * Driver-agnostic (works for PGlite and node-postgres), executes the real query unchanged.
+ */
+function withSqlCapture(
+  db: LobeChatDatabase,
+  sink: Array<{ params: unknown[]; sql: string }>,
+): LobeChatDatabase {
+  const wrapQuery = <T extends object>(query: T): T =>
+    new Proxy(query, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, target);
+        if (prop === 'then' && typeof value === 'function') {
+          sink.push(
+            (target as unknown as { toSQL: () => { params: unknown[]; sql: string } }).toSQL(),
+          );
+          return value.bind(target);
+        }
+        if (typeof value !== 'function') return value;
+
+        return (...args: unknown[]) => {
+          const result = value.apply(target, args);
+          if (result === target) return receiver;
+          if (result && typeof result === 'object' && typeof result.toSQL === 'function') {
+            return wrapQuery(result);
+          }
+          return result;
+        };
+      },
+    });
+
+  return new Proxy(db, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (prop === 'select') {
+        return (...args: unknown[]) =>
+          wrapQuery((value as (...a: unknown[]) => object).apply(target, args));
+      }
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
