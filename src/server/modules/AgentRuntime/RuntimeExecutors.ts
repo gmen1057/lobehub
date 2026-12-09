@@ -93,6 +93,7 @@ import { shouldAutoAttachSpreadsheet } from '@/utils/spreadsheet';
 import { nanoid } from '@/utils/uuid';
 
 import { resolveSandboxAllowInternet, resolveServerEnabledSearch } from './arckepSearch';
+import { closeInterruptedPlaceholder } from './closeInterruptedPlaceholder';
 import {
   DATA_GUARD_COMPRESSION_MODEL,
   isDeepSeekDataGuardProtected,
@@ -2867,6 +2868,26 @@ export const createRuntimeExecutors = (
       : newState.modelRuntimeConfig?.compressionModel?.effort;
     let summaryUsage: any;
 
+    // #bug-104: Stop during auto-compression must close the still-empty assistant placeholder as a
+    // user stop, like call_llm does via persistInterruptedLLM. Otherwise the row stays LOADING_FLAT
+    // and the orphan sweeper later writes ProviderStreamInterrupted ("chat temporarily
+    // unavailable") although the answer model was never called. The close is a conditional UPDATE
+    // in the DB (still an empty placeholder of this user), so a concurrently saved text survives.
+    const finishInterrupted = async () => {
+      newState.status = 'interrupted';
+      newState.interruption = {
+        canResume: false,
+        interruptedAt: new Date().toISOString(),
+        reason: 'user_cancelled',
+      };
+      await closeInterruptedPlaceholder({
+        assistantMessageId: incomingAssistantMessageId,
+        db: ctx.serverDB,
+        userId: ctx.userId,
+      });
+      return { events, newState };
+    };
+
     if (!topicId || !ctx.userId) {
       return {
         events,
@@ -2896,6 +2917,7 @@ export const createRuntimeExecutors = (
         threadId: state.metadata?.threadId,
         topicId,
       });
+      if (ctx.signal?.aborted) return await finishInterrupted();
 
       // Preserve the entire active turn in DB (from the last persisted user message through
       // all in-flight assistant/tool/task rows of the active turn) plus incomingAssistantMessageId.
@@ -3352,6 +3374,10 @@ export const createRuntimeExecutors = (
         type: 'compression_complete',
       });
 
+      // Stop arrived while the summary was being saved / history re-read (after the last signal
+      // check): keep the published summary, but do not hand off to call_llm — close the placeholder.
+      if (ctx.signal?.aborted) return await finishInterrupted();
+
       return {
         events,
         newState,
@@ -3372,10 +3398,7 @@ export const createRuntimeExecutors = (
         },
       };
     } catch (error) {
-      if (ctx.signal?.aborted) {
-        newState.status = 'interrupted';
-        return { events, newState };
-      }
+      if (ctx.signal?.aborted) return finishInterrupted();
       newState.metadata = {
         ...newState.metadata,
         compressionConsecutiveFailures:

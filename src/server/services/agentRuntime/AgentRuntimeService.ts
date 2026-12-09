@@ -20,6 +20,7 @@ import {
   DEFAULT_STEP_LOCK_TTL_SECONDS,
   OPERATION_HEARTBEAT_TTL_SECONDS,
 } from '@/server/modules/AgentRuntime/AgentStateManager';
+import { closeInterruptedCompressionStep } from '@/server/modules/AgentRuntime/closeInterruptedPlaceholder';
 import { resolveCompressionThresholds } from '@/server/modules/AgentRuntime/compressionThresholds';
 import {
   getFailedLLMPartialResult,
@@ -845,6 +846,13 @@ export class AgentRuntimeService {
           );
         }
         stepResult.newState.lastModified = new Date().toISOString();
+        // #bug-104: a finished compression step will not reach its call_llm now — close its
+        // still-empty answer placeholder (conditional UPDATE, idempotent with the executor's close).
+        await closeInterruptedCompressionStep({
+          db: this.serverDB,
+          nextContext: stepResult.nextContext,
+          userId: this.userId,
+        });
         log('[%s][%d] Operation was interrupted during step execution', operationId, stepIndex);
       }
 
