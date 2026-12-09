@@ -11,10 +11,12 @@ const INTERRUPTED_METADATA = { finishReason: 'interrupted', usageReported: false
 
 /**
  * Any character JS `String.prototype.trim()` would keep: a reasoning text matching it is not blank.
- * `btrim()` strips only plain spaces, so `\n\t` would otherwise count as reasoning.
+ * `btrim()` strips only plain spaces, so `\n\t` would otherwise count as reasoning. The set is the
+ * explicit ECMAScript WhiteSpace + LineTerminator list, not the locale-dependent `[:space:]` (ICU
+ * counts U+0085 as space, JS `trim()` keeps it).
  */
 const NON_BLANK_CHAR_RE =
-  '[^[:space:]\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]';
+  '[^\u0009-\u000D \u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]';
 
 /**
  * SQL twin of `isEmptyAssistantPlaceholder` (packages/agent-runtime/src/utils/activeTurn.ts) for a

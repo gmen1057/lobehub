@@ -408,6 +408,27 @@ describe('#bug-104: Stop during compress_context closes the answer placeholder',
     }
   });
 
+  it('keeps a placeholder whose reasoning is U+0085: JS trim() keeps it, unlike ICU [:space:]', async () => {
+    expect('\u0085'.trim()).toBe('\u0085');
+    for (const reasoning of [{ content: '\u0085' }, '\u0085']) {
+      const turn = await seedTurn();
+      await db.update(messages).set({ reasoning }).where(eq(messages.id, turn.answerId));
+
+      expect(
+        await closeInterruptedCompressionStep({
+          db,
+          nextContext: {
+            payload: { assistantMessageId: turn.answerId },
+            phase: 'compression_result',
+          },
+          userId,
+        }),
+        JSON.stringify(reasoning),
+      ).toEqual([]);
+      expect((await readRow(turn.answerId)).content).toBe(LOADING_FLAT);
+    }
+  });
+
   it('step runner safety net closes the placeholder of a finished compression step interrupted afterwards', async () => {
     const turn = await seedTurn();
 
