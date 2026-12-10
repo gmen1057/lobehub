@@ -46,9 +46,16 @@ const mimeFromFilename = (name: string): string => {
   }
 };
 
+/**
+ * arckep (10.12.2026): буквы и цифры любого алфавита остаются — русское имя не превращается
+ * в «______-02390____.docx» (помощник пересобирал файл ради читаемого имени, клиент платил дважды).
+ * Остальное (пробелы, скобки, кавычки) — «_»: имя идёт в ключ хранилища и в текст ссылки Markdown.
+ */
 const safeFilename = (name: string): string => {
   const base = name.split(/[/\\]/).pop() || 'file';
-  const cleaned = base.replaceAll(/[^\w.-]/g, '_').slice(0, 120);
+  const cleaned = Array.from(base.normalize('NFC').replaceAll(/[^\p{L}\p{N}_.-]+/gu, '_'))
+    .slice(0, 120)
+    .join('');
   return cleaned || 'file';
 };
 

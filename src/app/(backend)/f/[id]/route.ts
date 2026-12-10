@@ -40,6 +40,27 @@ const isSafeInlineMedia = (rawFileType: string) => {
   );
 };
 
+const firstChars = (value: string, max: number) => Array.from(value).slice(0, max).join('');
+
+/** RFC 5987: процентная кодировка; `'()*` encodeURIComponent оставляет как есть, а в `filename*` их нельзя. */
+const encodeRfc5987 = (value: string) =>
+  encodeURIComponent(value).replaceAll(
+    /["'()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+
+/**
+ * `Content-Disposition` скачивания: `filename` — ASCII-запас для старых клиентов, `filename*` —
+ * настоящее имя в UTF-8 (arckep 10.12.2026: русские имена скачивались как «______.docx»).
+ */
+const attachmentDisposition = (name: string): string => {
+  const ascii = firstChars(name.replaceAll(/[^\w.-]+/g, '_'), 120) || 'file';
+  const unicode =
+    firstChars(name.normalize('NFC').replaceAll(/[\p{C}"/\\]+/gu, '_'), 120) || 'file';
+  if (unicode === ascii) return `attachment; filename="${ascii}"`;
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeRfc5987(unicode)}`;
+};
+
 interface CachedFileData {
   redirectUrl: string;
 }
@@ -136,8 +157,6 @@ export const GET = async (req: Request, segmentData: { params: Params }) => {
     // Create file service with file owner's userId
     const fileService = new FileService(db, file.userId);
 
-    const asciiName = (file.name || 'file').replaceAll(/[^\w.-]+/g, '_').slice(0, 120) || 'file';
-
     // Web: Generate S3 presigned URL (5 minutes expiry).
     // Documents must download as attachment — a 302 inside the chat iframe
     // otherwise swallows the click (incident 2026-09-08 getpiano KP .docx).
@@ -146,7 +165,7 @@ export const GET = async (req: Request, segmentData: { params: Params }) => {
       300,
       inlinePreview
         ? undefined
-        : { responseContentDisposition: `attachment; filename="${asciiName}"` },
+        : { responseContentDisposition: attachmentDisposition(file.name || 'file') },
     );
     log('Web S3 presigned URL generated (expires in 5 min)');
 
