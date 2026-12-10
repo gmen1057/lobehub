@@ -180,6 +180,37 @@ describe('contentProcessor', () => {
       );
     });
 
+    it('keeps Russian letters in the file name and replaces only unsafe characters', async () => {
+      mockFileService.uploadBase64.mockResolvedValue({
+        url: 'https://example.com/f/file_ru',
+        fileId: 'file-ru',
+        key: 'mcp/files/2026-12-10/abc-x.docx',
+      });
+
+      const blocks: ToolCallContent[] = [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            success: true,
+            filename: '/workspace/Проверка договора ДНОУ-02390 — риски [Исполнителя].docx',
+            content_base64: 'UEsDBBQAAAAI',
+          }),
+        },
+      ];
+
+      const result = await processContentBlocks(blocks, mockFileService);
+
+      const name = 'Проверка_договора_ДНОУ-02390_риски_Исполнителя_.docx';
+      expect(result[0]).toEqual({
+        type: 'text',
+        text: `Файл готов: [${name}](https://example.com/f/file_ru)`,
+      });
+      expect(mockFileService.uploadBase64).toHaveBeenCalledWith(
+        'UEsDBBQAAAAI',
+        expect.stringMatching(new RegExp(`/mcp/files/\\d{4}-\\d{2}-\\d{2}/[^/]+-${name}$`)),
+      );
+    });
+
     it('keeps the file record id on uploaded media (the chat engine builds a signed link from it)', async () => {
       mockFileService.uploadBase64.mockResolvedValue({
         url: 'https://example.com/f/uploaded-img',

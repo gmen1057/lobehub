@@ -205,4 +205,31 @@ describe('GET /f/[id]', () => {
     );
     expect(mockRedisSet).not.toHaveBeenCalled();
   });
+
+  it('keeps a Russian document name for the download (filename* in UTF-8, ASCII fallback)', async () => {
+    const id = 'f6196db6-2428-42b0-82ef-5328a94c9774';
+    mockGetFileById.mockResolvedValue({
+      fileType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      id,
+      name: 'qXruNKK7-Проверка_договора (ДНОУ-02390).docx',
+      url: 'files/mcp/files/2026-12-10/qXruNKK7-Проверка_договора (ДНОУ-02390).docx',
+      userId: 'user_lobe_1',
+    });
+
+    const res = await GET(new Request(`https://arckep.ru/chat/f/${id}`), {
+      params: Promise.resolve({ id }),
+    });
+
+    expect(res.status).toBe(302);
+    const [, , options] = mockCreatePreSignedUrlForPreview.mock.calls[0];
+    const disposition = (options as { responseContentDisposition: string })
+      .responseContentDisposition;
+    expect(disposition).toBe(
+      `attachment; filename="qXruNKK7-___-02390_.docx"; filename*=UTF-8''${encodeURIComponent(
+        'qXruNKK7-Проверка_договора ',
+      )}%28${encodeURIComponent('ДНОУ-02390')}%29.docx`,
+    );
+    const encoded = /filename\*=UTF-8''(.+)$/.exec(disposition)![1];
+    expect(decodeURIComponent(encoded)).toBe('qXruNKK7-Проверка_договора (ДНОУ-02390).docx');
+  });
 });
