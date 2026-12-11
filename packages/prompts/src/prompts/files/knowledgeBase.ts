@@ -1,5 +1,5 @@
 import type { FileContent } from '../knowledgeBaseQA';
-import { FILE_CONTEXT_CHARS, FILE_PREVIEW_CHARS, filePreview } from './context';
+import { FILE_PREVIEW_CHARS, filePreview, KNOWLEDGE_FILE_CONTEXT_CHARS } from './context';
 
 export interface KnowledgeBaseInfo {
   description?: string | null;
@@ -61,7 +61,7 @@ export const promptAgentKnowledge = ({
 
   // Add files section
   if (hasFiles) {
-    let remaining = FILE_CONTEXT_CHARS;
+    let remaining = KNOWLEDGE_FILE_CONTEXT_CHARS;
     const filesXml = fileContents
       .map((file) => {
         const limit = Math.max(0, Math.min(FILE_PREVIEW_CHARS, remaining));

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { promptFileContents } from '../knowledgeBaseQA/formatFileContents';
 import {
+  allocateFilePreviewLimits,
   FILE_READ_CHARS,
   FILE_READ_EOF_SNAP_MAX_CHARS,
   FILE_READ_EOF_SNAP_MAX_LINES,
@@ -72,7 +73,13 @@ describe('reversible file context', () => {
 
   it('limits total injected file text, not just individual files', () => {
     const files = Array.from({ length: 10 }, (_, i) => ({ ...file, id: `file-${i}` }));
-    expect(filePrompts(files, false).length).toBeLessThan(42_000);
+    // arckep (11.12.2026): потолок вложений темы поднят с 32 000 до 96 000 знаков (FILE_CONTEXT_CHARS) —
+    // 10 файлов теперь помещаются целиком, а 30 файлов по-прежнему упираются в общий потолок.
+    const many = Array.from({ length: 30 }, (_, i) => ({ ...file, id: `file-${i}` }));
+    // 96 000 знаков текста + обвязка каждого файла (теги и приписка «Partial preview…», до 600 знаков)
+    expect(filePrompts(many, false).length).toBeLessThan(96_000 + many.length * 600);
+    expect(filePrompts(many, false).length).toBeGreaterThan(filePrompts(files, false).length);
+    // у базы знаний помощника свой потолок (KNOWLEDGE_FILE_CONTEXT_CHARS), он не менялся
     const knowledge = promptAgentKnowledge({
       fileContents: files.map((item) => ({
         fileId: item.id,
@@ -82,6 +89,49 @@ describe('reversible file context', () => {
     });
     expect(knowledge.length).toBeLessThan(42_000);
     for (const item of files) expect(knowledge).toContain(item.id);
+  });
+
+  describe('allocateFilePreviewLimits (arckep, 11.12.2026)', () => {
+    const FULL = 8_000;
+    const visible = (limits: number[][]) => limits.flat().filter((limit) => limit > 0).length;
+
+    it('shows every preview while the topic fits the ceiling — nothing ever changes for earlier files', () => {
+      // тема МГУ: 3 файла, затем ещё 3 (3515 + 5009 + 8000 знаков) — раньше первый файл терял предпросмотр
+      const before = allocateFilePreviewLimits([[9_000], [9_000], [9_000]]);
+      const after = allocateFilePreviewLimits([[9_000], [9_000], [9_000], [3_515, 5_009, 12_000]]);
+      expect(after.slice(0, 3)).toEqual(before);
+      expect(after.flat().every((limit) => limit === FULL)).toBe(true);
+      expect(allocateFilePreviewLimits([Array.from({ length: 12 }, () => 100_000)]).flat()).toEqual(
+        Array.from({ length: 12 }, () => FULL),
+      );
+    });
+
+    it('past the ceiling hides the oldest files in 48 000-char steps and always shows the newest', () => {
+      const topic = (files: number) => Array.from({ length: files }, () => [100_000]);
+      expect(visible(allocateFilePreviewLimits(topic(13)))).toBe(7);
+      expect(allocateFilePreviewLimits(topic(13)).slice(0, 6).flat()).toEqual([0, 0, 0, 0, 0, 0]);
+      // граница не двигается, пока не набралась следующая порция: прежние файлы получают те же пределы
+      for (let files = 14; files <= 18; files++) {
+        expect(allocateFilePreviewLimits(topic(files)).slice(0, 13)).toEqual(
+          allocateFilePreviewLimits(topic(13)),
+        );
+      }
+      expect(visible(allocateFilePreviewLimits(topic(19)))).toBe(7);
+      for (const files of [13, 18, 19, 40, 369]) {
+        const limits = allocateFilePreviewLimits(topic(files));
+        expect(limits.at(-1)).toEqual([FULL]);
+        expect(visible(limits) * FULL).toBeLessThanOrEqual(96_000);
+        expect(visible(limits) * FULL).toBeGreaterThan(96_000 - 48_000 - FULL);
+      }
+    });
+
+    it('counts short and empty files by their real length and keeps the message/file shape', () => {
+      expect(allocateFilePreviewLimits([[], [0, 500], []])).toEqual([[], [FULL, FULL], []]);
+      // 200 коротких файлов по 100 знаков = 20 000 знаков: до потолка далеко, видны все
+      expect(visible(allocateFilePreviewLimits([Array.from({ length: 200 }, () => 100)]))).toBe(
+        200,
+      );
+    });
   });
 
   it('bounds a multi-file read while retaining independent continuation cursors', () => {

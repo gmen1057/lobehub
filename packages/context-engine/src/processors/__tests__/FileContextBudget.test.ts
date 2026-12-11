@@ -27,7 +27,9 @@ describe('attachment budget across the final message pipeline', () => {
       messages,
     }).process();
     const output = JSON.stringify(result.messages);
-    expect(output.length).toBeLessThan(60_000);
+    // arckep (11.12.2026): потолок предпросмотра вложений темы поднят с 32 000 до 96 000 знаков (FILE_CONTEXT_CHARS);
+    // сверху — обвязка 20 сообщений (теги, приписка «Partial preview…», до 900 знаков на сообщение).
+    expect(output.length).toBeLessThan(96_000 + 20 * 900);
     for (let i = 0; i < 20; i++) {
       expect(output).toContain(`Exact question ${i}`);
       expect(output).toContain(`file-${i}`);

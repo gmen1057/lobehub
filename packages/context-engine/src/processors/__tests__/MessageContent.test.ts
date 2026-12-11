@@ -440,6 +440,82 @@ describe('MessageContentProcessor', () => {
       }
     });
 
+    // arckep (11.12.2026, тема tpc_DRRr4jwPEAQe): новая загрузка не должна переписывать прежние сообщения —
+    // иначе провайдер пересчитывает весь диалог мимо кеша, а модель теряет начало ранних файлов.
+    describe('file preview limits depend only on the list of topic files', () => {
+      const longText = (tag: string) => `${tag} строка таблицы\n`.repeat(600); // > FILE_PREVIEW_CHARS
+      const fileMessage = (id: string, files: number): UIChatMessage =>
+        ({
+          content: `сообщение ${id}`,
+          createdAt: 0,
+          fileList: Array.from({ length: files }, (_, n) => ({
+            content: longText(`${id}-${n}`),
+            fileType: 'text/csv',
+            id: `file-${id}-${n}`,
+            name: `${id}-${n}.csv`,
+            size: 100,
+            url: `http://example.com/${id}-${n}.csv`,
+          })),
+          id,
+          role: 'user',
+          updatedAt: 0,
+        }) as UIChatMessage;
+      const render = async (messages: UIChatMessage[]) => {
+        mockIsCanUseVision.mockReturnValue(false);
+        const processor = new MessageContentProcessor({
+          fileContext: { enabled: true, includeFileUrl: false },
+          isCanUseVision: mockIsCanUseVision,
+          model: 'gpt-6.2-sol',
+          provider: 'openai',
+        });
+        const result = await processor.process(createContext(messages));
+        return result.messages.map((m) => JSON.stringify(m.content));
+      };
+
+      it('keeps earlier messages byte-identical when a later upload arrives (the MSU case)', async () => {
+        const first = [fileMessage('m1', 1), fileMessage('m2', 1), fileMessage('m3', 1)];
+        const before = await render(first);
+        // три новых файла: при прежнем потолке 32 000 и раздаче с конца m1 терял предпросмотр
+        const after = await render([...first, fileMessage('m4', 3)]);
+
+        expect(after.slice(0, 3)).toEqual(before);
+        for (const content of after) expect(content).not.toContain('Partial preview: 0 of');
+        expect(after[0]).toContain('m1-0 строка таблицы');
+        expect(after[3]).toContain('m4-2 строка таблицы');
+      });
+
+      it('past the ceiling the OLDEST previews go in one step; the newest file always has its preview', async () => {
+        const topic = (count: number) =>
+          Array.from({ length: count }, (_, i) => fileMessage(`a${i}`, 1));
+        const stubbed = (rendered: string[]) =>
+          rendered.filter((c) => c.includes('Partial preview: 0 of')).length;
+
+        // 12 файлов = ровно потолок: предпросмотр у всех
+        const twelve = await render(topic(12));
+        expect(stubbed(twelve)).toBe(0);
+
+        // 13-й файл: шесть самых старых уходят в заглушку одной порцией, новый виден целиком
+        const thirteen = await render(topic(13));
+        expect(stubbed(thirteen)).toBe(6);
+        expect(thirteen.slice(0, 6).every((c) => c.includes('Partial preview: 0 of'))).toBe(true);
+        expect(thirteen[0]).toContain('file-a0-0'); // ID файла остаётся: его можно прочитать инструментом
+        expect(thirteen[0]).toContain('readKnowledge');
+        expect(thirteen[12]).toContain('a12-0 строка таблицы');
+
+        // следующие пять загрузок прежние сообщения не переписывают — граница стоит на месте
+        for (let count = 14; count <= 18; count++) {
+          const next = await render(topic(count));
+          expect(next.slice(0, 13)).toEqual(thirteen);
+          expect(next[count - 1]).toContain(`a${count - 1}-0 строка таблицы`);
+        }
+
+        // 19-й файл сдвигает границу ещё на одну порцию
+        const nineteen = await render(topic(19));
+        expect(stubbed(nineteen)).toBe(12);
+        expect(nineteen[18]).toContain('a18-0 строка таблицы');
+      });
+    });
+
     it('should not add file context when disabled', async () => {
       mockIsCanUseVision.mockReturnValue(false);
 
