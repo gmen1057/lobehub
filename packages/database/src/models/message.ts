@@ -375,7 +375,10 @@ export class MessageModel {
       relatedFileList = await Promise.all(
         rawRelatedFileList.map(async (file) => ({
           ...file,
-          url: postProcessUrl ? await postProcessUrl(file.url, file as any) : (file.url as string),
+          url:
+            postProcessUrl && !file.url?.startsWith('arckep-media://')
+              ? await postProcessUrl(file.url, file as any)
+              : (file.url as string),
         })),
       );
     }
@@ -553,7 +556,12 @@ export class MessageModel {
           videoList: orderMessageAttachments(
             videoList.filter((relation) => relation.messageId === item.id),
             item.metadata,
-          ).map<ChatVideoItem>(({ id, url, name }) => ({ alt: name!, id, url })),
+          ).map<ChatVideoItem>(({ id, url, name, fileType }) => ({
+            alt: name!,
+            fileType,
+            id,
+            url,
+          })),
         } as unknown as UIChatMessage;
       },
     );
@@ -722,7 +730,10 @@ export class MessageModel {
     const relatedFileList = await Promise.all(
       rawRelatedFileList.map(async (file) => ({
         ...file,
-        url: postProcessUrl ? await postProcessUrl(file.url, file as any) : (file.url as string),
+        url:
+          postProcessUrl && !file.url?.startsWith('arckep-media://')
+            ? await postProcessUrl(file.url, file as any)
+            : (file.url as string),
       })),
     );
 
@@ -829,7 +840,12 @@ export class MessageModel {
           videoList: orderMessageAttachments(
             videoList.filter((relation) => relation.messageId === item.id),
             item.metadata,
-          ).map<ChatVideoItem>(({ id, url, name }) => ({ alt: name!, id, url })),
+          ).map<ChatVideoItem>(({ id, url, name, fileType }) => ({
+            alt: name!,
+            fileType,
+            id,
+            url,
+          })),
         } as unknown as UIChatMessage;
       },
     );

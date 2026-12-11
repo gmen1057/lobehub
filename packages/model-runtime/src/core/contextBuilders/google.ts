@@ -57,6 +57,8 @@ export const buildGooglePart = async (
     }
 
     case 'image_url': {
+      if (content.image_url.url.startsWith('arckep-media://'))
+        throw new TypeError('Invalid image marker');
       const { mimeType, base64, type } = parseDataUri(content.image_url.url);
 
       if (type === 'base64') {
@@ -86,16 +88,27 @@ export const buildGooglePart = async (
       throw new TypeError(`currently we don't support image url: ${content.image_url.url}`);
     }
 
+    case 'input_audio':
     case 'video_url': {
-      const { mimeType, base64, type } = parseDataUri(content.video_url.url);
+      const audio = content.type === 'input_audio';
+      const url = audio ? content.audio_url : content.video_url.url;
+      const mediaType = audio ? content.mimeType : content.video_url.mimeType || 'video/mp4';
+      if (url.startsWith('arckep-media://')) {
+        return { fileData: { fileUri: url, mimeType: mediaType } };
+      }
+      const { mimeType, base64, type } = parseDataUri(url);
 
       if (type === 'base64') {
         if (!base64) {
-          throw new TypeError("Video URL doesn't contain base64 data");
+          throw new TypeError(
+            audio
+              ? "Audio URL doesn't contain base64 data"
+              : "Video URL doesn't contain base64 data",
+          );
         }
 
         return {
-          inlineData: { data: base64, mimeType: mimeType || 'video/mp4' },
+          inlineData: { data: base64, mimeType: mimeType || mediaType },
           thoughtSignature: GEMINI_MAGIC_THOUGHT_SIGNATURE,
         };
       }
@@ -103,7 +116,7 @@ export const buildGooglePart = async (
       if (type === 'url') {
         // Use imageUrlToBase64 for SSRF protection (works for any binary data including videos)
         // Note: This might need size/duration limits for practical use
-        const { base64, mimeType } = await imageUrlToBase64(content.video_url.url);
+        const { base64, mimeType } = await imageUrlToBase64(url);
 
         return {
           inlineData: { data: base64, mimeType },
@@ -111,7 +124,7 @@ export const buildGooglePart = async (
         };
       }
 
-      throw new TypeError(`currently we don't support video url: ${content.video_url.url}`);
+      throw new TypeError(`currently we don't support ${audio ? 'audio' : 'video'} url: ${url}`);
     }
   }
 };
