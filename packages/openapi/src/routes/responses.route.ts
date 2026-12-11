@@ -25,6 +25,13 @@ ResponsesRoutes.post(
   },
 );
 
+ResponsesRoutes.post('/prepare', requireAuth, (c) =>
+  new ResponsesController().backgroundTurn(c, 'prepare'),
+);
+ResponsesRoutes.post('/commit', requireAuth, (c) =>
+  new ResponsesController().backgroundTurn(c, 'commit'),
+);
+
 const ResponseIdParam = zValidator('param', z.object({ id: z.string().regex(/^[\w-]{1,160}$/) }));
 
 // arckep (chat-next-redesign, F8): идущие ответы — список тем (объявлен до `/:id`), состояние,

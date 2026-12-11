@@ -214,6 +214,36 @@ describe('STRAT-4B Engine Sandbox Bridge', () => {
   });
 
   describe('manifest.ts — Zone 1 chronological overlay, deletion tombstones, Remotion & Data Guard', () => {
+    it('never presigns an external media marker as a small S3 attachment', async () => {
+      const now = new Date();
+      const db = createFakeDb({
+        attachmentRows: [
+          {
+            fileCreatedAt: now,
+            fileId: 'file_media_a',
+            fileType: 'audio/webm',
+            fileUpdatedAt: now,
+            messageCreatedAt: now,
+            messageUpdatedAt: now,
+            metadata: {},
+            name: 'clip.webm',
+            size: 1024,
+            url: 'arckep-media://clip',
+          },
+        ],
+      });
+      const presigner = createFakePresigner();
+      const built = await buildSandboxManifest({
+        callUuid: 'media',
+        presigner,
+        serverDB: db as any,
+        topicId: 'tpc_1',
+        userId: 'u1',
+      });
+      expect(built.envelope.hydrate).toEqual([]);
+      expect(presigner.getCalls).toEqual([]);
+    });
+
     it('overlays messages_files, ready codeArtifacts/TextFileStore, and sandbox outputs in effective_updated_at ASC order', async () => {
       const hashV1 = '1'.repeat(64);
       const hashV2 = '2'.repeat(64);

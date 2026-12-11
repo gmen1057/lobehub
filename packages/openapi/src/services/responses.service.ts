@@ -1,6 +1,7 @@
 import type { AgentState } from '@lobechat/agent-runtime';
 import { LOADING_FLAT } from '@lobechat/const';
 import { and, desc, eq, isNull, or } from 'drizzle-orm';
+import { HTTPException } from 'hono/http-exception';
 
 import { FileModel } from '@/database/models/file';
 import { messages } from '@/database/schemas';
@@ -262,9 +263,34 @@ export class ResponsesService extends BaseService {
     return parts.join('\n');
   }
 
-  /**
-   * Extract a prompt string from OpenResponses input
-   */
+  // A controller creates one service per request. Resolve ownership before SSE sends HTTP 200.
+  private readonly preparedFiles = new WeakMap<
+    CreateResponseRequest,
+    Awaited<ReturnType<ResponsesService['extractAttachments']>>
+  >();
+
+  async preflightAttachments(params: CreateResponseRequest) {
+    if (
+      typeof params.input === 'string' ||
+      (params.previous_response_id && this.hasFunctionCallOutputs(params.input))
+    )
+      return;
+    this.preparedFiles.set(params, await this.extractAttachments(params.input));
+  }
+
+  // Shared by live and Studio background turns. No operation, stream or placeholder here.
+  async resolveTurnInput(params: CreateResponseRequest, resumeOutputs?: FunctionCallOutputItem[]) {
+    return {
+      attachments: resumeOutputs
+        ? []
+        : (this.preparedFiles.get(params) ?? (await this.extractAttachments(params.input))),
+      instructions: this.buildInstructions(params),
+      prompt: resumeOutputs
+        ? this.buildToolResultPrompt(resumeOutputs)
+        : this.extractPrompt(params.input),
+    };
+  }
+
   private extractPrompt(input: string | InputItem[]): string {
     if (typeof input === 'string') return input;
 
@@ -320,10 +346,12 @@ export class ResponsesService extends BaseService {
       if (part.type === 'input_image' && part.image_url?.startsWith('https://')) {
         files.push({ name: 'image', url: part.image_url });
       } else if (part.type === 'input_file') {
-        if (!part.file_id) throw new Error('Attachment file_id is required');
+        if (!part.file_id)
+          throw new HTTPException(400, { message: 'Attachment file_id is required' });
         // findById ищет только среди файлов этого пользователя: чужой file_id вернёт пусто.
         const file = await fileModel.findById(part.file_id);
-        if (!file?.url) throw new Error('Attachment not found or inaccessible');
+        if (!file?.url)
+          throw new HTTPException(404, { message: 'Attachment not found or inaccessible' });
         files.push({
           fileId: part.file_id,
           mimeType: file.fileType ?? undefined,
@@ -549,11 +577,10 @@ export class ResponsesService extends BaseService {
       }
 
       const model = params.model;
-      const instructions = this.buildInstructions(params);
-
-      const prompt = isResumeFlow
-        ? this.buildToolResultPrompt(functionCallOutputs)
-        : this.extractPrompt(params.input);
+      const { attachments, instructions, prompt } = await this.resolveTurnInput(
+        params,
+        isResumeFlow ? functionCallOutputs : undefined,
+      );
 
       this.log('info', 'Creating response via execAgent', {
         hasInstructions: !!instructions,
@@ -568,7 +595,6 @@ export class ResponsesService extends BaseService {
       const additionalPluginIds = this.extractHostedToolIds(params.tools);
       const functionTools = this.extractFunctionTools(params.tools);
       const aiAgentService = new AiAgentService(this.db, this.userId);
-      const attachments = isResumeFlow ? [] : await this.extractAttachments(params.input);
       const execResult = await aiAgentService.execAgent({
         ...buildExecOverrides(params),
         additionalPluginIds: additionalPluginIds.length > 0 ? additionalPluginIds : undefined,
@@ -622,6 +648,7 @@ export class ResponsesService extends BaseService {
         usage,
       });
     } catch (error) {
+      if (error instanceof HTTPException) throw error;
       const errorResponseId = this.generateResponseId();
       this.log('error', 'Response creation failed', { error, responseId: errorResponseId });
 
@@ -681,18 +708,16 @@ export class ResponsesService extends BaseService {
       }
 
       const model = params.model;
-      const instructions = this.buildInstructions(params);
-
-      const prompt = isResumeFlow
-        ? this.buildToolResultPrompt(functionCallOutputs)
-        : this.extractPrompt(params.input);
+      const { attachments, instructions, prompt } = await this.resolveTurnInput(
+        params,
+        isResumeFlow ? functionCallOutputs : undefined,
+      );
 
       // 1. Create agent operation (before generating responseId so we have topicId)
       // model field is used as agentId
       const additionalPluginIds = this.extractHostedToolIds(params.tools);
       const functionTools = this.extractFunctionTools(params.tools);
       const aiAgentService = new AiAgentService(this.db, this.userId);
-      const attachments = isResumeFlow ? [] : await this.extractAttachments(params.input);
       const execResult = await aiAgentService.execAgent({
         ...buildExecOverrides(params),
         additionalPluginIds: additionalPluginIds.length > 0 ? additionalPluginIds : undefined,

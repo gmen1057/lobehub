@@ -275,7 +275,8 @@ const computeDeterministicSha256 = (row: {
 const normalizeS3Key = (rawUrl: string | null | undefined): string | null => {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.startsWith('internal://')) return null;
+  if (!trimmed || trimmed.startsWith('internal://') || trimmed.startsWith('arckep-media://'))
+    return null;
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
     try {
       const parsed = new URL(trimmed);

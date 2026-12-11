@@ -366,8 +366,10 @@ export class MessageModel {
           url: files.url,
         })
         .from(messagesFiles)
-        .leftJoin(files, eq(files.id, messagesFiles.fileId))
-        .where(inArray(messagesFiles.messageId, messageIds))
+        .innerJoin(files, and(eq(files.id, messagesFiles.fileId), eq(files.userId, this.userId)))
+        .where(
+          and(eq(messagesFiles.userId, this.userId), inArray(messagesFiles.messageId, messageIds)),
+        )
         // arckep (19.10.2026): порядок вложений — как прикладывали. Длинная картинка и страницы PDF приходят
         // кусками «имя.part-01-of-08.png», и модель должна читать их сверху вниз (имя — запасной ключ порядка).
         .orderBy(files.createdAt, files.name);
@@ -395,7 +397,7 @@ export class MessageModel {
           fileId: documents.fileId,
         })
         .from(documents)
-        .where(inArray(documents.fileId, fileIds));
+        .where(and(eq(documents.userId, this.userId), inArray(documents.fileId, fileIds)));
 
       documentsMap = documentsList.reduce(
         (acc, doc) => {
@@ -672,8 +674,10 @@ export class MessageModel {
           url: files.url,
         })
         .from(messagesFiles)
-        .leftJoin(files, eq(files.id, messagesFiles.fileId))
-        .where(inArray(messagesFiles.messageId, messageIds))
+        .innerJoin(files, and(eq(files.id, messagesFiles.fileId), eq(files.userId, this.userId)))
+        .where(
+          and(eq(messagesFiles.userId, this.userId), inArray(messagesFiles.messageId, messageIds)),
+        )
         // arckep (19.10.2026): порядок вложений — как прикладывали (см. выше)
         .orderBy(files.createdAt, files.name),
 
@@ -749,7 +753,7 @@ export class MessageModel {
           fileId: documents.fileId,
         })
         .from(documents)
-        .where(inArray(documents.fileId, fileIds));
+        .where(and(eq(documents.userId, this.userId), inArray(documents.fileId, fileIds)));
 
       documentsMap = documentsList.reduce(
         (acc, doc) => {

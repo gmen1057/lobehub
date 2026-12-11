@@ -1,8 +1,10 @@
 import type { Context } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import { streamSSE } from 'hono/streaming';
 
 import { BaseController } from '../common/base.controller';
 import { ResponsesService } from '../services/responses.service';
+import { BackgroundCommitSchema, BackgroundPrepareSchema } from '../types/backgroundTurns.type';
 import type { CreateResponseRequest, ResponseStreamEvent } from '../types/responses.type';
 
 /** Период SSE-комментария, пока событий нет (клиент студии ждёт чтение не дольше 120 с). */
@@ -13,6 +15,31 @@ const HEARTBEAT_MS = 15_000;
  * Handles OpenResponses API requests
  */
 export class ResponsesController extends BaseController {
+  async backgroundTurn(c: Context, action: 'prepare' | 'commit'): Promise<Response> {
+    const userId = this.getUserId(c);
+    if (!userId || this.getAuthType(c) !== 'arckep-service') {
+      return this.error(c, 'Studio service authentication required', 403);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    try {
+      const { BackgroundTurnsService } = await import('../services/backgroundTurns.service');
+      const service = new BackgroundTurnsService(await this.getDatabase(), userId);
+      if (action === 'prepare') {
+        const input = BackgroundPrepareSchema.safeParse(body);
+        if (!input.success) return this.error(c, 'Invalid background turn', 400);
+        return c.json(await service.prepare(input.data));
+      }
+      const input = BackgroundCommitSchema.safeParse(body);
+      if (!input.success) return this.error(c, 'Invalid background result', 400);
+      return c.json(await service.commit(input.data));
+    } catch (error) {
+      // Drizzle exceptions may contain query parameters (including the full answer).
+      if (error instanceof HTTPException) return this.error(c, error.message, error.status);
+      return this.error(c, 'Background turn unavailable', 500);
+    }
+  }
+
   /**
    * POST /api/v1/responses
    * Create a model response (streaming or non-streaming)
@@ -39,6 +66,7 @@ export class ResponsesController extends BaseController {
       service.assertPreviousTopicIdle(body);
 
       if (body.stream) {
+        await service.preflightAttachments(body);
         return this.handleStreamingResponse(c, service, body);
       }
 

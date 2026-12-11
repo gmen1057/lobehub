@@ -71,6 +71,7 @@ import { TopicModel } from '@/database/models/topic';
 import { type LobeChatDatabase } from '@/database/type';
 import { fileEnv } from '@/envs/file';
 import { serverMessagesEngine } from '@/server/modules/Mecha/ContextEngineering';
+import { getModelCapabilities } from '@/server/modules/Mecha/ContextEngineering/modelCapabilities';
 import { createToolImageUrlResolver } from '@/server/modules/Mecha/ContextEngineering/toolResultImageUrl';
 import { type EvalContext } from '@/server/modules/Mecha/ContextEngineering/types';
 import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
@@ -1327,7 +1328,7 @@ export const createRuntimeExecutors = (
       let processedMessages;
       let wireSourceIds: (string | undefined)[] = [];
       if (agentConfig) {
-        const { LOBE_DEFAULT_MODEL_LIST } = await import('model-bank');
+        const capabilities = await getModelCapabilities();
 
         // Extract <refer_topic> tags from messages and fetch summaries.
         // Skip if messages already contain injected topic_reference_context
@@ -1411,26 +1412,7 @@ export const createRuntimeExecutors = (
           agentDocuments,
           additionalVariables: state.metadata?.deviceSystemInfo,
           userTimezone: ctx.userTimezone,
-          capabilities: {
-            isCanUseFC: (m: string, p: string) => {
-              const info = LOBE_DEFAULT_MODEL_LIST.find(
-                (item) => item.id === m && item.providerId === p,
-              );
-              return info?.abilities?.functionCall ?? true;
-            },
-            isCanUseVideo: (m: string, p: string) => {
-              const info = LOBE_DEFAULT_MODEL_LIST.find(
-                (item) => item.id === m && item.providerId === p,
-              );
-              return info?.abilities?.video ?? false;
-            },
-            isCanUseVision: (m: string, p: string) => {
-              const info = LOBE_DEFAULT_MODEL_LIST.find(
-                (item) => item.id === m && item.providerId === p,
-              );
-              return info?.abilities?.vision ?? true;
-            },
-          },
+          capabilities,
           botPlatformContext: ctx.botPlatformContext,
           deepseekDataGuardProtected: dataGuardProtected,
           ...(workspaceDataGuardReady ? { workspaceDataGuardReady: true } : {}),
