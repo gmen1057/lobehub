@@ -209,6 +209,83 @@ export class BackgroundTurnsService extends BaseService {
     };
   }
 
+  // Read existing upload preparation only. peek verifies ownership of every derived file
+  // (pages, embedded images and crops) before resolving any address.
+  private async includePreparedPdfs(
+    turns: UIChatMessage[],
+    body: BackgroundPrepare,
+    storage: FileService,
+  ) {
+    const candidates = turns.flatMap((message) =>
+      message.role === 'user'
+        ? (message.fileList ?? [])
+            .filter((file) => file.fileType === 'application/pdf' || /\.pdf$/i.test(file.name))
+            .map((file) => ({ file, message }))
+        : [],
+    );
+    if (!candidates.length) return;
+    const { PdfPrepareService, pdfPrepareOptions } =
+      await import('@/server/services/aiAgent/pdfPrepare');
+    const { modelHasVision } = await import('@/server/services/aiAgent/modelVision');
+    const options = pdfPrepareOptions();
+    const vision = options.pageImages && (await modelHasVision(body.model, body.provider));
+    const records = await PdfPrepareService.forUser(this.db, this.userId).peek(
+      candidates.map(({ file }) => file.id),
+    );
+    for (const { file, message } of candidates) {
+      const record = records.get(file.id);
+      if (!record) continue;
+      if (vision) {
+        const images = (message.imageList ??= []);
+        for (const page of record.pages ?? []) {
+          if (images.some((image) => image.id === page.fileId)) continue;
+          images.push({
+            alt: [
+              file.name,
+              page.page + '/' + record.pageCount,
+              page.index + '/' + page.total,
+            ].join(' '),
+            id: page.fileId,
+            url: await storage.getFullFileUrl(page.key),
+          });
+        }
+      }
+      const attachments = [...(message.metadata?.attachments ?? [])];
+      if (options.embeddedImages) {
+        for (const image of record.images ?? []) {
+          const url = fileAddress(image.fileId);
+          if (!attachments.some((ref) => ref.url === url))
+            attachments.push({
+              name: file.name + ' #' + image.index,
+              mime: image.mime,
+              url,
+              height: image.height,
+              width: image.width,
+            });
+        }
+      }
+      const metadata = { ...message.metadata, attachments };
+      if (options.pageImages && options.layout && record.layout?.pages.length) {
+        const layouts = (message.metadata as { layouts?: unknown[] })?.layouts ?? [];
+        Object.assign(metadata, {
+          layouts: [
+            ...layouts,
+            {
+              file: file.name,
+              pageCount: record.pageCount,
+              pageImages: vision,
+              pages: record.layout.pages.map((page) => ({
+                ...page,
+                crops: page.crops.map((crop) => ({ ...crop, url: fileAddress(crop.fileId) })),
+              })),
+            },
+          ],
+        });
+      }
+      message.metadata = metadata;
+    }
+  }
+
   // Include edits and rewinds, which need not bump topics.updatedAt.
   private async revision(topic: TopicItem | undefined, db: Transaction | typeof this.db = this.db) {
     if (!topic) return 'new';
@@ -327,6 +404,10 @@ export class BackgroundTurnsService extends BaseService {
         .filter((a) => isVisionImageMime(a.mimeType))
         .map((a) => ({ alt: a.name, id: a.fileId, url: a.url })),
     } as UIChatMessage;
+    await this.includePreparedPdfs([...history, current], body, service);
+    for (const image of current.imageList ?? []) {
+      if (!fileIds.includes(image.id)) fileIds.push(image.id);
+    }
     const wire = await serverMessagesEngine({
       ...project,
       dynamicSystemAppend: instructions,

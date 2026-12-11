@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   agents,
   agentsToSessions,
+  documents,
   files,
   messages,
   messagesFiles,
@@ -31,7 +32,12 @@ vi.mock('@/server/services/file', () => ({
     getFullFileUrl = async (path: string) => 'https://example.test/' + path;
   },
 }));
-vi.mock('@/server/services/document', () => ({}));
+vi.mock('@/server/services/document', () => ({
+  DocumentService: class {
+    parseFile = async () => ({ content: 'PDF text' });
+  },
+}));
+vi.mock('@/server/services/aiAgent/modelVision', () => ({ modelHasVision: async () => true }));
 vi.mock('@/server/services/projectWorkspace', () => ({
   isWorkspaceEnabled: () => true,
   hasEverHadAgentsMd: async () => false,
@@ -199,6 +205,67 @@ describe('Studio background prepare', () => {
     await expect(service.prepare({ ...body, input: 'changed' })).rejects.toMatchObject({
       status: 409,
     });
+  });
+
+  it('adds verified PDF pages once on the first turn and on history reload', async () => {
+    const { PDF_PREP_VERSION } = await import('@/server/services/aiAgent/pdfPrepare');
+    const [page] = await db
+      .insert(files)
+      .values({ userId, name: 'page.png', size: 120, fileType: 'image/png', url: 'verified.png' })
+      .returning();
+    const [pdf] = await db
+      .insert(files)
+      .values({
+        userId,
+        name: 'source.pdf',
+        size: 512,
+        fileType: 'application/pdf',
+        url: 'original.pdf',
+        metadata: {
+          pdfPrep: {
+            version: PDF_PREP_VERSION,
+            status: 'done',
+            pageCount: 1,
+            startedAt: 1,
+            pages: [
+              {
+                index: 1,
+                total: 1,
+                page: 1,
+                width: 100,
+                height: 100,
+                mime: 'image/png',
+                fileId: page.id,
+                key: 'unverified.png',
+              },
+            ],
+          },
+        },
+      })
+      .returning();
+    await db.insert(documents).values({
+      userId,
+      fileId: pdf.id,
+      content: 'PDF text',
+      fileType: pdf.fileType,
+      sourceType: 'file',
+      source: pdf.url,
+      totalCharCount: 8,
+      totalLineCount: 1,
+    });
+    const first = await service.prepare({ ...request(), fileIds: [pdf.id] });
+    const next = await service.prepare({
+      ...request(),
+      topicId: first.topicId!,
+      jobId: 'followup',
+    });
+    for (const turn of [first, next]) {
+      const encoded = JSON.stringify(turn.messages);
+      expect(encoded).toContain('PDF text');
+      expect(encoded).not.toContain('unverified.png');
+      expect(encoded.match(/https:\/\/example.test\/verified.png/g)).toBeTruthy();
+      expect(encoded.match(/"type":"image_url"/g)).toHaveLength(1);
+    }
   });
 
   it('resolves a legacy session and serializes simultaneous prepares', async () => {
