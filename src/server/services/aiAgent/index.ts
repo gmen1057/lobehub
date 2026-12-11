@@ -68,8 +68,6 @@ import { MessageModel } from '@/database/models/message';
 import { PluginModel } from '@/database/models/plugin';
 import { ThreadModel } from '@/database/models/thread';
 import { TopicModel } from '@/database/models/topic';
-import { UserModel } from '@/database/models/user';
-import { UserPersonaModel } from '@/database/models/userMemory/persona';
 import { projectWorkspaceFiles } from '@/database/schemas';
 import { filterUserSkills, shouldEnableBuiltinSkill } from '@/helpers/skillFilters';
 import { isTrustedClientEnabled } from '@/libs/trusted-client';
@@ -91,7 +89,6 @@ import {
   type ServerAgentToolsContext,
 } from '@/server/modules/Mecha';
 import { isArckepHeadlessTools } from '@/server/modules/Mecha/AgentToolsEngine';
-import { type ServerUserMemoryConfig } from '@/server/modules/Mecha/ContextEngineering/types';
 import { AgentService } from '@/server/services/agent';
 import { AgentDocumentsService } from '@/server/services/agentDocuments';
 import type { AgentRuntimeServiceOptions } from '@/server/services/agentRuntime';
@@ -136,6 +133,7 @@ import {
 } from './pdfPrepare';
 import { getDeferredToolIds } from './toolDeferral';
 import { assertTopicAccess } from './topicAccess';
+import { loadUserContextSettings, loadUserMemory } from './userContext';
 
 const log = debug('lobe-server:ai-agent-service');
 
@@ -1021,22 +1019,11 @@ export class AiAgentService {
     const pickedPluginIds = [...(additionalPluginIds || []), ...arckepSearchPluginIds];
 
     // 4. Fetch user settings (memory config + timezone)
-    // Agent-level memory config takes priority; fallback to user-level setting
-    const agentMemoryEnabled = agentConfig.chatConfig?.memory?.enabled;
-    let globalMemoryEnabled = agentMemoryEnabled ?? false;
-    let userTimezone: string | undefined;
-    try {
-      const userModel = new UserModel(this.db, this.userId);
-      const settings = await userModel.getUserSettings();
-      const memorySettings = settings?.memory as { enabled?: boolean } | undefined;
-
-      globalMemoryEnabled = agentMemoryEnabled ?? memorySettings?.enabled !== false;
-
-      const generalSettings = settings?.general as { timezone?: string } | undefined;
-      userTimezone = generalSettings?.timezone;
-    } catch (error) {
-      log('execAgent: failed to fetch user settings: %O', error);
-    }
+    const { globalMemoryEnabled, userTimezone } = await loadUserContextSettings(
+      this.db,
+      this.userId,
+      agentConfig.chatConfig?.memory?.enabled,
+    );
     log(
       'execAgent: globalMemoryEnabled=%s, timezone=%s',
       globalMemoryEnabled,
@@ -2100,9 +2087,6 @@ export class AiAgentService {
 
     await throwIfExecutionAborted('tool preparation');
 
-    // 10. Fetch user persona and pinned rules for memory injection (reuses globalMemoryEnabled from step 8)
-    let userMemory: ServerUserMemoryConfig | undefined;
-
     if (
       Boolean(
         (chatConfigOverride as { deepseekDataGuardProtected?: boolean } | undefined)
@@ -2128,74 +2112,13 @@ export class AiAgentService {
       }
     }
 
-    const shouldInjectMemory =
+    const userMemory = await loadUserMemory(
+      this.db,
+      this.userId,
       globalMemoryEnabled &&
-      agentConfig.chatConfig?.memory?.enabled !== false &&
-      !excludedPluginIds?.has?.('lobe-user-memory');
-
-    if (shouldInjectMemory) {
-      try {
-        const {
-          MAX_MEMORY_RULES,
-          MAX_MEMORY_RULES_TOKENS,
-          UserMemoryPreferenceModel,
-          estimateMemoryRuleTokens,
-          normalizeMemoryRuleText,
-        } = await import('@/database/models/userMemory/preference');
-        const personaModel = new UserPersonaModel(this.db, this.userId);
-        const preferenceModel = new UserMemoryPreferenceModel(this.db, this.userId);
-        const [persona, rules] = await Promise.all([
-          personaModel.getLatestPersonaDocument(),
-          preferenceModel.queryRules(),
-        ]);
-
-        const pinnedPreferences: Array<{ conclusionDirectives: string; id: string }> = [];
-        let usedRuleTokens = 0;
-        for (const r of rules) {
-          const directive = normalizeMemoryRuleText(r.conclusionDirectives ?? '');
-          if (!directive) continue;
-          const ruleTokens = estimateMemoryRuleTokens(directive);
-          if (
-            pinnedPreferences.length >= MAX_MEMORY_RULES ||
-            usedRuleTokens + ruleTokens > MAX_MEMORY_RULES_TOKENS
-          ) {
-            break;
-          }
-          usedRuleTokens += ruleTokens;
-          pinnedPreferences.push({
-            conclusionDirectives: directive,
-            id: r.id,
-          });
-        }
-
-        const hasPersona = Boolean(persona?.persona?.trim());
-        if (hasPersona || pinnedPreferences.length > 0) {
-          userMemory = {
-            fetchedAt: Date.now(),
-            memories: {
-              contexts: [],
-              experiences: [],
-              ...(hasPersona && persona
-                ? {
-                    persona: {
-                      narrative: persona.persona,
-                      tagline: persona.tagline,
-                    },
-                  }
-                : {}),
-              preferences: pinnedPreferences,
-            },
-          };
-          log(
-            'execAgent: prepared userMemory (persona: %s, rules: %d)',
-            hasPersona,
-            pinnedPreferences.length,
-          );
-        }
-      } catch (error) {
-        log('execAgent: failed to fetch user memory: %O', error);
-      }
-    }
+        agentConfig.chatConfig?.memory?.enabled !== false &&
+        !excludedPluginIds.has('lobe-user-memory'),
+    );
 
     // arckep (19.10.2026): страницы и картинки PDF, подготовленные уже после отправки старого сообщения
     try {

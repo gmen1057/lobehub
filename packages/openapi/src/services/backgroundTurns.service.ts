@@ -21,9 +21,11 @@ import {
 } from '@/database/schemas';
 import type { Transaction } from '@/database/type';
 import { serverMessagesEngine } from '@/server/modules/Mecha/ContextEngineering';
+import { getModelCapabilities } from '@/server/modules/Mecha/ContextEngineering/modelCapabilities';
 import { type AgentConfigWithId, AgentService } from '@/server/services/agent';
 import { AgentDocumentsService } from '@/server/services/agentDocuments';
 import { fileAddress } from '@/server/services/aiAgent/fileAddress';
+import { loadUserContextSettings, loadUserMemory } from '@/server/services/aiAgent/userContext';
 import { DocumentService } from '@/server/services/document';
 import { FileService } from '@/server/services/file';
 import {
@@ -408,8 +410,16 @@ export class BackgroundTurnsService extends BaseService {
     for (const image of current.imageList ?? []) {
       if (!fileIds.includes(image.id)) fileIds.push(image.id);
     }
+    const { globalMemoryEnabled, userTimezone } = await loadUserContextSettings(
+      this.db,
+      userId,
+      agent.chatConfig?.memory?.enabled,
+    );
     const wire = await serverMessagesEngine({
       ...project,
+      capabilities: await getModelCapabilities(),
+      userMemory: await loadUserMemory(this.db, userId, globalMemoryEnabled),
+      userTimezone,
       dynamicSystemAppend: instructions,
       messages: [...history, current],
       enableHistoryCount: agent.chatConfig?.enableHistoryCount,

@@ -3,6 +3,9 @@ import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { UserModel } from '@/database/models/user';
+import { UserPersonaModel } from '@/database/models/userMemory/persona';
+import { UserMemoryPreferenceModel } from '@/database/models/userMemory/preference';
 import {
   agents,
   agentsToSessions,
@@ -146,6 +149,48 @@ describe('Studio background prepare', () => {
     const replay = await service.prepare(request());
     expect(replay.messages).toEqual(prepared.messages);
     expect(await read()).toHaveLength(2);
+  });
+
+  it('uses the same persona, pinned rules, memory precedence and independent timezone as execAgent', async () => {
+    const user = new UserModel(db, userId);
+    await user.updateSetting({ general: { timezone: 'Pacific/Auckland' } });
+    await new UserPersonaModel(db, userId).upsertPersona({ persona: 'I design sailing yachts' });
+    await new UserMemoryPreferenceModel(db, userId).createRule('Always show speeds in knots');
+    await db
+      .update(agents)
+      .set({ systemRole: 'Local zone {{timezone}}' })
+      .where(eq(agents.id, agentId));
+
+    const preview = async (enabled: boolean) => {
+      const { instructions, messages } = await service.prepare({ ...request(), preview: true });
+      expect(instructions).toContain('Local zone Pacific/Auckland');
+      expect(messages.at(-1)?.content).toContain('question');
+      if (enabled) {
+        expect(messages[0].role).toBe('user');
+        expect(messages[0].content).toContain('<user_memory>');
+        expect(messages[0].content).toContain('I design sailing yachts');
+        expect(messages[0].content).toContain('Always show speeds in knots');
+      } else {
+        const context = JSON.stringify({ instructions, messages });
+        expect(context).not.toContain('<user_memory>');
+        expect(context).not.toContain('I design sailing yachts');
+        expect(context).not.toContain('Always show speeds in knots');
+      }
+    };
+    await preview(true);
+    await user.updateSetting({ memory: { enabled: false } });
+    await preview(false);
+    await db
+      .update(agents)
+      .set({ chatConfig: { autoCreateTopicThreshold: 2, memory: { enabled: true } } })
+      .where(eq(agents.id, agentId));
+    await preview(true);
+    await user.updateSetting({ memory: { enabled: true } });
+    await db
+      .update(agents)
+      .set({ chatConfig: { autoCreateTopicThreshold: 2, memory: { enabled: false } } })
+      .where(eq(agents.id, agentId));
+    await preview(false);
   });
 
   it('previews without writing, stores one question and ordered links, replays the same context after restart', async () => {
