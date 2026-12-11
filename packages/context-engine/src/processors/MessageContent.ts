@@ -158,6 +158,7 @@ export interface MessageContentConfig {
   deepseekDataGuardProtected?: boolean;
   /** File context configuration */
   fileContext?: FileContextConfig;
+  isCanUseAudio?: (model: string, provider: string) => boolean | undefined;
   /** Function to check if video is supported */
   isCanUseVideo?: (model: string, provider: string) => boolean | undefined;
   /** Function to check if vision is supported */
@@ -169,19 +170,31 @@ export interface MessageContentConfig {
 }
 
 export interface UserMessageContentPart {
+  audio_url?: string;
   googleThoughtSignature?: string;
   image_url?: {
     detail?: string;
     url: string;
   };
+  mimeType?: string;
   signature?: string;
   text?: string;
   thinking?: string;
-  type: 'text' | 'image_url' | 'thinking' | 'video_url';
+  type: 'text' | 'image_url' | 'thinking' | 'video_url' | 'input_audio';
   video_url?: {
+    mimeType?: string;
     url: string;
   };
 }
+
+interface MediaAttachment {
+  fileType?: string;
+  id: string;
+  mimeType?: string;
+  url: string;
+}
+
+class MissingMediaError extends Error {}
 
 /**
  * Message Content Processor
@@ -241,6 +254,7 @@ export class MessageContentProcessor extends BaseProcessor {
         }
       } catch (error) {
         log.extend('error')(`Error processing message ${message.id} content: ${error}`);
+        if (error instanceof MissingMediaError) throw error;
         // Continue processing other messages
       }
     }
@@ -293,8 +307,53 @@ export class MessageContentProcessor extends BaseProcessor {
   private async processUserMessage(message: any, fileLimits?: number[]): Promise<any> {
     // Check if images, videos or files need processing
     const hasImages = message.imageList && message.imageList.length > 0;
-    const hasVideos = message.videoList && message.videoList.length > 0;
-    let fileList = message.fileList;
+    // execAgent starts with both kinds in fileList. History splits video into videoList.
+    const media: MediaAttachment[] = [];
+    const videoList = (message.videoList ?? []).filter((file: MediaAttachment) => {
+      if (!file.url?.startsWith('arckep-media://')) return true;
+      media.push(file);
+      return false;
+    });
+    const hasVideos = videoList.length > 0;
+    const documentLimits: number[] = [];
+    let fileList = message.fileList?.filter((file: MediaAttachment, index: number) => {
+      const mime = file.fileType || file.mimeType;
+      const external = file.url?.startsWith('arckep-media://');
+      const audio = mime?.startsWith('audio/');
+      const video = mime?.startsWith('video/');
+      const { model, provider } = this.config;
+      if (
+        (audio && (external || this.config.isCanUseAudio?.(model, provider))) ||
+        (video && (external || this.config.isCanUseVideo?.(model, provider)))
+      ) {
+        media.push(file);
+        return false;
+      }
+      if (fileLimits) documentLimits.push(fileLimits[index]);
+      return true;
+    });
+
+    const order: string[] = Array.isArray(message.metadata?.attachmentOrder)
+      ? message.metadata.attachmentOrder
+      : [];
+    const refs = Array.isArray(message.metadata?.attachments) ? message.metadata.attachments : [];
+    const expected = [
+      ...order,
+      ...refs.map(
+        (ref: { url?: string }) => ref.url?.match(/\/f\/(file_media_[a-f0-9]{32})\/?$/)?.[1],
+      ),
+    ];
+    if (
+      media.some((file) => !file.url) ||
+      expected.some(
+        (id) =>
+          typeof id === 'string' &&
+          id.startsWith('file_media_') &&
+          !media.some((file) => file.id === id),
+      )
+    ) {
+      throw new MissingMediaError('Media attachment not found or inaccessible');
+    }
     // Best-effort: fill SVG source for fileList items missing content
     if (fileList?.length) {
       fileList = await this.hydrateSvgFileContents(fileList);
@@ -305,7 +364,7 @@ export class MessageContentProcessor extends BaseProcessor {
       : null;
 
     // If no images, videos and files, return plain text content (with deterministic workspaceDelta if present)
-    if (!hasImages && !hasVideos && !hasFiles) {
+    if (!hasImages && !hasVideos && !hasFiles && !media.length) {
       if (!updatesBlock) {
         return {
           ...message,
@@ -347,15 +406,17 @@ export class MessageContentProcessor extends BaseProcessor {
       const filesContext = filesPrompts({
         addUrl: this.config.fileContext.includeFileUrl ?? true,
         // arckep (19.10.2026): адреса оригиналов вложений — execAgent кладёт их в metadata сообщения
-        attachments: Array.isArray(message.metadata?.attachments)
-          ? message.metadata.attachments
-          : undefined,
-        fileLimits,
+        attachments: refs.filter(
+          (ref: { url?: string }) =>
+            !ref.url?.startsWith('arckep-media://') &&
+            !media.some((file) => ref.url?.endsWith('/f/' + file.id + '/')),
+        ),
+        fileLimits: fileLimits ? documentLimits : undefined,
         fileList,
         imageList: message.imageList || [],
         // arckep (19.10.2026): описание макета PDF — execAgent кладёт его в память хода (в базу не пишется)
         layouts: Array.isArray(message.metadata?.layouts) ? message.metadata.layouts : undefined,
-        videoList: message.videoList || [],
+        videoList,
       });
       if (filesContext) {
         textContent = (textContent + '\n\n' + filesContext).trim();
@@ -374,15 +435,32 @@ export class MessageContentProcessor extends BaseProcessor {
       });
     }
 
-    // Process image content
-    if (hasImages && this.config.isCanUseVision?.(this.config.model, this.config.provider)) {
+    // Reassemble the original order across the separate lists, without putting markers in text.
+    if (media.length) {
+      const parts = media.map(({ fileType, id, mimeType, url }) => {
+        const mime = fileType || mimeType || 'video/mp4';
+        const part: UserMessageContentPart = mime.startsWith('audio/')
+          ? { audio_url: url, mimeType: mime, type: 'input_audio' }
+          : { type: 'video_url', video_url: { mimeType: mime, url } };
+        return { id, part };
+      });
+      if (hasImages && this.config.isCanUseVision?.(this.config.model, this.config.provider)) {
+        for (const image of message.imageList) {
+          const [part] = await this.processImageList([image]);
+          if (part) parts.push({ id: image.id, part });
+        }
+      }
+      const positions = new Map(order.map((id, i) => [id, i]));
+      parts.sort((a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity));
+      contentParts.push(...parts.map(({ part }) => part));
+    } else if (hasImages && this.config.isCanUseVision?.(this.config.model, this.config.provider)) {
       const imageContentParts = await this.processImageList(message.imageList || []);
       contentParts.push(...imageContentParts);
     }
 
     // Process video content
     if (hasVideos && this.config.isCanUseVideo?.(this.config.model, this.config.provider)) {
-      const videoContentParts = await this.processVideoList(message.videoList || []);
+      const videoContentParts = await this.processVideoList(videoList);
       contentParts.push(...videoContentParts);
     }
 
@@ -633,6 +711,9 @@ export class MessageContentProcessor extends BaseProcessor {
       }
       case 'thinking': {
         return !!(part.thinking && part.signature);
+      }
+      case 'input_audio': {
+        return !!part.audio_url;
       }
       case 'video_url': {
         return !!(part.video_url && part.video_url.url);

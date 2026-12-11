@@ -37,14 +37,21 @@ interface UserMessageContentPartImage {
   type: 'image_url';
 }
 
+interface UserMessageContentPartAudio {
+  audio_url: string;
+  mimeType: string;
+  type: 'input_audio';
+}
+
 interface UserMessageContentPartVideo {
   type: 'video_url';
-  video_url: { url: string };
+  video_url: { mimeType?: string; url: string };
 }
 
 export type UserMessageContentPart =
   | UserMessageContentPartText
   | UserMessageContentPartImage
+  | UserMessageContentPartAudio
   | UserMessageContentPartVideo
   | UserMessageContentPartThinking;
 

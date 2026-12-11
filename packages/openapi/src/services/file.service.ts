@@ -17,6 +17,7 @@ import {
   filesToSessions,
   knowledgeBaseFiles,
   knowledgeBases,
+  messagesFiles,
   topics,
   users,
 } from '@/database/schemas';
@@ -90,6 +91,38 @@ export class FileUploadService extends BaseService {
     this.knowledgeBaseModel = new KnowledgeBaseModel(db, userId);
   }
 
+  async registerExternal({
+    fileType,
+    name,
+    size,
+    url,
+  }: Pick<FileItem, 'fileType' | 'name' | 'size' | 'url'>) {
+    // Server-owned deterministic id. Concurrent retries converge on the same primary key.
+    const id = 'file_media_' + sha256(JSON.stringify([this.userId, url])).slice(0, 32);
+    const existing = await this.fileModel.findByKey(url);
+    if (existing) return this.externalResponse(existing);
+
+    const row = { fileType, id, name, size, url };
+    try {
+      await this.fileModel.create(row, false);
+    } catch (error) {
+      const winner = await this.fileModel.findByKey(url);
+      if (!winner) throw error;
+      return this.externalResponse(winner);
+    }
+    return this.externalResponse(row);
+  }
+
+  private externalResponse({
+    fileType,
+    id,
+    name,
+    size,
+    url,
+  }: Pick<FileItem, 'fileType' | 'id' | 'name' | 'size' | 'url'>) {
+    return { id, indexing: 'none', mime: fileType, name, size, url };
+  }
+
   /**
    * Ensure a full URL is obtained, avoiding duplicate concatenation
    * Checks whether the URL is already a full URL; if not, generates the full URL
@@ -98,6 +131,8 @@ export class FileUploadService extends BaseService {
     if (!url) {
       return '';
     }
+
+    if (url.startsWith('arckep-media://')) return url;
 
     // Check if URL is already a full URL (backward compatible with historical data)
     if (url && (url.startsWith('http://') || url.startsWith('https://'))) {
@@ -598,7 +633,7 @@ export class FileUploadService extends BaseService {
 
       const convertedFile = await this.convertToResponse(file);
 
-      if (!isImage) {
+      if (!isImage && !file.url.startsWith('arckep-media://')) {
         // Non-image file: get parse result
         try {
           const parseResult = await this.parseFile(fileId, { skipExist: true });
@@ -650,6 +685,10 @@ export class FileUploadService extends BaseService {
       }
 
       const file = await this.findFileByIdWithPermission(fileId, permissionResult);
+
+      if (file.url.startsWith('arckep-media://')) {
+        throw this.createBusinessError('External media has no engine download URL');
+      }
 
       // Set expiry time (default 1 hour)
       const expiresIn = options.expiresIn || 3600;
@@ -1075,6 +1114,31 @@ export class FileUploadService extends BaseService {
       }
 
       const file = await this.findFileByIdWithPermission(fileId, permissionResult);
+
+      // Studio owns the object. Never send an opaque marker to S3 or cascade away history.
+      if (file.url.startsWith('arckep-media://')) {
+        if (file.userId !== this.userId) throw this.createNotFoundError('File not found');
+        await this.db.transaction(async (tx) => {
+          const [locked] = await tx
+            .select({ id: files.id })
+            .from(files)
+            .where(
+              and(eq(files.id, fileId), eq(files.userId, this.userId), eq(files.url, file.url)),
+            )
+            .for('update');
+          if (!locked) throw this.createNotFoundError('File not found');
+          const [message] = await tx
+            .select({ id: messagesFiles.messageId })
+            .from(messagesFiles)
+            .where(eq(messagesFiles.fileId, fileId))
+            .limit(1);
+          if (message || (await findWorkspaceFileReferences(tx, [fileId])).referenced) {
+            throw this.createConflictError('External media is still referenced');
+          }
+          await this.fileModel.delete(fileId, false, tx);
+        });
+        return;
+      }
 
       // B-1: the row lock, the workspace-reference check, chunks, the row and `global_files`
       // go in one transaction; the S3 object is removed only after the commit and only when

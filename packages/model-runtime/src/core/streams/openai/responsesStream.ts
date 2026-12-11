@@ -21,6 +21,10 @@ import {
 } from '../protocol';
 import type { OpenAIStreamOptions } from './openai';
 
+// The SDK union may predate server video reads. Added items can omit execution.
+const isVideoRead = (item: { type: string }) =>
+  item?.type === 'video_read_call' || item?.type === 'video_read_call_output';
+
 const transformOpenAIStream = (
   chunk:
     | OpenAI.Responses.ResponseStreamEvent
@@ -38,6 +42,22 @@ const transformOpenAIStream = (
   streamContext: StreamContext,
   payload?: ChatPayloadForTransformStream,
 ): StreamProtocolChunk | StreamProtocolChunk[] => {
+  // Remove frames before any fallback, including diagnostics and no-usage terminals.
+  if ('item' in chunk && chunk.item && isVideoRead(chunk.item)) return [];
+  if (
+    'response' in chunk &&
+    Array.isArray(chunk.response?.output) &&
+    chunk.response.output.some(isVideoRead)
+  ) {
+    chunk = {
+      ...chunk,
+      response: {
+        ...chunk.response,
+        output: chunk.response.output.filter((item) => !isVideoRead(item)),
+      },
+    };
+  }
+
   // handle the first chunk error
   if (FIRST_CHUNK_ERROR_KEY in chunk) {
     delete chunk[FIRST_CHUNK_ERROR_KEY];
@@ -179,16 +199,18 @@ const transformOpenAIStream = (
         return { data: null, id: chunk.item.id, type: 'text' };
       }
 
+      case 'response.incomplete':
       case 'response.completed': {
-        if (chunk.response.usage) {
-          return {
-            data: convertOpenAIResponseUsage(chunk.response.usage, payload),
-            id: chunk.response.id,
-            type: 'usage',
-          };
+        const { id, incomplete_details, usage } = chunk.response;
+        const terminal: StreamProtocolChunk[] = [];
+        if (usage) {
+          terminal.push({ data: convertOpenAIResponseUsage(usage, payload), id, type: 'usage' });
+        }
+        if (chunk.type === 'response.incomplete') {
+          terminal.push({ data: incomplete_details?.reason || 'incomplete', id, type: 'stop' });
         }
 
-        return { data: chunk, id: streamContext.id, type: 'data' };
+        return terminal.length ? terminal : { data: chunk, id: streamContext.id, type: 'data' };
       }
 
       default: {

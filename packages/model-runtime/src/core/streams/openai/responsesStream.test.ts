@@ -7,6 +7,140 @@ import { createReadableStream, readStreamChunk } from '../utils';
 import { OpenAIResponsesStream } from './responsesStream';
 
 describe('OpenAIResponsesStream', () => {
+  const call = { type: 'video_read_call', id: 'vrc_V', call_id: 'call_V' };
+  const result = {
+    type: 'video_read_call_output',
+    id: 'vrco_V',
+    call_id: 'call_V',
+    execution: 'server',
+  };
+  const part = { type: 'output_text', text: '', annotations: [], logprobs: [] };
+  const message = { type: 'message', id: 'msg_V', role: 'assistant', phase: 'final_answer' };
+  const output = [
+    {
+      ...call,
+      status: 'completed',
+      execution: 'server',
+      file_id: 'file-V',
+      compression: 0.05,
+      frames: { fps: 1 },
+      start_seconds: 0,
+      end_seconds: 0.1,
+      modalities: ['frames'],
+    },
+    {
+      ...result,
+      status: 'completed',
+      output: {
+        frames: [
+          { timestamp_seconds: 0, image_url: 'data:image/png;base64,' + 'a'.repeat(1024 * 1024) },
+        ],
+      },
+    },
+    { ...message, status: 'incomplete', content: [part] },
+  ];
+  const response = {
+    id: 'resp_V',
+    model: 'gpt-6.3-astra',
+    status: 'in_progress',
+    service_tier: 'default',
+    output: [],
+  };
+  const usage = {
+    input_tokens: 557,
+    output_tokens: 64,
+    total_tokens: 621,
+    input_tokens_details: {
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      cache_write_tokens_details: { ttl_30m_tokens: 0, ttl_12h_tokens: 0 },
+    },
+    output_tokens_details: { reasoning_tokens: 0 },
+  };
+
+  it('replays all 12 events of the empty max_output_tokens video response', async () => {
+    const position = { item_id: message.id, output_index: 2, content_index: 0 };
+    const events = [
+      { type: 'response.created', response },
+      { type: 'response.in_progress', response },
+      {
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: { ...call, status: 'in_progress' },
+      },
+      { type: 'response.output_item.done', output_index: 0, item: output[0] },
+      {
+        type: 'response.output_item.added',
+        output_index: 1,
+        item: { ...result, status: 'in_progress' },
+      },
+      { type: 'response.output_item.done', output_index: 1, item: output[1] },
+      {
+        type: 'response.output_item.added',
+        output_index: 2,
+        item: { ...message, status: 'in_progress', content: [] },
+      },
+      { type: 'response.content_part.added', ...position, part },
+      { type: 'response.output_text.done', ...position, text: '', logprobs: [] },
+      { type: 'response.content_part.done', ...position, part },
+      { type: 'response.output_item.done', output_index: 2, item: output[2] },
+      {
+        type: 'response.incomplete',
+        response: {
+          ...response,
+          output,
+          usage,
+          status: 'incomplete',
+          incomplete_details: { reason: 'max_output_tokens' },
+        },
+      },
+    ].map((event, sequence_number) => ({ ...event, sequence_number }));
+    const onFinal = vi.fn();
+    const wire = (
+      await readStreamChunk(
+        OpenAIResponsesStream(createReadableStream(events), { callbacks: { onFinal } }),
+      )
+    ).join('');
+    expect(wire.match(/event: usage/g)).toHaveLength(1);
+    expect(wire).toContain('"totalInputTokens":557');
+    expect(wire).toContain('"totalOutputTokens":64');
+    expect(wire).toContain('event: stop');
+    expect(wire).toContain('max_output_tokens');
+    expect(wire).not.toMatch(/video_read|base64|event: error/);
+    expect(onFinal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stopReason: 'max_output_tokens',
+        text: '',
+        usage: expect.objectContaining({ totalInputTokens: 557, totalOutputTokens: 64 }),
+      }),
+    );
+  });
+
+  it.each([usage, null])(
+    'hides completed frames also without usage, preserving function calls',
+    async (tokens) => {
+      const events = [
+        { type: 'response.created', response },
+        { type: 'response.output_item.added', item: output[1] },
+        {
+          type: 'response.output_item.added',
+          item: { type: 'function_call', call_id: 'normal', name: 'lookup', arguments: '{}' },
+        },
+        {
+          type: 'response.completed',
+          response: { ...response, status: 'completed', output, usage: tokens },
+        },
+      ];
+      const wire = (
+        await readStreamChunk(OpenAIResponsesStream(createReadableStream(events)))
+      ).join('');
+      expect(wire).toContain('lookup');
+      expect(wire).not.toMatch(/video_read|base64/);
+      expect(wire.includes('event: usage')).toBe(!!tokens);
+      if (!tokens) expect(wire).toContain('msg_V');
+    },
+  );
+
   it('should transform OpenAI stream to protocol stream', async () => {
     const mockOpenAIStream = createReadableStream([
       {
