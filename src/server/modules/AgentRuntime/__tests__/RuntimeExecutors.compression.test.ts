@@ -222,6 +222,7 @@ describe('ENG-2A: compressionThresholds & GeneralChatAgent auto-compression limi
     ['openai', 'gpt-6-luna'],
     ['openai', 'gpt-6.1-terra'],
     ['openai', 'gpt-6.2-sol'],
+    ['openai', 'gpt-6.2-astra'],
     ['openai', 'gpt-6.3-astra'],
   ])(
     'resolves OpenAI 1.05M model %s/%s to 272K cliff (217.6K initial / 239.36K recompression / 250.24K mid-turn)',

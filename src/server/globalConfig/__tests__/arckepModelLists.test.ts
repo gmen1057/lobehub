@@ -139,11 +139,11 @@ describe('ARCKEP_STUDIO_MODEL_LISTS', () => {
       }
     }
 
-    // Active OpenAI lineup: GPT-6.2 Sol, GPT-6.1 Terra, GPT-6 Luna, GPT-6.3 Astra; Google: Hydrogen, Carbon and Neon
+    // Active OpenAI lineup: GPT-6.2 Sol, GPT-6.1 Terra, GPT-6 Luna, GPT-6.3 Astra and GPT-6.2 Astra side by side;
+    // Google: Hydrogen, Carbon and Neon
     expect(activeChatKeys).toContain('openai/gpt-6.2-sol');
     expect(activeChatKeys).toContain('openai/gpt-6.3-astra');
-    // GPT-6.2 Astra is archived in the studio catalog (API/MCP only) since 2026-12-11.
-    expect(activeChatKeys).not.toContain('openai/gpt-6.2-astra');
+    expect(activeChatKeys).toContain('openai/gpt-6.2-astra');
     expect(activeChatKeys).toContain('openai/gpt-6.1-terra');
     expect(activeChatKeys).toContain('openai/gpt-6-luna');
     expect(activeChatKeys).toContain('google/gemini-4-hydrogen');
@@ -204,6 +204,7 @@ describe('ARCKEP_STUDIO_MODEL_LISTS', () => {
       ['minimax/minimax-m4', 'openrouter'],
       ['gpt-6.2-sol', 'openai'],
       ['gpt-6.3-astra', 'openai'],
+      ['gpt-6.2-astra', 'openai'],
       ['gpt-6.1-sol', 'openai'],
       ['deepseek-flash', 'deepseek'],
       ['qwen3.8-omni-flash', 'qwen'],
@@ -214,14 +215,14 @@ describe('ARCKEP_STUDIO_MODEL_LISTS', () => {
     }
   });
 
-  it('exposes GPT-6.2 Sol and GPT-6.3 Astra with 1.05M context, 128K output, search and reasoning controls', async () => {
+  it('exposes GPT-6.2 Sol, GPT-6.3 Astra and GPT-6.2 Astra with 1.05M context, 128K output, search and reasoning controls', async () => {
     const models = await transformToAiModelList({
       defaultModels: AiModels.openai,
       modelString: ARCKEP_STUDIO_MODEL_LISTS.openai,
       providerId: 'openai',
     });
 
-    for (const id of ['gpt-6.2-sol', 'gpt-6.3-astra']) {
+    for (const id of ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.2-astra']) {
       const card = models?.find((model) => model.id === id);
       expect(card, id).toBeDefined();
       expect(card?.abilities).toMatchObject({
@@ -316,6 +317,7 @@ describe('ARCKEP_STUDIO_MODEL_LISTS', () => {
       openai: {
         'gpt-6-luna': 272_000,
         'gpt-6.1-terra': 272_000,
+        'gpt-6.2-astra': 272_000,
         'gpt-6.2-sol': 272_000,
         'gpt-6.3-astra': 272_000,
       },

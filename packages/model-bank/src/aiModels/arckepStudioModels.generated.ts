@@ -28,7 +28,7 @@ export interface ArckepStudioReasoningSpec {
   levels: readonly ArckepReasoningLevel[];
 }
 
-export const ARCKEP_STUDIO_MODEL_COUNT = 34;
+export const ARCKEP_STUDIO_MODEL_COUNT = 35;
 
 export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, AIChatModelCard[]> = {
   anthropic: [
@@ -412,6 +412,34 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, AIChatMod
       displayName: 'GPT-6.3 Astra',
       enabled: true,
       id: 'gpt-6.3-astra',
+      maxOutput: 128_000,
+      pricing: {
+        units: [
+          { name: 'textInput', rate: 8, strategy: 'fixed', unit: 'millionTokens' },
+          { name: 'textOutput', rate: 40, strategy: 'fixed', unit: 'millionTokens' },
+        ],
+      },
+      settings: {
+        extendParams: ['gpt6ReasoningEffort', 'textVerbosity'],
+        searchImpl: 'params',
+      },
+      type: 'chat',
+    },
+    {
+      abilities: {
+        functionCall: true,
+        reasoning: true,
+        search: true,
+        structuredOutput: true,
+        video: false,
+        vision: true,
+      },
+      contextWindowTokens: 1_050_000,
+      description:
+        'GPT-6.2 Astra — старший флагман OpenAI для трудного кода, исследований и больших документов, контекст 1 млн токенов',
+      displayName: 'GPT-6.2 Astra',
+      enabled: true,
+      id: 'gpt-6.2-astra',
       maxOutput: 128_000,
       pricing: {
         units: [
@@ -953,6 +981,7 @@ export const ARCKEP_STUDIO_CHAT_MODEL_STRINGS: Record<ArckepStudioProviderId, re
     '+gpt-6.1-terra=GPT-6.1 Terra<1050000:fc:vision:reasoning>',
     '+gpt-6-luna=GPT-6 Luna<1050000:fc:vision:reasoning>',
     '+gpt-6.3-astra=GPT-6.3 Astra<1050000:fc:vision:reasoning>',
+    '+gpt-6.2-astra=GPT-6.2 Astra<1050000:fc:vision:reasoning>',
   ],
   openrouter: [
     '+openrouter/free=Бесплатные модели<200000:fc:vision>',
@@ -1034,6 +1063,11 @@ export const ARCKEP_STUDIO_REASONING_SPECS: Record<
       auto: 'medium',
       kind: 'reasoningEffort',
       levels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+    },
+    'gpt-6.2-astra': {
+      auto: 'medium',
+      kind: 'reasoningEffort',
+      levels: ['low', 'medium', 'high', 'xhigh', 'max'],
     },
     'gpt-6.2-sol': {
       auto: 'medium',
@@ -1130,6 +1164,7 @@ export const ARCKEP_STUDIO_PRICE_CLIFF_TOKENS: Record<
   openai: {
     'gpt-6-luna': 272_000,
     'gpt-6.1-terra': 272_000,
+    'gpt-6.2-astra': 272_000,
     'gpt-6.2-sol': 272_000,
     'gpt-6.3-astra': 272_000,
   },
