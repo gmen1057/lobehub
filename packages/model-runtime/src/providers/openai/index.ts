@@ -230,13 +230,14 @@ export const params = {
           reasoning.effort = 'high';
         }
         if (model.startsWith('gpt-6')) {
-          // Astra, GPT-6.1 Sol, and GPT-6.2 Sol/Astra: no `none` / `minimal`. GPT-6.1 Terra and GPT-6 Sol/Luna allow `none`.
+          // GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Sol/Astra and GPT-6.3 Astra: no `none` / `minimal`.
+          // GPT-6.1 Terra and GPT-6 Sol/Luna allow `none`.
           const effort = reasoning.effort || payload.reasoning_effort;
           const allowsNone =
             model === 'gpt-6.1-terra' || model === 'gpt-6-sol' || model === 'gpt-6-luna';
           if (!effort || effort === 'minimal' || (effort === 'none' && !allowsNone)) {
-            reasoning.effort =
-              model.startsWith('gpt-6.1') || model.startsWith('gpt-6.2') ? 'medium' : 'low';
+            // Every dotted GPT-6.x release (6.1, 6.2, 6.3, ...) defaults to `medium`; GPT-6.0 keeps `low`.
+            reasoning.effort = /^gpt-6\.\d/.test(model) ? 'medium' : 'low';
           } else {
             reasoning.effort = effort;
           }

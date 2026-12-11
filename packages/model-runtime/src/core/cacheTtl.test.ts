@@ -77,6 +77,7 @@ describe('resolveTopicCacheTtlMs', () => {
       'gpt-6-luna',
       'gpt-6.2-sol',
       'gpt-6.2-astra',
+      'gpt-6.3-astra',
       'openai/gpt-6.2-sol',
     ]) {
       expect(resolveTopicCacheTtlMs({ model, provider: 'openai' })).toBe(TOPIC_CACHE_TTL_MS['30m']);

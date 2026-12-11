@@ -299,7 +299,14 @@ describe('LobeOpenAI', () => {
       expect(createCall.tools[0].name).toBe('weather');
     });
 
-    it.each(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.2-sol-20261117', 'gpt-6.2-astra-20261117'])(
+    it.each([
+      'gpt-6.2-sol',
+      'gpt-6.2-astra',
+      'gpt-6.2-sol-20261117',
+      'gpt-6.2-astra-20261117',
+      'gpt-6.3-astra',
+      'gpt-6.3-astra-20261211',
+    ])(
       'uses Responses API for %s with medium default effort and omits temperature/top_p',
       async (model) => {
         await instance.chat({
@@ -335,6 +342,13 @@ describe('LobeOpenAI', () => {
       ['gpt-6.2-sol', 'low', 'low'],
       ['gpt-6.2-sol', 'xhigh', 'xhigh'],
       ['gpt-6.2-astra', 'max', 'max'],
+      ['gpt-6.3-astra', 'none', 'medium'],
+      ['gpt-6.3-astra', 'minimal', 'medium'],
+      ['gpt-6.3-astra-20261211', 'minimal', 'medium'],
+      ['gpt-6.3-astra', 'low', 'low'],
+      ['gpt-6.3-astra', 'high', 'high'],
+      ['gpt-6.3-astra', 'max', 'max'],
+      ['gpt-6-astra', 'none', 'low'],
     ] as const)(
       'normalizes reasoning_effort for %s (%s -> %s) and strips sampling params',
       async (model, inputEffort, expectedEffort) => {
