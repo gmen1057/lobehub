@@ -123,6 +123,8 @@ describe('resolveReasoningProfile (arckep: ступени модели)', () => 
       'gpt-6.2-astra',
       'gpt-6.2-sol-20261117',
       'gpt-6.2-astra-20261117',
+      'gpt-6.3-astra',
+      'gpt-6.3-astra-20261211',
     ]) {
       expect(resolveReasoningProfile(id, 'openai', undefined), id).toEqual({
         kind: 'reasoningEffort',
@@ -326,6 +328,8 @@ describe('resolveReasoningAuto (что значит «Авто», 19.10)', () =>
     expect(auto('gpt-6.2-astra', 'openai')).toBe('medium');
     expect(auto('gpt-6.2-sol-20261117', 'openai')).toBe('medium');
     expect(auto('gpt-6.2-astra-20261117', 'openai')).toBe('medium');
+    expect(auto('gpt-6.3-astra', 'openai')).toBe('medium');
+    expect(auto('gpt-6.3-astra-20261211', 'openai')).toBe('medium');
     expect(auto('gpt-5.6-luna', 'openai')).toBe('medium');
     expect(auto('o3', 'openai')).toBe('medium');
     expect(auto('claude-fable-5', 'anthropic')).toBe('high');
