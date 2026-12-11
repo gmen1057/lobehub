@@ -1,4 +1,4 @@
-import { FILE_CONTEXT_CHARS, FILE_PREVIEW_CHARS, filesPrompts } from '@lobechat/prompts';
+import { allocateFilePreviewLimits, filesPrompts } from '@lobechat/prompts';
 import type { MessageContentPart } from '@lobechat/types';
 import { imageUrlToBase64 } from '@lobechat/utils/imageToBase64';
 import { parseDataUri } from '@lobechat/utils/uriParser';
@@ -203,9 +203,18 @@ export class MessageContentProcessor extends BaseProcessor {
     let processedCount = 0;
     let userMessagesProcessed = 0;
     let assistantMessagesProcessed = 0;
-    const fileBudget = { remaining: FILE_CONTEXT_CHARS };
+    // arckep (11.12.2026): пределы предпросмотра файлов считаются один раз по всей теме и зависят только от
+    // списка её файлов (allocateFilePreviewLimits) — новая загрузка не переписывает уже отправленные сообщения,
+    // пока тема укладывается в общий потолок. Раньше бюджет раздавался с конца на каждом запросе: пятый файл
+    // темы вырезал предпросмотр первого и срывал кеш провайдера на всём диалоге.
+    const fileLimitsByMessage = allocateFilePreviewLimits(
+      clonedContext.messages.map((message) =>
+        message.role === 'user' && Array.isArray(message.fileList)
+          ? message.fileList.map((file: any) => file?.content?.length || 0)
+          : [],
+      ),
+    );
 
-    // Allocate file previews to recent uploads first; preserve the output message order.
     for (let i = clonedContext.messages.length - 1; i >= 0; i--) {
       const message = clonedContext.messages[i];
 
@@ -213,7 +222,7 @@ export class MessageContentProcessor extends BaseProcessor {
         let updatedMessage = message;
 
         if (message.role === 'user') {
-          updatedMessage = await this.processUserMessage(message, fileBudget);
+          updatedMessage = await this.processUserMessage(message, fileLimitsByMessage[i]);
           if (updatedMessage !== message) {
             userMessagesProcessed++;
             processedCount++;
@@ -281,7 +290,7 @@ export class MessageContentProcessor extends BaseProcessor {
     );
   }
 
-  private async processUserMessage(message: any, fileBudget: { remaining: number }): Promise<any> {
+  private async processUserMessage(message: any, fileLimits?: number[]): Promise<any> {
     // Check if images, videos or files need processing
     const hasImages = message.imageList && message.imageList.length > 0;
     const hasVideos = message.videoList && message.videoList.length > 0;
@@ -341,21 +350,13 @@ export class MessageContentProcessor extends BaseProcessor {
         attachments: Array.isArray(message.metadata?.attachments)
           ? message.metadata.attachments
           : undefined,
+        fileLimits,
         fileList,
-        fileBudget: fileBudget.remaining,
         imageList: message.imageList || [],
         // arckep (19.10.2026): описание макета PDF — execAgent кладёт его в память хода (в базу не пишется)
         layouts: Array.isArray(message.metadata?.layouts) ? message.metadata.layouts : undefined,
         videoList: message.videoList || [],
       });
-      for (const file of fileList || []) {
-        fileBudget.remaining -= Math.min(
-          file.content?.length || 0,
-          FILE_PREVIEW_CHARS,
-          fileBudget.remaining,
-        );
-      }
-
       if (filesContext) {
         textContent = (textContent + '\n\n' + filesContext).trim();
       }

@@ -9,6 +9,8 @@ import { videosPrompts } from './video';
 export { type AttachmentRef, attachmentsPrompts } from './attachments';
 export type { FileReadLineEnding, FileReadMatch, FileReadOptions, FileReadPage } from './context';
 export {
+  allocateFilePreviewLimits,
+  FILE_CONTEXT_BLOCK_CHARS,
   FILE_CONTEXT_CHARS,
   FILE_PREVIEW_CHARS,
   FILE_READ_CHARS,
@@ -36,6 +38,7 @@ export const filesPrompts = ({
   videoList,
   addUrl = true,
   fileBudget,
+  fileLimits,
   layouts,
 }: {
   addUrl?: boolean;
@@ -45,6 +48,8 @@ export const filesPrompts = ({
    */
   attachments?: AttachmentRef[];
   fileBudget?: number;
+  /** arckep: пределы предпросмотра по файлам этого сообщения (allocateFilePreviewLimits) — главнее fileBudget. */
+  fileLimits?: number[];
   fileList?: ChatFileItem[];
   imageList?: ChatImageItem[];
   /**
@@ -66,7 +71,7 @@ export const filesPrompts = ({
 
   const contentParts = [
     hasImages ? imagesPrompts(imageList!, copyUrls) : '',
-    hasFiles ? filePrompts(fileList!, copyUrls, fileBudget) : '',
+    hasFiles ? filePrompts(fileList!, copyUrls, fileBudget, fileLimits) : '',
     hasVideos ? videosPrompts(videoList!, addUrl) : '',
     attachmentsPrompts(attachments),
     layoutsPrompts(layouts),

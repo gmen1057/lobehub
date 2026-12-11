@@ -1,6 +1,50 @@
 /** Limits apply to the working prompt, never to the stored source. */
 export const FILE_PREVIEW_CHARS = 8_000;
-export const FILE_CONTEXT_CHARS = 32_000;
+/**
+ * arckep (11.12.2026): общий потолок предпросмотра вложений темы — 96 000 знаков (12 полных предпросмотров;
+ * раньше 32 000). За 30 дней до правки в него не уложились бы 3 темы из 104.
+ */
+export const FILE_CONTEXT_CHARS = 96_000;
+/** Порция, которой при переполнении убираются самые старые предпросмотры (см. allocateFilePreviewLimits). */
+export const FILE_CONTEXT_BLOCK_CHARS = 48_000;
+
+/**
+ * arckep (11.12.2026): кому из файлов темы показывать предпросмотр. Вход — длины текста файлов по сообщениям,
+ * от старых к новым; выход — предел предпросмотра каждого файла (FILE_PREVIEW_CHARS или 0 = заглушка
+ * «Partial preview: 0 of N…» с подсказкой readKnowledge).
+ *
+ * Зачем. Раньше 32 000 знаков раздавались от новых сообщений к старым на каждом запросе: пятый файл темы
+ * вырезал предпросмотр первого, первое сообщение темы менялось, и провайдер пересчитывал весь диалог мимо
+ * кеша (тема tpc_DRRr4jwPEAQe: 130 тыс. токенов по полной цене, модель без начала главного файла).
+ *
+ * Правило. Пока тема укладывается в FILE_CONTEXT_CHARS, предпросмотр есть у всех файлов и ни одно отправленное
+ * сообщение не меняется. При переполнении без предпросмотра остаются самые СТАРЫЕ файлы, и граница сдвигается
+ * только порциями по FILE_CONTEXT_BLOCK_CHARS: новые файлы видны всегда, а прежние сообщения переписываются
+ * раз в ~6 загруженных файлов, а не на каждой загрузке. Функция чистая: результат зависит только от списка
+ * файлов темы, поэтому одинаков на каждом шаге и ходе.
+ */
+export function allocateFilePreviewLimits(fileLengthsByMessage: number[][]): number[][] {
+  const used = (length: number) => Math.min(Math.max(0, length), FILE_PREVIEW_CHARS);
+  let total = 0;
+  for (const lengths of fileLengthsByMessage) for (const length of lengths) total += used(length);
+
+  const hiddenBefore =
+    total > FILE_CONTEXT_CHARS
+      ? Math.ceil((total - FILE_CONTEXT_CHARS) / FILE_CONTEXT_BLOCK_CHARS) *
+        FILE_CONTEXT_BLOCK_CHARS
+      : 0;
+
+  let offset = 0;
+  return fileLengthsByMessage.map((lengths) =>
+    lengths.map((length) => {
+      const visible = offset >= hiddenBefore;
+      offset += used(length);
+      return visible ? FILE_PREVIEW_CHARS : 0;
+    }),
+  );
+}
+/** Файлы базы знаний помощника в системной части: свой потолок, правка 11.12.2026 его не меняла. */
+export const KNOWLEDGE_FILE_CONTEXT_CHARS = 32_000;
 export const FILE_READ_CHARS = 20_000;
 export const FILE_READ_DEFAULT_MAX_LINES = 250;
 export const FILE_READ_MIN_LINES = 1;
