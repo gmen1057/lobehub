@@ -312,6 +312,7 @@ export class BackgroundTurnsService extends BaseService {
     const agent = await this.resolveAgent(body, topic);
     const { attachments, instructions, prompt } = await this.resolveInput(body);
     const fileIds = attachments.map((a) => a.fileId);
+    const disabledTools = [...new Set(body.disabledTools)].sort();
     const requestHash = digest([
       agent.id,
       body.model,
@@ -320,6 +321,7 @@ export class BackgroundTurnsService extends BaseService {
       prompt,
       instructions,
       fileIds,
+      ...disabledTools,
     ]);
     const revision = await this.revision(topic);
     const service = new FileService(this.db, userId);
@@ -418,7 +420,11 @@ export class BackgroundTurnsService extends BaseService {
     const wire = await serverMessagesEngine({
       ...project,
       capabilities: await getModelCapabilities(),
-      userMemory: await loadUserMemory(this.db, userId, globalMemoryEnabled),
+      userMemory: await loadUserMemory(
+        this.db,
+        userId,
+        globalMemoryEnabled && !disabledTools.includes('lobe-user-memory'),
+      ),
       userTimezone,
       dynamicSystemAppend: instructions,
       messages: [...history, current],

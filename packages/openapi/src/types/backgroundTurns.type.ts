@@ -34,6 +34,10 @@ export const BackgroundPrepareSchema = z
   .object({
     agentId: id.optional(),
     dataGuardProtected: z.boolean().optional(),
+    disabledTools: z
+      .array(z.string().regex(/^[\w.:-]{1,100}$/))
+      .max(40)
+      .optional(),
     expectedTopicVersion: id.optional(),
     fileIds: z.array(id).default([]),
     input,

@@ -161,8 +161,9 @@ describe('Studio background prepare', () => {
       .set({ systemRole: 'Local zone {{timezone}}' })
       .where(eq(agents.id, agentId));
 
-    const preview = async (enabled: boolean) => {
-      const { instructions, messages } = await service.prepare({ ...request(), preview: true });
+    const preview = async (enabled: boolean, disabledTools?: string[]) => {
+      const body = BackgroundPrepareSchema.parse({ ...request(), disabledTools, preview: true });
+      const { instructions, messages } = await service.prepare(body);
       expect(instructions).toContain('Local zone Pacific/Auckland');
       expect(messages.at(-1)?.content).toContain('question');
       if (enabled) {
@@ -186,11 +187,25 @@ describe('Studio background prepare', () => {
       .where(eq(agents.id, agentId));
     await preview(true);
     await user.updateSetting({ memory: { enabled: true } });
+    await preview(false, ['lobe-user-memory']);
     await db
       .update(agents)
       .set({ chatConfig: { autoCreateTopicThreshold: 2, memory: { enabled: false } } })
       .where(eq(agents.id, agentId));
     await preview(false);
+  });
+
+  it('accepts reordered or repeated disabled tools on replay but rejects a changed set', async () => {
+    const body = { ...request(), disabledTools: ['lobe-user-memory', 'lobe-search'] };
+    const first = await service.prepare(body);
+    const disabledTools = ['lobe-search', 'lobe-user-memory', 'lobe-search'];
+    const replay = await service.prepare({ ...body, disabledTools });
+    expect(replay.userMessageId).toBe(first.userMessageId);
+    await expect(
+      service.prepare({ ...body, disabledTools: ['lobe-search'] }),
+    ).rejects.toMatchObject({
+      status: 409,
+    });
   });
 
   it('previews without writing, stores one question and ordered links, replays the same context after restart', async () => {
