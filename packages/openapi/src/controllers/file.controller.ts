@@ -1,4 +1,5 @@
 import type { Context } from 'hono';
+import { z } from 'zod';
 
 import { BaseController } from '../common/base.controller';
 import { FileUploadService } from '../services/file.service';
@@ -13,11 +14,43 @@ import type {
   UpdateFileRequest,
 } from '../types/file.type';
 
+const externalMediaSchema = z
+  .object({
+    clientMediaId: z.string().optional(),
+    fileType: z
+      .string()
+      .max(255)
+      .regex(/^(audio|video)\/[\w.+-]+$/),
+    id: z.string().optional(),
+    name: z.string().trim().min(1).max(255),
+    size: z.number().int().positive().max(2_147_483_648),
+    url: z.string().regex(/^arckep-media:\/\/[\w-]{1,255}$/),
+  })
+  .strict();
+
 /**
  * File upload controller
  * Handles file upload-related HTTP requests
  */
 export class FileController extends BaseController {
+  async registerExternal(c: Context) {
+    // Only userAuthMiddleware resolves the Studio bearer + X-Arckep-User-Id pair.
+    const userId = this.getUserId(c);
+    if (!userId || this.getAuthType(c) !== 'arckep-service') {
+      return this.error(c, 'Studio service authentication required', 403);
+    }
+
+    const body = externalMediaSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return this.error(c, 'Invalid external media', 400);
+
+    try {
+      const service = new FileUploadService(await this.getDatabase(), userId);
+      return this.success(c, await service.registerExternal(body.data));
+    } catch (error) {
+      return this.handleError(c, error);
+    }
+  }
+
   /**
    * Batch file upload
    * POST /files/batches

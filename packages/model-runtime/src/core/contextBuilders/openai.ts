@@ -31,6 +31,8 @@ export const convertMessageContent = async (
   options?: ConvertMessageContentOptions,
 ): Promise<OpenAI.ChatCompletionContentPart | ExtendedChatCompletionContentPart> => {
   if (content.type === 'image_url') {
+    if (content.image_url.url.startsWith('arckep-media://'))
+      throw new TypeError('Invalid image marker');
     const { type } = parseDataUri(content.image_url.url);
 
     const shouldUseBase64 =
@@ -47,6 +49,7 @@ export const convertMessageContent = async (
   }
 
   if (content.type === 'video_url') {
+    if (content.video_url.url.startsWith('arckep-media://')) return content;
     const { type } = parseDataUri(content.video_url.url);
 
     const shouldUseBase64 =
@@ -218,7 +221,17 @@ export const convertOpenAIResponseInputs = async (
                   }
                   return { ...c, type: 'input_text' };
                 }
+                if (c.type === 'input_audio') {
+                  return { audio_url: c.audio_url, type: 'input_audio' };
+                }
                 if (c.type === 'video_url') {
+                  if (c.video_url.url.startsWith('arckep-media://')) {
+                    return {
+                      execution: 'server',
+                      file_id: c.video_url.url,
+                      type: 'input_video_reference',
+                    };
+                  }
                   const video = await convertMessageContent(c, options);
                   if (!('video_url' in video) || !video.video_url?.url) {
                     return undefined;
@@ -305,6 +318,7 @@ export const convertImageUrlToFile = async (imageUrl: string) => {
   let buffer: Buffer;
   let mimeType: string;
 
+  if (imageUrl.startsWith('arckep-media://')) throw new TypeError('Invalid image marker');
   if (imageUrl.startsWith('data:')) {
     // a base64 image
     const [mimeTypePart, base64Data] = imageUrl.split(',');

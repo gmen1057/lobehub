@@ -319,16 +319,19 @@ export class ResponsesService extends BaseService {
     for (const part of content) {
       if (part.type === 'input_image' && part.image_url?.startsWith('https://')) {
         files.push({ name: 'image', url: part.image_url });
-      } else if (part.type === 'input_file' && part.file_id) {
+      } else if (part.type === 'input_file') {
+        if (!part.file_id) throw new Error('Attachment file_id is required');
         // findById ищет только среди файлов этого пользователя: чужой file_id вернёт пусто.
         const file = await fileModel.findById(part.file_id);
-        if (!file?.url) continue;
+        if (!file?.url) throw new Error('Attachment not found or inaccessible');
         files.push({
           fileId: part.file_id,
           mimeType: file.fileType ?? undefined,
           name: file.name ?? undefined,
           size: file.size ?? undefined,
-          url: await fileService.getFullFileUrl(file.url),
+          url: file.url.startsWith('arckep-media://')
+            ? file.url
+            : await fileService.getFullFileUrl(file.url),
         });
       }
     }

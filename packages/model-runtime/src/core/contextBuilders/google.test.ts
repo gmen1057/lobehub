@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { Type as SchemaType } from '@google/genai';
+import { GoogleGenAI, Type as SchemaType } from '@google/genai';
 import * as imageToBase64Module from '@lobechat/utils';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -24,6 +24,48 @@ vi.mock('../../utils/imageToBase64', () => ({
 }));
 
 describe('google contextBuilders', () => {
+  it('serializes opaque audio and video as fileData in both fresh and historical turns', async () => {
+    const message: OpenAIChatMessage = {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'arckep-media://literal' },
+        { type: 'input_audio', audio_url: 'arckep-media://a', mimeType: 'audio/ogg' },
+        { type: 'video_url', video_url: { mimeType: 'video/webm', url: 'arckep-media://v' } },
+      ],
+    };
+    const bodies: any[] = [];
+    const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ candidates: [] });
+    });
+    try {
+      const sdk = new GoogleGenAI({
+        apiKey: 'test',
+        httpOptions: { baseUrl: 'http://127.0.0.1:1' },
+      });
+      for (const input of [
+        [message],
+        [message, { role: 'assistant' as const, content: 'ok' }, message],
+      ]) {
+        await sdk.models.generateContent({
+          contents: await buildGoogleMessages(input),
+          model: 'test',
+        });
+      }
+      expect(transport).toHaveBeenCalledTimes(2);
+      const expected = [
+        expect.objectContaining({ text: 'arckep-media://literal' }),
+        { fileData: { fileUri: 'arckep-media://a', mimeType: 'audio/ogg' } },
+        { fileData: { fileUri: 'arckep-media://v', mimeType: 'video/webm' } },
+      ];
+      expect(bodies[0].contents[0].parts).toEqual(expected);
+      expect(bodies[1].contents[0].parts).toEqual(expected);
+      expect(bodies[1].contents[2].parts).toEqual(expected);
+    } finally {
+      transport.mockRestore();
+    }
+  });
+
   describe('GEMINI_MAGIC_THOUGHT_SIGNATURE', () => {
     it('should use skip_thought_signature_validator for Vertex AI compatibility', () => {
       // Vertex AI only accepts `skip_thought_signature_validator`, not `context_engineering_is_the_way_to_go`

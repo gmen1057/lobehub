@@ -1,5 +1,5 @@
 import { imageUrlToBase64, videoUrlToBase64 } from '@lobechat/utils';
-import type OpenAI from 'openai';
+import OpenAI from 'openai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { OpenAIChatMessage } from '../../types';
@@ -354,6 +354,49 @@ describe('convertOpenAIMessages', () => {
 });
 
 describe('convertOpenAIResponseInputs', () => {
+  it('keeps Studio media opaque through the Responses SDK on initial and repeated turns', async () => {
+    vi.clearAllMocks();
+    const message: OpenAIChatMessage = {
+      content: [
+        { type: 'text', text: 'arckep-media://plain-text' },
+        { type: 'video_url', video_url: { url: 'arckep-media://v' } },
+        { type: 'input_audio', audio_url: 'arckep-media://a', mimeType: 'audio/wav' },
+      ],
+      role: 'user',
+    };
+    const bodies: any[] = [];
+    const client = new OpenAI({
+      apiKey: 'test',
+      baseURL: 'http://127.0.0.1:1',
+      dangerouslyAllowBrowser: true,
+      fetch: async (_, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return Response.json({ output: [] });
+      },
+    });
+
+    for (const messages of [
+      [message],
+      [message, { role: 'assistant' as const, content: 'ok' }, message],
+    ]) {
+      const input = await convertOpenAIResponseInputs(messages, {
+        forceImageBase64: true,
+        forceVideoBase64: true,
+      });
+      await client.responses.create({ input, model: 'test' });
+    }
+    const expected = [
+      { type: 'input_text', text: 'arckep-media://plain-text' },
+      { type: 'input_video_reference', execution: 'server', file_id: 'arckep-media://v' },
+      { type: 'input_audio', audio_url: 'arckep-media://a' },
+    ];
+    expect(bodies[0].input[0].content).toEqual(expected);
+    expect(bodies[1].input[0].content).toEqual(expected);
+    expect(bodies[1].input[2].content).toEqual(expected);
+    expect(imageUrlToBase64).not.toHaveBeenCalled();
+    expect(videoUrlToBase64).not.toHaveBeenCalled();
+  });
+
   it('应该正确转换普通文本消息', async () => {
     const messages: OpenAIChatMessage[] = [
       { role: 'user', content: 'Hello' },

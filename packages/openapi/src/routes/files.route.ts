@@ -68,6 +68,8 @@ app.post(
   },
 );
 
+app.post('/register-external', requireAuth, (c) => new FileController().registerExternal(c));
+
 /**
  * Get file details
  * GET /files/:id
