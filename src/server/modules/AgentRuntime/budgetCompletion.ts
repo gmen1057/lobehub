@@ -94,6 +94,7 @@ const normalStops = new Set([
   'stop',
   'STOP',
   'end_turn',
+  'stop_sequence',
   'completed',
   'tool_calls',
   'tool_use',

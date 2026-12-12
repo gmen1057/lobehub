@@ -212,7 +212,9 @@ const transformOpenAIStream = (
           return finishBudgetFrame(streamContext, reason, id, terminal);
         }
 
-        return terminal.length ? terminal : { data: chunk, id: streamContext.id, type: 'data' };
+        if (!usage) terminal.push({ data: chunk, id: streamContext.id, type: 'data' });
+        terminal.push({ data: chunk.response.status ?? 'completed', id, type: 'stop' });
+        return terminal;
       }
 
       default: {

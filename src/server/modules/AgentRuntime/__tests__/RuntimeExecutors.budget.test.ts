@@ -18,6 +18,7 @@ import {
 } from '@/server/routers/lambda/__tests__/integration/setup';
 
 import { OpenAIStream } from '../../../../../packages/model-runtime/src/core/streams/openai/openai';
+import { OpenAIResponsesStream } from '../../../../../packages/model-runtime/src/core/streams/openai/responsesStream';
 import { createRuntimeExecutors } from '../RuntimeExecutors';
 
 vi.mock('@/server/modules/ModelRuntime', () => ({ initModelRuntimeFromDB: vi.fn() }));
@@ -288,11 +289,73 @@ describe('budget termination', () => {
   });
 
   it.each([
+    ['pending', false],
+    ['lost', false],
+    ['pending', true],
+    ['lost', true],
+  ] as const)(
+    'persists completed Responses despite %s status (function_call=%s)',
+    async (status, withTool) => {
+      const text = 'Готовый ответ';
+      const name = 'lobe-activator____activateTools____builtin';
+      const events = [
+        { type: 'response.created', response: { id: 'resp_1', status: 'in_progress' } },
+        { type: 'response.output_text.delta', item_id: 'msg_1', delta: text },
+        ...(withTool
+          ? [
+              {
+                type: 'response.output_item.added',
+                item: { type: 'function_call', id: 'fc_1', call_id: 'call_1', name, arguments: '' },
+              },
+              { type: 'response.function_call_arguments.delta', item_id: 'fc_1', delta: '{}' },
+            ]
+          : []),
+        {
+          type: 'response.completed',
+          response: {
+            id: 'resp_1',
+            status: 'completed',
+            usage: { input_tokens: 1, output_tokens: 2, total_tokens: 3 },
+          },
+        },
+      ];
+      const sdk = new OpenAI({
+        apiKey: 'test',
+        fetch: async () =>
+          new Response(events.map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''), {
+            headers: { 'Content-Type': 'text/event-stream' },
+          }),
+      });
+      const { published, result } = await execute(async (callbacks) => {
+        const source = await sdk.responses.create({
+          input: 'Q',
+          model: 'gpt-6.3-astra',
+          stream: true,
+        });
+        return new Response(OpenAIResponsesStream(source, { callbacks }));
+      }, status);
+      const row = await read();
+      expect(row).toMatchObject({ content: text, error: null });
+      expect(published.at(-1)).toMatchObject({
+        type: 'stream_end',
+        data: { finalContent: text, toolsCalling: withTool ? [{ id: 'call_1' }] : [] },
+      });
+      if (withTool) {
+        expect(row.tools).toMatchObject([{ id: 'call_1' }]);
+        expect(result.newState.messages.at(-1).tool_calls).toMatchObject([
+          { function: { arguments: '{}', name }, id: 'call_1', type: 'function' },
+        ]);
+      }
+    },
+  );
+
+  it.each([
     ['stop', 'pending'],
     ['stop', 'lost'],
     ['end_turn', 'pending'],
     ['STOP', 'lost'],
-    ['completed', 'pending'],
+    ['stop_sequence', 'pending'],
+    ['stop_sequence', 'lost'],
     ['tool_calls', 'lost'],
     ['tool_use', 'pending'],
   ])('keeps normal %s and tools when status is %s', async (stopReason, status) => {
