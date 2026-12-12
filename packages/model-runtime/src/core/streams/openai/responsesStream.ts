@@ -19,7 +19,7 @@ import {
   createTokenSpeedCalculator,
   FIRST_CHUNK_ERROR_KEY,
 } from '../protocol';
-import type { OpenAIStreamOptions } from './openai';
+import { budgetReason, finishBudgetFrame, type OpenAIStreamOptions } from './openai';
 
 // The SDK union may predate server video reads. Added items can omit execution.
 const isVideoRead = (item: { type: string }) =>
@@ -207,7 +207,9 @@ const transformOpenAIStream = (
           terminal.push({ data: convertOpenAIResponseUsage(usage, payload), id, type: 'usage' });
         }
         if (chunk.type === 'response.incomplete') {
+          const reason = budgetReason(chunk.response) ?? budgetReason(chunk);
           terminal.push({ data: incomplete_details?.reason || 'incomplete', id, type: 'stop' });
+          return finishBudgetFrame(streamContext, reason, id, terminal);
         }
 
         return terminal.length ? terminal : { data: chunk, id: streamContext.id, type: 'data' };

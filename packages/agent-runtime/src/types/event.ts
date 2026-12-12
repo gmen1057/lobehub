@@ -63,6 +63,9 @@ export type FinishReason =
   | 'user_aborted' // User abort
   | 'max_steps_exceeded' // Reached maximum steps limit
   | 'max_steps_completed' // Completed after reaching max steps (forceFinish)
+  | 'budget_exhausted'
+  | 'budget_limit'
+  | 'budget_pending'
   | 'cost_limit_exceeded' // Reached cost limit
   | 'timeout' // Execution timeout
   | 'agent_decision' // Agent decided to finish

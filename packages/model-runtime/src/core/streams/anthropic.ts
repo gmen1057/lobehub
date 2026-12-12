@@ -4,6 +4,7 @@ import type { ChatCitationItem } from '@lobechat/types';
 
 import type { ChatStreamCallbacks } from '../../types';
 import { convertAnthropicUsage } from '../usageConverters';
+import { budgetReason, finishBudgetFrame } from './openai/openai';
 import type {
   ChatPayloadForTransformStream,
   StreamContext,
@@ -22,6 +23,23 @@ import {
 } from './protocol';
 
 export const transformAnthropicStream = (
+  chunk: Anthropic.MessageStreamEvent,
+  context: StreamContext,
+  payload?: ChatPayloadForTransformStream,
+) => {
+  const reason =
+    chunk.type === 'message_delta' && chunk.delta.stop_reason === 'max_tokens'
+      ? (budgetReason(chunk) ?? budgetReason(chunk.delta))
+      : undefined;
+  return finishBudgetFrame(
+    context,
+    reason,
+    context.id,
+    transformNativeAnthropic(chunk, context, payload),
+  );
+};
+
+const transformNativeAnthropic = (
   chunk: Anthropic.MessageStreamEvent,
   context: StreamContext,
   payload?: ChatPayloadForTransformStream,

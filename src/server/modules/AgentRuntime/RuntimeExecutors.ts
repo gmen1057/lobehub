@@ -95,6 +95,15 @@ import { shouldAutoAttachSpreadsheet } from '@/utils/spreadsheet';
 import { nanoid } from '@/utils/uuid';
 
 import { resolveSandboxAllowInternet, resolveServerEnabledSearch } from './arckepSearch';
+import {
+  beginBudgetRun,
+  BudgetConflict,
+  budgetContent,
+  budgetPromptMessage,
+  commitBudget,
+  resolveBudgetStop,
+  safeBudgetText,
+} from './budgetCompletion';
 import { closeInterruptedPlaceholder } from './closeInterruptedPlaceholder';
 import {
   DATA_GUARD_COMPRESSION_MODEL,
@@ -1112,7 +1121,10 @@ export const createRuntimeExecutors = (
    */
   call_llm: async (instruction, state) => {
     const { payload } = instruction as Extract<AgentInstruction, { type: 'call_llm' }>;
-    const llmPayload = payload as CallLLMPayload;
+    const llmPayload = {
+      ...payload,
+      messages: payload.messages.map(budgetPromptMessage),
+    } as CallLLMPayload;
     const { operationId, stepIndex, streamManager } = ctx;
     const events: AgentEvent[] = [];
 
@@ -1314,6 +1326,7 @@ export const createRuntimeExecutors = (
     });
 
     let partialResultOnFailure: FailedLLMPartialResult | undefined;
+    let budgetTerminal = false;
 
     try {
       type ContentPart = { text: string; type: 'text' } | { image: string; type: 'image' };
@@ -1348,11 +1361,13 @@ export const createRuntimeExecutors = (
             async (topicId) => topicModel.findById(topicId),
             async (topicId) => {
               const topic = await topicModel.findById(topicId);
-              return messageModel.query({
-                agentId: topic?.agentId ?? undefined,
-                groupId: topic?.groupId ?? undefined,
-                topicId,
-              });
+              return messageModel
+                .query({
+                  agentId: topic?.agentId ?? undefined,
+                  groupId: topic?.groupId ?? undefined,
+                  topicId,
+                })
+                .then((rows) => rows.map(budgetPromptMessage));
             },
           );
         }
@@ -1561,10 +1576,22 @@ export const createRuntimeExecutors = (
         });
       }
 
+      // Do not advertise support to old proxies, which would forward unknown
+      // headers upstream. Only admit a trusted Studio run on a locked placeholder.
+      const budgetRun = await beginBudgetRun(
+        ctx.serverDB,
+        ctx.userId,
+        state.metadata?.topicId ?? ctx.topicId,
+        assistantMessageItem.id,
+        provider,
+        model,
+        parentId,
+      );
       // Initialize ModelRuntime (read user's keyVaults from database).
       // Pass conversation ids so billing proxy can attribute charges (site cost).
       const modelRuntime = await initModelRuntimeFromDB(ctx.serverDB, ctx.userId!, provider, {
         assistantMessageId: assistantMessageItem.id,
+        ...(budgetRun ? { budgetRunId: budgetRun.runId } : {}),
         retryOwner: 'engine',
         sessionId: state.metadata?.sessionId,
         studioWebChat: state.metadata?.studioWebChat === true,
@@ -1631,7 +1658,7 @@ export const createRuntimeExecutors = (
         textBuffer = '';
 
         if (!!delta) {
-          log(`[${operationLogId}] flushTextBuffer:`, delta);
+          log(`[${operationLogId}] flushTextBuffer: %d chars`, delta.length);
 
           // Build standard Agent Runtime event
           events.push({
@@ -1660,7 +1687,7 @@ export const createRuntimeExecutors = (
         reasoningBuffer = '';
 
         if (!!delta) {
-          log(`[${operationLogId}] flushReasoningBuffer:`, delta);
+          log(`[${operationLogId}] flushReasoningBuffer: %d chars`, delta.length);
 
           events.push({
             chunk: { text: delta, type: 'reasoning' },
@@ -1698,8 +1725,15 @@ export const createRuntimeExecutors = (
         let grounding: any = null;
         let currentStepUsage: any = undefined;
         let streamStopReason: string | undefined = undefined;
+        let budgetTail = '';
         let streamError: any = undefined;
         const contentParts: ContentPart[] = [];
+        const budgetParts: ContentPart[] = [];
+        const appendBudgetText = (text: string) => {
+          const last = budgetParts.at(-1);
+          if (last?.type === 'text') last.text += text;
+          else budgetParts.push({ text, type: 'text' });
+        };
         const reasoningParts: ContentPart[] = [];
         let hasContentImages = false;
         let hasReasoningImages = false;
@@ -1830,8 +1864,15 @@ export const createRuntimeExecutors = (
 
           // Call model-runtime chat
           attemptStartedAt = Date.now();
-          const response = await modelRuntime.chat(chatPayload, {
+          const requestOptions = {
             callback: withEngineTrace(engineTrace, {
+              ...(budgetRun
+                ? {
+                    onBudgetTail: (text: string) => {
+                      budgetTail = text;
+                    },
+                  }
+                : {}),
               onCompletion: async (data) => {
                 // Capture usage (may or may not include cost)
                 if (data.usage) {
@@ -1858,6 +1899,8 @@ export const createRuntimeExecutors = (
                   resolvedToolCalls = [];
                   unresolvedToolCalls = [];
                   contentParts.length = 0;
+                  budgetParts.length = 0;
+                  budgetTail = '';
                   reasoningParts.length = 0;
                   imageList.length = 0;
                   hasContentImages = false;
@@ -1877,6 +1920,7 @@ export const createRuntimeExecutors = (
                   text.length,
                 );
                 rawContent += text;
+                if (budgetRun) appendBudgetText(text);
                 const safeText = htmlStreamGate.push(text);
                 content += safeText;
 
@@ -1964,7 +2008,7 @@ export const createRuntimeExecutors = (
                   await flushTextBuffer();
                 }
 
-                if (resolvedPayload.length > 0) {
+                if (resolvedPayload.length > 0 && !budgetRun) {
                   await streamManager.publishStreamChunk(operationId, stepIndex, {
                     chunkType: 'tools_calling',
                     toolsCalling: resolvedPayload.map((call) =>
@@ -1989,6 +2033,7 @@ export const createRuntimeExecutors = (
                   if (!text) return;
 
                   rawContent += text;
+                  if (budgetRun) appendBudgetText(text);
                   const safeText = htmlStreamGate.push(text);
                   content += safeText;
                   if (safeText) {
@@ -2014,6 +2059,7 @@ export const createRuntimeExecutors = (
 
                   const { fileId, url } = await uploadStreamImage(data.content, data.mimeType);
                   contentParts.push({ image: url, type: 'image' });
+                  if (budgetRun) budgetParts.push({ image: url, type: 'image' });
                   // Only link a file in `messages_files` when we actually
                   // uploaded to S3 (non-null fileId). If upload fell back to a
                   // data URI, no DB file row exists — inserting the nanoid
@@ -2074,10 +2120,137 @@ export const createRuntimeExecutors = (
             },
             signal: ctx.signal,
             user: ctx.userId,
-          });
+          };
 
-          // Consume stream to ensure all callbacks complete execution
-          await consumeStreamUntilDone(response, ctx.signal);
+          // An SDK can drop the extension, or throw before onCompletion.
+          // Both paths must reconcile the same run before ANY retry or repair.
+          let requestFailure: { error: unknown } | undefined;
+          try {
+            const response = await modelRuntime.chat(chatPayload, requestOptions);
+            await consumeStreamUntilDone(response, ctx.signal);
+          } catch (error) {
+            requestFailure = { error };
+          }
+          const stop =
+            budgetRun && (await resolveBudgetStop(budgetRun, ctx.userId!, streamStopReason));
+          if (budgetRun && stop) {
+            budgetTerminal = true;
+            // Freeze pending deltas before entering the transaction. Only the
+            // committed version may announce that the answer has been saved.
+            const emitted = content.slice(0, content.length - textBuffer.length);
+            const buffered = textBuffer;
+            clearAttemptBuffers();
+            if (budgetTail) {
+              rawContent += budgetTail;
+              appendBudgetText(budgetTail);
+            }
+            const text = hasContentImages
+              ? serializePartsForStorage(
+                  budgetParts.map((part) =>
+                    part.type === 'text' ? { ...part, text: safeBudgetText(part.text) } : part,
+                  ),
+                )
+              : rawContent;
+            const finishReason = stop === 'pending' ? 'budget_pending' : stop.reason;
+            let committed = false;
+            if (stop !== 'pending') {
+              try {
+                await commitBudget(
+                  ctx.serverDB,
+                  ctx.userId!,
+                  { ...budgetRun, ...stop, text },
+                  {
+                    imageIds: imageList.map((image) => image.id),
+                    multimodal: hasContentImages,
+                    usage: currentStepUsage,
+                  },
+                );
+                committed = true;
+              } catch {
+                // Studio's durable queue retries only this CAS, never the model.
+                log('[%s] budget delivery awaits reconciliation', operationLogId);
+              }
+            }
+            const { content: finalContent, notice } = budgetContent(
+              text,
+              committed && stop !== 'pending' ? stop.reason : 'pending',
+              hasContentImages,
+            );
+            textBuffer =
+              !hasContentImages && finalContent.startsWith(emitted)
+                ? finalContent.slice(emitted.length)
+                : buffered;
+            await flushTextBuffer();
+            const result = {
+              content: finalContent,
+              finishReason,
+              tool_calls: [],
+              usage: currentStepUsage,
+            };
+            const newState = structuredClone(state);
+            newState.messages.push({ content: finalContent, role: 'assistant' });
+            if (currentStepUsage) {
+              const accumulated = UsageCounter.accumulateLLM({
+                cost: newState.cost,
+                model,
+                modelUsage: currentStepUsage,
+                provider,
+                usage: newState.usage,
+              });
+              newState.usage = accumulated.usage;
+              if (accumulated.cost) newState.cost = accumulated.cost;
+            }
+            // Never publish a successful stream_end for a failed write.
+            const data = {
+              budgetNotice: notice,
+              finalContent,
+              finishReason,
+              imageList,
+              toolsCalling: [],
+              usage: currentStepUsage,
+            };
+            if (committed) {
+              events.push({ result, type: 'llm_result' });
+              await streamManager.publishStreamEvent(operationId, {
+                data,
+                stepIndex,
+                type: 'stream_end',
+              });
+            } else {
+              await streamManager.publishStreamEvent(operationId, {
+                data: {
+                  ...data,
+                  chunkType: 'status',
+                  status: { phase: 'budget_pending', state: 'started' },
+                },
+                stepIndex,
+                type: 'stream_chunk',
+              });
+            }
+            return {
+              events,
+              newState,
+              nextContext: {
+                payload: {
+                  finishReason,
+                  hasToolsCalling: false,
+                  parentMessageId: assistantMessageItem.id,
+                  result,
+                  toolsCalling: [],
+                },
+                phase: 'llm_result',
+                session: {
+                  eventCount: events.length,
+                  messageCount: newState.messages.length,
+                  sessionId: operationId,
+                  status: 'running',
+                  stepCount: state.stepCount + 1,
+                },
+                stepUsage: currentStepUsage,
+              },
+            };
+          }
+          if (requestFailure) throw requestFailure.error;
           throwIfAborted(ctx.signal);
 
           // If a stream error was captured via onError callback, throw to propagate the error
@@ -2093,6 +2266,17 @@ export const createRuntimeExecutors = (
             >;
             Object.assign(streamExecutionError, restStreamError);
             throw streamExecutionError;
+          }
+
+          // A negotiated stream may end mid-argument. Expose tool cards only
+          // after Studio confirms that this was an ordinary completion.
+          if (budgetRun && resolvedToolCalls.length > 0) {
+            await streamManager.publishStreamChunk(operationId, stepIndex, {
+              chunkType: 'tools_calling',
+              toolsCalling: resolvedToolCalls.map((call) =>
+                call.identifier === 'arckep-text-file' ? { ...call, arguments: '{}' } : call,
+              ),
+            });
           }
 
           if (grounding?.deepseek?.finish_reason === 'content_filter') {
@@ -2508,8 +2692,8 @@ export const createRuntimeExecutors = (
             !finalReasoning;
 
           try {
-            // Build metadata object
-            const metadata: Record<string, any> = {};
+            // Clear the provisional binding when a non-budget step completes.
+            const metadata: Record<string, any> = budgetRun ? { arckepBudget: null } : {};
             if (currentStepUsage && typeof currentStepUsage === 'object') {
               Object.assign(metadata, currentStepUsage);
             }
@@ -2744,6 +2928,7 @@ export const createRuntimeExecutors = (
             },
           };
         } catch (error) {
+          if (budgetTerminal) throw error;
           if (ctx.signal?.aborted) {
             clearAttemptBuffers();
             return preservePartialResponse();
@@ -2894,6 +3079,7 @@ export const createRuntimeExecutors = (
       throw new Error('LLM execution retry loop exited unexpectedly');
     } catch (error) {
       throwIfAborted(ctx.signal);
+      if (budgetTerminal || error instanceof BudgetConflict) throw error;
       const messageError = formatPersistedLLMError(error);
       // The failed assistant must keep its cause when the stream/operation has expired.
       try {
@@ -3004,11 +3190,13 @@ export const createRuntimeExecutors = (
     }
 
     try {
-      const dbMessages = await ctx.messageModel.query({
-        agentId: state.metadata?.agentId,
-        threadId: state.metadata?.threadId,
-        topicId,
-      });
+      const dbMessages = await ctx.messageModel
+        .query({
+          agentId: state.metadata?.agentId,
+          threadId: state.metadata?.threadId,
+          topicId,
+        })
+        .then((rows) => rows.map(budgetPromptMessage));
       if (ctx.signal?.aborted) return await finishInterrupted();
 
       // Preserve the entire active turn in DB (from the last persisted user message through

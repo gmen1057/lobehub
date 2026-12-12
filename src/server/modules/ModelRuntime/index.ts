@@ -372,6 +372,8 @@ export type ModelRuntimeConversationContext = {
    * billing proxy so it can store the answer if the browser never does.
    */
   assistantMessageId?: string | null;
+  /** Set only after a successful Studio preflight and a durable placeholder binding. */
+  budgetRunId?: string;
   /** The server agent loop owns retries for this LLM step; the proxy must not nest another loop. */
   retryOwner?: 'engine';
   studioWebChat?: boolean;
@@ -417,6 +419,7 @@ export const initModelRuntimeWithUserPayload = (
     sessionId: convSessionId,
     topicId: convTopicId,
     assistantMessageId: rawAssistantMessageId,
+    budgetRunId,
     retryOwner,
     studioWebChat,
     ...restParams
@@ -451,6 +454,15 @@ export const initModelRuntimeWithUserPayload = (
     if (assistantMessageId) headers['x-assistant-message-id'] = assistantMessageId;
     if (internalKey && assistantMessageId && retryOwner === 'engine') {
       headers['x-arckep-retry-owner'] = 'engine';
+      if (
+        budgetRunId &&
+        topicId &&
+        resolvedParams.baseURL === process.env[provider.toUpperCase() + '_PROXY_URL']
+      ) {
+        headers['x-arckep-budget-run-id'] = budgetRunId;
+        headers['x-arckep-budget-version'] = '1';
+        resolvedParams.maxRetries = 0;
+      }
       if (studioWebChat) headers['x-arckep-chat-source'] = 'studio';
       if (resolvedParams.maxRetries === undefined) {
         resolvedParams.maxRetries = 0;
@@ -517,6 +529,7 @@ export const initModelRuntimeFromDB = async (
       sessionId: conversation?.sessionId,
       topicId: conversation?.topicId,
       assistantMessageId: conversation?.assistantMessageId,
+      budgetRunId: conversation?.budgetRunId,
       retryOwner: conversation?.retryOwner,
       studioWebChat: conversation?.studioWebChat,
     },

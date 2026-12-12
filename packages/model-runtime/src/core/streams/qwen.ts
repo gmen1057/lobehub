@@ -7,6 +7,7 @@ import type { Stream } from 'openai/streaming';
 
 import type { ChatStreamCallbacks } from '../../types';
 import { convertOpenAIUsage } from '../usageConverters';
+import { finishBudgetChat } from './openai/openai';
 import type {
   ChatPayloadForTransformStream,
   StreamContext,
@@ -26,6 +27,11 @@ import {
 } from './protocol';
 
 export const transformQwenStream = (
+  chunk: OpenAI.ChatCompletionChunk,
+  streamContext: StreamContext = { id: '' },
+) => finishBudgetChat(chunk, streamContext, transformNativeQwen(chunk, streamContext));
+
+const transformNativeQwen = (
   chunk: OpenAI.ChatCompletionChunk,
   streamContext?: StreamContext,
 ): StreamProtocolChunk | StreamProtocolChunk[] => {

@@ -549,6 +549,16 @@ export class GeneralChatAgent implements Agent {
       }
 
       case 'llm_result': {
+        // Resolve the paid step before tool dispatch or artifact repair.
+        const { finishReason } = context.payload as { finishReason?: string };
+        if (
+          finishReason === 'budget_limit' ||
+          finishReason === 'budget_exhausted' ||
+          finishReason === 'budget_pending'
+        ) {
+          return { reason: finishReason, type: 'finish' };
+        }
+
         // LLM response received, check if it contains tool calls
         const {
           codeArtifactRepairError,
