@@ -15,6 +15,25 @@ const HEARTBEAT_MS = 15_000;
  * Handles OpenResponses API requests
  */
 export class ResponsesController extends BaseController {
+  async budgetCommit(c: Context): Promise<Response> {
+    const userId = this.getUserId(c);
+    if (!userId || this.getAuthType(c) !== 'arckep-service' || !c.req.header('X-Arckep-User-Id')) {
+      return this.error(c, 'Studio service authentication required', 403);
+    }
+    const { budgetCommitSchema, BudgetConflict, commitBudget } =
+      await import('@/server/modules/AgentRuntime/budgetCompletion');
+    const input = budgetCommitSchema.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return this.error(c, 'Invalid budget delivery', 400);
+    try {
+      await commitBudget(await this.getDatabase(), userId, input.data);
+      const { assistantMessageId, lastSeq, runId } = input.data;
+      return c.json({ assistantMessageId, lastSeq, runId, status: 'committed' });
+    } catch (error) {
+      if (error instanceof BudgetConflict) return this.error(c, 'Assistant changed', 409);
+      return this.error(c, 'Budget delivery unavailable', 503);
+    }
+  }
+
   async backgroundTurn(c: Context, action: 'prepare' | 'commit'): Promise<Response> {
     const userId = this.getUserId(c);
     if (!userId || this.getAuthType(c) !== 'arckep-service') {

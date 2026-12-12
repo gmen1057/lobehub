@@ -62,6 +62,69 @@ const processMarkdownBase64Images = (text: string): { cleanedText: string; urls:
   return { cleanedText, urls };
 };
 
+// Studio adds this only to native limit terminals. A plain length/max_tokens
+// (or the same words in model content) must keep its original meaning.
+export const budgetReason = (frame: unknown) => {
+  const reason = (frame as { arckep_budget?: { reason?: unknown } })?.arckep_budget?.reason;
+  return reason === 'budget_limit' || reason === 'budget_exhausted' ? reason : undefined;
+};
+
+const budgetTerminated = new WeakSet<StreamContext>();
+
+export function finishBudgetFrame(
+  context: StreamContext,
+  reason: ReturnType<typeof budgetReason>,
+  id: string,
+  transformed: StreamProtocolChunk | StreamProtocolChunk[],
+): StreamProtocolChunk | StreamProtocolChunk[] {
+  if (!reason && !budgetTerminated.has(context)) return transformed;
+  const chunks = [transformed].flat().filter((c) => c.type !== 'stop');
+  if (reason && !budgetTerminated.has(context) && !chunks.some((c) => c.type === 'error')) {
+    budgetTerminated.add(context);
+    chunks.push({ data: reason, id, type: 'stop' });
+  }
+  return chunks;
+}
+
+// The native OpenAI converter has several mutually exclusive early returns.
+// A budget terminal can contain the last delta, citations AND usage together.
+export function finishBudgetChat(
+  chunk: OpenAI.ChatCompletionChunk,
+  context: StreamContext,
+  transformed: StreamProtocolChunk | StreamProtocolChunk[],
+  payload?: ChatPayloadForTransformStream,
+) {
+  const choice = chunk.choices?.[0];
+  const reason = choice?.finish_reason === 'length' ? budgetReason(chunk) : undefined;
+  if (!reason) return finishBudgetFrame(context, undefined, chunk.id, transformed);
+
+  const chunks = [transformed].flat();
+  if (chunks.some((c) => c.type === 'error')) return chunks;
+  const { id, usage } = chunk;
+  const delta = choice.delta;
+  if (
+    delta?.content &&
+    typeof delta.content === 'string' &&
+    delta.role !== 'tool' &&
+    !chunks.some((c) => c.type === 'text' || c.type === 'base64_image')
+  ) {
+    chunks.push({ data: delta.content, id, type: 'text' });
+  }
+  if (!chunks.some((c) => c.type === 'grounding')) {
+    const urls = (chunk as { citations?: string[] }).citations;
+    const annotations = (delta as { annotations?: { url_citation?: ChatCitationItem }[] })
+      ?.annotations;
+    const citations =
+      annotations?.flatMap((a) => a.url_citation ?? []) ??
+      urls?.map((url) => ({ title: url, url }));
+    if (citations?.length) chunks.push({ data: { citations }, id, type: 'grounding' });
+  }
+  if (usage && !chunks.some((c) => c.type === 'usage')) {
+    chunks.push({ data: convertOpenAIUsage(usage, payload), id, type: 'usage' });
+  }
+  return finishBudgetFrame(context, reason, id, chunks);
+}
+
 const transformOpenAIStream = (
   chunk: OpenAI.ChatCompletionChunk,
   streamContext: StreamContext,
@@ -644,7 +707,12 @@ export const OpenAIStream = (
   };
 
   const transformWithProvider = (chunk: OpenAI.ChatCompletionChunk, streamContext: StreamContext) =>
-    transformOpenAIStream(chunk, streamContext, payload);
+    finishBudgetChat(
+      chunk,
+      streamContext,
+      transformOpenAIStream(chunk, streamContext, payload),
+      payload,
+    );
 
   const readableStream =
     stream instanceof ReadableStream ? stream : convertIterableToStream(stream);

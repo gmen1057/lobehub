@@ -25,6 +25,9 @@ ResponsesRoutes.post(
   },
 );
 
+ResponsesRoutes.post('/budget-commit', requireAuth, (c) =>
+  new ResponsesController().budgetCommit(c),
+);
 ResponsesRoutes.post('/prepare', requireAuth, (c) =>
   new ResponsesController().backgroundTurn(c, 'prepare'),
 );

@@ -4,6 +4,7 @@ import type { GroundingSearch } from '@lobechat/types';
 import type { ChatStreamCallbacks } from '../../../types';
 import { nanoid } from '../../../utils/uuid';
 import { convertGoogleAIUsage } from '../../usageConverters/google-ai';
+import { budgetReason, finishBudgetFrame } from '../openai/openai';
 import type {
   ChatPayloadForTransformStream,
   StreamContext,
@@ -366,7 +367,11 @@ const transformGoogleGenerativeAIStream = (
       }
       // When there is finishReason but no text content, send an empty text chunk to stop the loading animation
       return [
-        { data: '', id: context?.id, type: 'text' },
+        {
+          data: budgetReason(chunk) || budgetReason(candidate) ? text : '',
+          id: context?.id,
+          type: 'text',
+        },
         { data: candidate.finishReason, id: context?.id, type: 'stop' },
       ];
     }
@@ -385,7 +390,7 @@ const transformGoogleGenerativeAIStream = (
 };
 
 export interface GoogleAIStreamOptions {
-  callbacks?: ChatStreamCallbacks;
+  callbacks?: ChatStreamCallbacks & { onBudgetTail?: (text: string) => void };
   enableStreaming?: boolean; // Select TPS calculation method (pass false for non-streaming)
   inputStartAt?: number;
   payload?: ChatPayloadForTransformStream;
@@ -397,8 +402,32 @@ export const GoogleGenerativeAIStream = (
 ) => {
   const streamStack: StreamContext = { id: 'chat_' + nanoid() };
 
-  const transformWithPayload: typeof transformGoogleGenerativeAIStream = (chunk, ctx) =>
-    transformGoogleGenerativeAIStream(chunk, ctx, payload);
+  const transformWithPayload: typeof transformGoogleGenerativeAIStream = (chunk, ctx) => {
+    const candidate = chunk.candidates?.[0];
+    const reason =
+      candidate?.finishReason === 'MAX_TOKENS'
+        ? (budgetReason(chunk) ?? budgetReason(candidate))
+        : undefined;
+    const chunks = transformGoogleGenerativeAIStream(chunk, ctx, payload);
+    // @google/genai drops unknown top-level fields. For a terminal without
+    // usage the legacy converter emits an empty delta. Retain the missing
+    // text privately until Studio confirms the outcome of this specific run.
+    if (
+      !reason &&
+      candidate?.finishReason === 'MAX_TOKENS' &&
+      !chunk.usageMetadata &&
+      callbacks?.onBudgetTail &&
+      Array.isArray(chunks) &&
+      chunks.some((c) => c.type === 'text' && c.data === '')
+    ) {
+      const tail = candidate.content?.parts
+        ?.filter((part) => !part.thought)
+        .map((part) => part.text ?? '')
+        .join('');
+      if (tail) callbacks.onBudgetTail(tail);
+    }
+    return finishBudgetFrame(ctx, reason, ctx.id, chunks);
+  };
 
   return rawStream
     .pipeThrough(

@@ -91,7 +91,17 @@ describe('ARCKEP_STUDIO_MODEL_LISTS', () => {
         searchProvider: 'google',
       });
     }
-    expect(models?.some((model) => model.id === 'gemini-4-carbon')).toBe(true);
+    for (const id of [
+      'gemini-4-hydrogen',
+      'gemini-4-neon',
+      'gemini-4-carbon',
+      'gemini-3.8-flash',
+    ]) {
+      expect(models?.find((model) => model.id === id)?.abilities, id).toMatchObject({
+        audio: true,
+        video: true,
+      });
+    }
     expect(models?.some((model) => model.id === 'gemini-4-argon')).toBe(false);
   });
 
@@ -230,9 +240,10 @@ describe('ARCKEP_STUDIO_MODEL_LISTS', () => {
         reasoning: true,
         search: true,
         structuredOutput: true,
-        video: false,
+        video: id === 'gpt-6.3-astra',
         vision: true,
       });
+      if (id === 'gpt-6.3-astra') expect(card?.abilities).toMatchObject({ audio: true });
       expect(card?.contextWindowTokens).toBe(1_050_000);
       expect(card?.maxOutput).toBe(128_000);
       expect(card?.settings).toMatchObject({
