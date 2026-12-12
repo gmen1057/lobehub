@@ -30,7 +30,8 @@ export interface ArckepStudioReasoningSpec {
 
 export const ARCKEP_STUDIO_MODEL_COUNT = 35;
 
-export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, AIChatModelCard[]> = {
+type StudioCard = AIChatModelCard & { abilities?: { audio?: boolean } };
+export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCard[]> = {
   anthropic: [
     {
       abilities: {
@@ -197,6 +198,7 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, AIChatMod
   google: [
     {
       abilities: {
+        audio: true,
         functionCall: true,
         reasoning: true,
         search: true,
@@ -226,6 +228,7 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, AIChatMod
     },
     {
       abilities: {
+        audio: true,
         functionCall: true,
         reasoning: true,
         search: true,
@@ -255,6 +258,7 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, AIChatMod
     },
     {
       abilities: {
+        audio: true,
         functionCall: true,
         reasoning: true,
         search: true,
@@ -284,6 +288,7 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, AIChatMod
     },
     {
       abilities: {
+        audio: true,
         functionCall: true,
         reasoning: true,
         search: true,
@@ -399,11 +404,12 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, AIChatMod
     },
     {
       abilities: {
+        audio: true,
         functionCall: true,
         reasoning: true,
         search: true,
         structuredOutput: true,
-        video: false,
+        video: true,
         vision: true,
       },
       contextWindowTokens: 1_050_000,

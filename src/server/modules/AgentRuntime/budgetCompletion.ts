@@ -69,6 +69,7 @@ export async function beginBudgetRun(
   provider: string,
   model: string,
   parentId?: string,
+  previousRunId?: string,
 ) {
   if (!db || !userId || !process.env.LOBECHAT_BACKEND_KEY) return;
   const proxy = process.env[provider.toUpperCase() + '_PROXY_URL'];
@@ -77,16 +78,41 @@ export async function beginBudgetRun(
   if (!parsed.success) return;
   const run = parsed.data;
   if ((await status(run, userId))?.status !== 'untracked') return;
-  await bindBudgetRun(db, userId, run, model, parentId);
+  try {
+    await bindBudgetRun(db, userId, run, model, parentId, previousRunId);
+  } catch (error) {
+    console.warn(
+      '[budget] Cannot bind assistant, using legacy mode',
+      error instanceof BudgetConflict ? 'conflict' : 'database error',
+    );
+    return;
+  }
   return run;
 }
 
-export async function resolveBudgetStop(run: Run, userId: string, stopReason?: string) {
+const normalStops = new Set([
+  'stop',
+  'STOP',
+  'end_turn',
+  'completed',
+  'tool_calls',
+  'tool_use',
+  'function_call',
+]);
+
+export async function resolveBudgetStop(
+  run: Run,
+  userId: string,
+  stream: { failed: boolean; signal?: AbortSignal; stopReason?: string },
+) {
   const result = await status(run, userId);
   const authoritative = reasonSchema.safeParse(result?.status);
-  const marker = reasonSchema.safeParse(stopReason);
-  const reason = authoritative.data ?? marker.data;
-  if (reason) return { lastSeq: result?.last_seq ?? 0, reason };
+  if (authoritative.data) return { lastSeq: result?.last_seq ?? 0, reason: authoritative.data };
+  // Check after the lookup: the user can cancel while Studio is responding.
+  if (stream.signal?.aborted) return;
+  const marker = reasonSchema.safeParse(stream.stopReason);
+  if (marker.data) return { lastSeq: result?.last_seq ?? 0, reason: marker.data };
+  if (!stream.failed && normalStops.has(stream.stopReason ?? '')) return;
   if (!result || result.status === 'pending') return 'pending';
 }
 
@@ -96,6 +122,7 @@ const bindingSchema = z.object({
   digest: z.string(),
   lastSeq: z.number().optional(),
   model: z.string(),
+  orphanedAt: z.number().optional(),
   parentId: z.string(),
   runId: z.string(),
   suffixLength: z.number().int().nonnegative().optional(),
@@ -132,12 +159,24 @@ export async function bindBudgetRun(
   run: Run,
   model: string,
   expectedParentId?: string,
+  previousRunId?: string,
 ) {
   await db.transaction(async (tx) => {
     const { row, metadata, parentId } = await lockAssistant(tx, userId, run);
+    // A retry may replace only its own unchanged, still empty placeholder.
+    const previous = bindingSchema.safeParse(metadata.arckepBudget).data;
+    const canBind = previousRunId
+      ? previous?.runId === previousRunId &&
+        previous.lastSeq === undefined &&
+        previous.parentId === parentId &&
+        previous.topicId === run.topicId &&
+        previous.model === model &&
+        previous.version === row.updatedAt.getTime() &&
+        previous.digest === digest(row.content ?? '')
+      : !metadata.arckepBudget;
     if (
       (expectedParentId && parentId !== expectedParentId) ||
-      metadata.arckepBudget ||
+      !canBind ||
       metadata.finishReason ||
       metadata.usageReported ||
       row.error ||
@@ -174,13 +213,15 @@ export async function bindBudgetRun(
   });
 }
 
-export const safeBudgetText = (text: string) =>
-  /<\/?(?:[a-z][\w:-]*|!doctype)\b/i.test(text)
-    ? text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-    : text;
-
 function separateNotice(text: string) {
   if (/^\s*(?:\[|\{)/.test(text)) return true;
+  // Keep the original bytes, including code. Never append a service footer
+  // inside a truncated artifact where it could become part of its payload.
+  let artifactOpen = false;
+  for (const [tag] of text.matchAll(/<lobeArtifact\b|<\/lobeArtifact\s*>/gi)) {
+    artifactOpen = tag[1] !== '/';
+  }
+  if (artifactOpen) return true;
   let fence = '';
   for (const line of text.split('\n')) {
     const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
@@ -192,18 +233,17 @@ function separateNotice(text: string) {
 }
 
 export function budgetContent(text: string, reason: Reason | 'pending', multimodal = false) {
-  const body = multimodal ? text : safeBudgetText(text);
   const notice =
     reason === 'pending'
       ? 'Сохраняем ответ.'
-      : !body.trim()
+      : !text.trim()
         ? 'Модель исчерпала лимит расходов до начала ответа.'
         : reason === 'budget_limit'
           ? 'Ответ дошёл до лимита расходов на этот запрос. Сохранили готовую часть.'
           : 'На продолжение не хватило средств. Сохранили готовую часть ответа.';
-  const separate = multimodal || separateNotice(body) || body !== text;
-  const suffix = separate ? '' : (body ? '\n\n---\n\n' : '') + notice;
-  return { content: body + suffix, notice: separate ? notice : undefined, suffix };
+  const separate = multimodal || separateNotice(text);
+  const suffix = separate ? '' : (text ? '\n\n---\n\n' : '') + notice;
+  return { content: text + suffix, notice: separate ? notice : undefined, suffix };
 }
 
 // Never identify a service footer by matching a phrase written by the model.
@@ -243,14 +283,21 @@ export async function commitBudget(
   return db.transaction(async (tx) => {
     const { row, metadata, parentId } = await lockAssistant(tx, userId, input);
     const binding = bindingSchema.safeParse(metadata.arckepBudget).data;
+    if (!binding) throw new BudgetConflict();
     const existing = row.content ?? '';
+    const error = row.error as { body?: { code?: string; reason?: string } } | null;
+    const reaped =
+      binding.orphanedAt === row.updatedAt.getTime() &&
+      binding.lastSeq === undefined &&
+      row.content === '' &&
+      error?.body?.code === 'ProviderStreamInterrupted' &&
+      error.body.reason === 'orphan_loading_placeholder';
     if (
-      !binding ||
       binding.runId !== input.runId ||
       binding.parentId !== parentId ||
       binding.topicId !== input.topicId ||
-      binding.version !== row.updatedAt.getTime() ||
-      binding.digest !== digest(existing) ||
+      (!reaped && (row.error || binding.version !== row.updatedAt.getTime())) ||
+      binding.digest !== digest(reaped ? LOADING_FLAT : existing) ||
       row.editorData ||
       row.tools
     )
@@ -283,6 +330,7 @@ export async function commitBudget(
             ...binding,
             digest: digest(content),
             lastSeq: input.lastSeq,
+            orphanedAt: undefined,
             suffixLength: suffix.length,
             version: updatedAt.getTime(),
           },

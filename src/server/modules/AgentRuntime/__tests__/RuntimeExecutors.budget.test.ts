@@ -44,6 +44,7 @@ async function execute(
   run: (callbacks: any) => Promise<Response>,
   status: string,
   history: unknown[] = [],
+  options: { attempts?: number; bindingFailed?: boolean; signal?: AbortSignal } = {},
 ) {
   const state = AgentRuntime.createInitialState({
     operationId: 'op',
@@ -52,16 +53,21 @@ async function execute(
   });
   const chat = vi.fn(async (_payload, options) => run(options.callback));
   vi.mocked(initModelRuntimeFromDB).mockResolvedValue({ chat } as any);
+  const admitted = new Set<string>();
   const fetchStatus = vi.fn(async (url: URL) => {
     const runId = url.searchParams.get('run_id');
     expect(url.searchParams.get('assistant_message_id')).toBe(assistantMessageId);
     expect(url.searchParams.get('topic_id')).toBe(topicId);
     if (status === 'legacy') return new Response('', { status: 404 });
-    if (chat.mock.calls.length && status === 'lost') throw new Error('connection lost');
+    if (runId && !admitted.has(runId)) {
+      admitted.add(runId);
+      return Response.json({ run_id: runId, status: 'untracked' });
+    }
+    if (status === 'lost') throw new Error('connection lost');
     return Response.json({
       last_seq: 3,
       run_id: runId,
-      status: chat.mock.calls.length ? status : 'untracked',
+      status: chat.mock.calls.length === 1 && options.attempts === 2 ? 'completed' : status,
     });
   });
   vi.stubGlobal('fetch', fetchStatus);
@@ -71,11 +77,12 @@ async function execute(
     messageModel: new MessageModel(db, userId),
     operationId: 'op',
     serverDB: db,
+    signal: options.signal,
     stepIndex: 0,
     streamManager: {
       publishStreamChunk: vi.fn(),
       publishStreamEvent: async (_op: string, event: any) => {
-        if (event.type === 'stream_end' && status !== 'legacy')
+        if (event.type === 'stream_end' && event.data.finishReason?.startsWith('budget_'))
           expect((await read()).content).toBe(event.data.finalContent);
         published.push(event);
       },
@@ -97,14 +104,23 @@ async function execute(
     },
     state,
   );
-  expect(chat).toHaveBeenCalledOnce();
+  const attempts = options.attempts ?? 1;
+  expect(chat).toHaveBeenCalledTimes(attempts);
   expect(ctx.toolExecutionService.executeTool).not.toHaveBeenCalled();
-  const options = vi.mocked(initModelRuntimeFromDB).mock.calls.at(-1)![3];
-  if (status !== 'legacy') {
-    expect(fetchStatus).toHaveBeenCalledTimes(2);
-    expect(options?.budgetRunId).toBe(fetchStatus.mock.calls[1][0].searchParams.get('run_id'));
-  } else expect(options?.budgetRunId).toBeUndefined();
-  return { chat, published, result };
+  const runIds = vi
+    .mocked(initModelRuntimeFromDB)
+    .mock.calls.slice(-attempts)
+    .map((call) => call[3]?.budgetRunId);
+  if (status !== 'legacy' && !options.bindingFailed) {
+    expect(fetchStatus).toHaveBeenCalledTimes(2 * attempts);
+    expect(runIds).toEqual([...admitted]);
+    for (const [i, runId] of runIds.entries())
+      expect(fetchStatus.mock.calls[2 * i + 1][0].searchParams.get('run_id')).toBe(runId);
+  } else {
+    expect(fetchStatus).toHaveBeenCalledOnce();
+    expect(runIds).toEqual([undefined]);
+  }
+  return { chat, published, result, runIds, streamChunks: ctx.streamManager.publishStreamChunk };
 }
 
 describe('budget termination', () => {
@@ -207,8 +223,8 @@ describe('budget termination', () => {
         tools: null,
       });
       if (text) {
-        expect(row.content).toContain('&lt;lobeArtifact');
-        expect(row.content).not.toContain('<script>');
+        expect(row.content).toBe(text);
+        expect(row.metadata).toMatchObject({ budgetNotice: expect.stringContaining('лимита') });
       } else expect(row.content).toBe('Модель исчерпала лимит расходов до начала ответа.');
       expect(result.nextContext.payload).toMatchObject({
         hasToolsCalling: false,
@@ -256,6 +272,145 @@ describe('budget termination', () => {
     expect((await read()).content).toBe('edit');
     expect(published.at(-1).type).toBe('stream_chunk');
     expect(result.newState.messages.at(-1).content).toContain('Сохраняем ответ.');
+  });
+
+  it.each(['lost', 'pending'])('persists a full plain reply despite %s status', async (status) => {
+    const { published } = await execute(async (cb) => {
+      await cb.onText('Готовый ответ');
+      await cb.onCompletion({ stopReason: 'stop' });
+      return new Response('');
+    }, status);
+    expect(await read()).toMatchObject({ content: 'Готовый ответ', error: null });
+    expect(published.at(-1)).toMatchObject({
+      data: { finalContent: 'Готовый ответ' },
+      type: 'stream_end',
+    });
+  });
+
+  it.each([
+    ['stop', 'pending'],
+    ['stop', 'lost'],
+    ['end_turn', 'pending'],
+    ['STOP', 'lost'],
+    ['completed', 'pending'],
+    ['tool_calls', 'lost'],
+    ['tool_use', 'pending'],
+  ])('keeps normal %s and tools when status is %s', async (stopReason, status) => {
+    const call = {
+      function: { arguments: '{}', name: 'lobe-activator____activateTools____builtin' },
+      id: 'tool-1',
+      type: 'function',
+    };
+    const { published, result, streamChunks } = await execute(async (cb) => {
+      await cb.onText('Полный ответ');
+      await cb.onToolsCalling({ toolsCalling: [call] });
+      await cb.onCompletion({ stopReason });
+      return new Response('');
+    }, status);
+    expect(await read()).toMatchObject({ content: 'Полный ответ', tools: [{ id: call.id }] });
+    expect(published.at(-1).type).toBe('stream_end');
+    expect(streamChunks).toHaveBeenCalledWith(
+      'op',
+      0,
+      expect.objectContaining({ chunkType: 'tools_calling' }),
+    );
+    expect(result.newState.messages.at(-1).tool_calls).toEqual([call]);
+  });
+
+  it.each(['length', 'max_tokens', 'MAX_TOKENS', 'incomplete', undefined, 'error', 'broken'])(
+    'holds an ambiguous %s until delivery',
+    async (end) => {
+      const { published, result } = await execute(async (cb) => {
+        await cb.onText('Часть');
+        await cb.onCompletion({ stopReason: end === 'error' || end === 'broken' ? 'stop' : end });
+        if (end === 'error') await cb.onError({ message: 'interrupted' });
+        if (end === 'broken') throw new Error('ECONNRESET');
+        return new Response('');
+      }, 'pending');
+      expect(result.nextContext.payload.finishReason).toBe('budget_pending');
+      expect(published.map((event) => event.type)).not.toContain('stream_end');
+      expect((await read()).content).toBe('...');
+    },
+  );
+
+  it.each(['pending', 'lost', 'budget_limit', 'budget_exhausted'])(
+    'preserves a user stop unless Studio confirms a budget terminal (%s)',
+    async (status) => {
+      const controller = new AbortController();
+      const { result } = await execute(
+        async (cb) => {
+          await cb.onText('Частичный ответ до стопа');
+          if (status === 'lost') await cb.onCompletion({ stopReason: 'budget_limit' });
+          controller.abort();
+          throw new Error('aborted');
+        },
+        status,
+        [],
+        { signal: controller.signal },
+      );
+      const row = await read();
+      if (status.startsWith('budget_')) {
+        expect(row.metadata).toMatchObject({ finishReason: status });
+        expect(result.nextContext.payload.finishReason).toBe(status);
+      } else {
+        expect(row).toMatchObject({
+          content: 'Частичный ответ до стопа',
+          error: null,
+          metadata: { finishReason: 'interrupted' },
+        });
+        expect(result.newState.interruption.reason).toBe('user_cancelled');
+      }
+    },
+  );
+
+  it.each(['conflict', 'database error'])(
+    'falls back without budget headers on %s',
+    async (error) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        if (error === 'conflict') {
+          await db
+            .update(messages)
+            .set({ metadata: { usageReported: true } })
+            .where(eq(messages.id, assistantMessageId));
+        } else vi.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('db unavailable'));
+        await execute(
+          async (cb) => {
+            await cb.onText('Обычный ответ');
+            await cb.onCompletion({ stopReason: 'stop' });
+            return new Response('');
+          },
+          'pending',
+          [],
+          { bindingFailed: true },
+        );
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('legacy'), error);
+        expect((await read()).content).toBe('Обычный ответ');
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
+  it('binds a fresh run for a safe retry on the same assistant', async () => {
+    let attempt = 0;
+    const { runIds } = await execute(
+      async (cb) => {
+        if (++attempt === 1)
+          throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+        await cb.onText('Вторая попытка');
+        await cb.onCompletion({ stopReason: 'length' });
+        return new Response('');
+      },
+      'budget_limit',
+      [],
+      { attempts: 2 },
+    );
+    expect(runIds[1]).not.toBe(runIds[0]);
+    expect(await read()).toMatchObject({
+      content: expect.stringContaining('Вторая попытка'),
+      metadata: { arckepBudget: { runId: runIds[1] }, finishReason: 'budget_limit' },
+    });
   });
 
   it('keeps legacy length and untrusted model words ordinary', async () => {

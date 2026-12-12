@@ -97,12 +97,10 @@ import { nanoid } from '@/utils/uuid';
 import { resolveSandboxAllowInternet, resolveServerEnabledSearch } from './arckepSearch';
 import {
   beginBudgetRun,
-  BudgetConflict,
   budgetContent,
   budgetPromptMessage,
   commitBudget,
   resolveBudgetStop,
-  safeBudgetText,
 } from './budgetCompletion';
 import { closeInterruptedPlaceholder } from './closeInterruptedPlaceholder';
 import {
@@ -1578,25 +1576,30 @@ export const createRuntimeExecutors = (
 
       // Do not advertise support to old proxies, which would forward unknown
       // headers upstream. Only admit a trusted Studio run on a locked placeholder.
-      const budgetRun = await beginBudgetRun(
-        ctx.serverDB,
-        ctx.userId,
-        state.metadata?.topicId ?? ctx.topicId,
-        assistantMessageItem.id,
-        provider,
-        model,
-        parentId,
-      );
-      // Initialize ModelRuntime (read user's keyVaults from database).
-      // Pass conversation ids so billing proxy can attribute charges (site cost).
-      const modelRuntime = await initModelRuntimeFromDB(ctx.serverDB, ctx.userId!, provider, {
-        assistantMessageId: assistantMessageItem.id,
-        ...(budgetRun ? { budgetRunId: budgetRun.runId } : {}),
-        retryOwner: 'engine',
-        sessionId: state.metadata?.sessionId,
-        studioWebChat: state.metadata?.studioWebChat === true,
-        topicId: state.metadata?.topicId ?? ctx.topicId,
-      });
+      const startAttempt = async (previousRunId?: string) => {
+        const topicId = state.metadata?.topicId ?? ctx.topicId;
+        const budgetRun = await beginBudgetRun(
+          ctx.serverDB,
+          ctx.userId,
+          topicId,
+          assistantMessageItem.id,
+          provider,
+          model,
+          parentId,
+          previousRunId,
+        );
+        const modelRuntime = await initModelRuntimeFromDB(ctx.serverDB, ctx.userId!, provider, {
+          assistantMessageId: assistantMessageItem.id,
+          ...(budgetRun ? { budgetRunId: budgetRun.runId } : {}),
+          retryOwner: 'engine',
+          sessionId: state.metadata?.sessionId,
+          studioWebChat: state.metadata?.studioWebChat === true,
+          topicId,
+        });
+        return { budgetRun, modelRuntime };
+      };
+      let runtime = await startAttempt();
+      const hadBinding = Boolean(runtime.budgetRun);
 
       // Construct ChatStreamPayload
       const stream = ctx.stream ?? true;
@@ -1713,6 +1716,12 @@ export const createRuntimeExecutors = (
       let recoveredInput = false;
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        // Headers are fixed at SDK initialization. Never replay a negotiated
+        // run id, even on the prompt-reduction retry.
+        if (attempt > 1 && runtime.budgetRun) {
+          runtime = await startAttempt(runtime.budgetRun.runId);
+        }
+        const { budgetRun, modelRuntime } = runtime;
         let content = '';
         let rawContent = '';
         let toolsCalling: ChatToolPayload[] = [];
@@ -2132,7 +2141,12 @@ export const createRuntimeExecutors = (
             requestFailure = { error };
           }
           const stop =
-            budgetRun && (await resolveBudgetStop(budgetRun, ctx.userId!, streamStopReason));
+            budgetRun &&
+            (await resolveBudgetStop(budgetRun, ctx.userId!, {
+              failed: Boolean(requestFailure || streamError),
+              signal: ctx.signal,
+              stopReason: streamStopReason,
+            }));
           if (budgetRun && stop) {
             budgetTerminal = true;
             // Freeze pending deltas before entering the transaction. Only the
@@ -2144,13 +2158,7 @@ export const createRuntimeExecutors = (
               rawContent += budgetTail;
               appendBudgetText(budgetTail);
             }
-            const text = hasContentImages
-              ? serializePartsForStorage(
-                  budgetParts.map((part) =>
-                    part.type === 'text' ? { ...part, text: safeBudgetText(part.text) } : part,
-                  ),
-                )
-              : rawContent;
+            const text = hasContentImages ? serializePartsForStorage(budgetParts) : rawContent;
             const finishReason = stop === 'pending' ? 'budget_pending' : stop.reason;
             let committed = false;
             if (stop !== 'pending') {
@@ -2693,7 +2701,7 @@ export const createRuntimeExecutors = (
 
           try {
             // Clear the provisional binding when a non-budget step completes.
-            const metadata: Record<string, any> = budgetRun ? { arckepBudget: null } : {};
+            const metadata: Record<string, any> = hadBinding ? { arckepBudget: null } : {};
             if (currentStepUsage && typeof currentStepUsage === 'object') {
               Object.assign(metadata, currentStepUsage);
             }
@@ -3079,7 +3087,7 @@ export const createRuntimeExecutors = (
       throw new Error('LLM execution retry loop exited unexpectedly');
     } catch (error) {
       throwIfAborted(ctx.signal);
-      if (budgetTerminal || error instanceof BudgetConflict) throw error;
+      if (budgetTerminal) throw error;
       const messageError = formatPersistedLLMError(error);
       // The failed assistant must keep its cause when the stream/operation has expired.
       try {

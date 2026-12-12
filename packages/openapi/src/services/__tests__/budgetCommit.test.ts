@@ -13,6 +13,12 @@ import {
   commitBudget,
 } from '@/server/modules/AgentRuntime/budgetCompletion';
 import { createTestUser } from '@/server/routers/lambda/__tests__/integration/setup';
+import {
+  BUDGET_DELIVERY_GRACE_MS,
+  findOrphanPlaceholderIdsInTopic,
+  markOrphanPlaceholdersInDB,
+  ORPHAN_PLACEHOLDER_ERROR,
+} from '@/server/services/agentRuntime/orphanPlaceholders';
 
 import { userAuthMiddleware } from '../../middleware/auth';
 import routes from '../../routes/responses.route';
@@ -169,13 +175,79 @@ describe('Studio ordinary budget delivery', () => {
     expect(await read()).toBeUndefined();
   });
 
-  it.each(['~~~ts\nconst x', '{"key":"value'])(
-    'keeps the notice outside structured content',
-    async (text) => {
-      expect((await deliver(body(text))).status).toBe(200);
+  it('protects a pending delivery from both orphan selection and stale candidate ids', async () => {
+    const row = await read();
+    const nowMs = row.updatedAt.getTime() + 29 * 60 * 1000;
+    const params = { db, nowMs, topicId: run.topicId, userId };
+    expect(await findOrphanPlaceholderIdsInTopic(params)).toEqual([]);
+    expect(await markOrphanPlaceholdersInDB({ ...params, candidateIds: [row.id] })).toEqual([]);
+    expect(await read()).toEqual(row);
+    expect((await deliver()).status).toBe(200);
+    expect(budgetPromptMessage(await read()).content).toBe(body().text);
+  });
+
+  it.each(['none', 'before', 'after'])(
+    'recovers only a pristine reaped binding (edit %s)',
+    async (edit) => {
       const row = await read();
-      expect(row.content).toBe(text);
-      expect(row.metadata).toMatchObject({ budgetNotice: expect.stringContaining('лимита') });
+      const nowMs = row.updatedAt.getTime() + BUDGET_DELIVERY_GRACE_MS + 60_000;
+      const touch = (ms: number) =>
+        db
+          .update(messages)
+          .set({ updatedAt: new Date(ms) })
+          .where(eq(messages.id, row.id));
+      if (edit === 'before') await touch(row.updatedAt.getTime() + 1);
+      const params = { db, nowMs, topicId: run.topicId, userId };
+      const candidateIds = await findOrphanPlaceholderIdsInTopic(params);
+      expect(candidateIds).toEqual([row.id]);
+      expect(await markOrphanPlaceholdersInDB({ ...params, candidateIds })).toEqual([row.id]);
+      expect(await read()).toMatchObject({ content: '', error: ORPHAN_PLACEHOLDER_ERROR });
+      if (edit === 'after') await touch(nowMs + 1);
+      expect((await deliver({ ...body(), runId: randomUUID() })).status).toBe(409);
+      if (edit !== 'none') {
+        expect((await deliver()).status).toBe(409);
+        expect((await read()).content).toBe('');
+        return;
+      }
+      expect((await deliver()).status).toBe(200);
+      const delivered = await read();
+      expect(delivered.error).toBeNull();
+      expect(budgetPromptMessage(delivered).content).toBe(body().text);
+      expect((await deliver()).status).toBe(200);
+      expect(await read()).toEqual(delivered);
     },
   );
+
+  it('rejects a late first attempt after rebinding to another run', async () => {
+    const next = { ...run, runId: randomUUID() };
+    await expect(bindBudgetRun(db, userId, next, 'model', undefined, randomUUID())).rejects.toThrow(
+      BudgetConflict,
+    );
+    await bindBudgetRun(db, userId, next, 'model', undefined, run.runId);
+    expect((await deliver()).status).toBe(409);
+    expect((await deliver({ ...body(), ...next })).status).toBe(200);
+  });
+
+  it('preserves source text inside and outside code blocks and closed artifacts', async () => {
+    const code = '#include <stdio.h>\nArray<string> a; i<n; i < n && j > 0';
+    const text = [code, '```cpp', code, '```', '<lobeArtifact>ok</lobeArtifact>'].join('\n');
+    expect((await deliver(body(text))).status).toBe(200);
+    const row = await read();
+    expect(row.content).toBe(
+      text + '\n\n---\n\nОтвет дошёл до лимита расходов на этот запрос. Сохранили готовую часть.',
+    );
+    expect(budgetPromptMessage(row).content).toBe(text);
+    expect(row.metadata).not.toHaveProperty('budgetNotice');
+  });
+
+  it.each([
+    '~~~ts\nconst x',
+    '{"key":"value',
+    '<lobeArtifact>ok</lobeArtifact>\n<lobeArtifact type="text/html"><html>',
+  ])('keeps the notice outside structured content', async (text) => {
+    expect((await deliver(body(text))).status).toBe(200);
+    const row = await read();
+    expect(row.content).toBe(text);
+    expect(row.metadata).toMatchObject({ budgetNotice: expect.stringContaining('лимита') });
+  });
 });

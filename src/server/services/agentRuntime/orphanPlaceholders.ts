@@ -1,6 +1,6 @@
 import { LOADING_FLAT } from '@lobechat/const';
 import type { ChatMessageError } from '@lobechat/types';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 
 import { messages } from '@/database/schemas';
 import type { LobeChatDatabase } from '@/database/type';
@@ -11,6 +11,7 @@ import type {
 
 /** Minimum age (2 minutes) before an unowned `LOADING_FLAT` row can be reaped as an orphan. */
 export const ORPHAN_LOADING_MIN_AGE_MS = 2 * 60 * 1000;
+export const BUDGET_DELIVERY_GRACE_MS = 30 * 60 * 1000;
 
 /** Persisted error recorded on orphaned `LOADING_FLAT` placeholders after a crash/unclean stop. */
 export const ORPHAN_PLACEHOLDER_ERROR: ChatMessageError = {
@@ -96,6 +97,8 @@ export const isStaleOrphanLoadingCandidate = (
   if (!Number.isFinite(rowMs)) return false;
 
   const nowMs = options?.nowMs ?? Date.now();
+  const binding = (row.metadata as { arckepBudget?: { runId?: string } } | null)?.arckepBudget;
+  if (binding?.runId && nowMs - rowMs <= BUDGET_DELIVERY_GRACE_MS) return false;
   const minAgeMs = options?.minAgeMs ?? ORPHAN_LOADING_MIN_AGE_MS;
   return nowMs - rowMs > minAgeMs;
 };
@@ -171,6 +174,8 @@ export const markOrphanPlaceholdersInDB = async (params: {
   if (!userId || candidateIds.length === 0) return [];
 
   const updatedAt = new Date(params.nowMs ?? Date.now());
+  const budget = sql`${messages.metadata}->'arckepBudget'`;
+  const graceCutoff = new Date(updatedAt.getTime() - BUDGET_DELIVERY_GRACE_MS);
   const reapedIds: string[] = [];
 
   for (const candidateId of candidateIds) {
@@ -179,6 +184,12 @@ export const markOrphanPlaceholdersInDB = async (params: {
       .set({
         content: '',
         error,
+        // Stamp only a pristine binding. A later delivery can prove that
+        // cleanup was the sole writer since the placeholder was bound.
+        metadata: sql`CASE
+          WHEN ${budget}->>'version' = (extract(epoch FROM ${messages.updatedAt}) * 1000)::bigint::text
+          THEN jsonb_set(${messages.metadata}, '{arckepBudget,orphanedAt}', to_jsonb(${updatedAt.getTime()}::bigint))
+          ELSE ${messages.metadata} END`,
         updatedAt,
       })
       .where(
@@ -187,6 +198,8 @@ export const markOrphanPlaceholdersInDB = async (params: {
           eq(messages.userId, userId),
           eq(messages.content, LOADING_FLAT),
           isNull(messages.error),
+          // Recheck even for preselected ids: a retry may have rebound the row.
+          or(sql`${budget}->>'runId' IS NULL`, lt(messages.updatedAt, graceCutoff)),
         ),
       )
       .returning({ id: messages.id });
