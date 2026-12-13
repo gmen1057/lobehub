@@ -138,6 +138,7 @@ export interface AuthConfig {
 
 interface HttpMCPClientParams {
   auth?: AuthConfig;
+  disableStandaloneSse?: boolean;
   headers?: Record<string, string>;
   name: string;
   type: 'http';

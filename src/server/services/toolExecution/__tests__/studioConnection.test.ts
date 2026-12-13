@@ -62,6 +62,7 @@ describe('withUserConnectionParams — подключения студии (F6)'
       context,
     );
     expect(result).toEqual({
+      disableStandaloneSse: true,
       headers: { 'Authorization': 'Bearer internal-secret', 'X-Arckep-User': '15' },
       type: 'http',
       url: 'http://127.0.0.1:8422/mcp',
@@ -85,6 +86,7 @@ describe('withUserConnectionParams — подключения студии (F6)'
   it('обычные подключения как раньше: настройки человека в заголовки, без Authorization', async () => {
     process.env.ARCKEP_INTERNAL_TOKEN = 'internal-secret';
     const result = await params('mcp-arckep-postgres');
+    expect(result.disableStandaloneSse).toBeUndefined();
     expect(result.headers).toEqual({
       'X-Arckep-User': '15',
       'X-MCP-Host': 'db.local',
