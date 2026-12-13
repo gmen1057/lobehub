@@ -73,6 +73,13 @@ describe('attachments of one studio message', () => {
     ]);
     expect(message.fileList[0].name).toBe('doc.pdf');
     expect(message.content).toBe(text);
+    // Stored groups allow a future edit, but do not change plain messages sent to the model.
+    const plain = await processMessage({
+      ...message,
+      content: 'Сравни файлы',
+    } as unknown as UIChatMessage);
+    expect(JSON.stringify(plain)).not.toMatch(/@(Фото|Файл|Аудио|Видео)/);
+    expect(JSON.stringify(plain)).toContain('doc.pdf');
   });
 
   it('keeps plain text unchanged and identifies parsed documents separately', async () => {

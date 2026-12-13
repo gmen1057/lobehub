@@ -308,7 +308,11 @@ export class MessageContentProcessor extends BaseProcessor {
     // Only bind labels on the provider copy. Names and URLs never become lookup keys.
     const tags = new Map<string, string>();
     const groups = message.metadata?.studioFiles;
-    if (Array.isArray(groups)) {
+    if (
+      Array.isArray(groups) &&
+      typeof message.content === 'string' &&
+      /(?<![\p{L}\p{N}_.@])@(?:Фото|Видео|Аудио|Файл)\d+(?![\p{L}\p{N}_])/u.test(message.content)
+    ) {
       for (const group of groups) {
         if (!/^@(?:Фото|Видео|Аудио|Файл)\d+$/.test(group?.tag) || !Array.isArray(group.ids))
           continue;

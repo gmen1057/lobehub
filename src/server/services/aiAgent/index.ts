@@ -1305,7 +1305,7 @@ export class AiAgentService {
     const mentioned = /(?<![\p{L}\p{N}_.@])@(?:Фото|Видео|Аудио|Файл)\d+(?![\p{L}\p{N}_])/u.test(
       prompt,
     );
-    const studioFiles: { ids: string[]; source?: string; tag: string }[] = [];
+    const studioFiles: { ids: string[]; name?: string; source?: string; tag: string }[] = [];
     const counts = { Аудио: 0, Видео: 0, Файл: 0, Фото: 0 };
     // arckep (19.10.2026): описание макета PDF — только в сообщение для модели (в памяти), в базу не пишется
     const pdfLayouts: LayoutInfo[] = [];
@@ -1336,6 +1336,7 @@ export class AiAgentService {
         const mimeType = file.mimeType || (file.name ? mime.getType(file.name) : null) || undefined;
         const firstPart = fileIds.length;
         let source: string | undefined;
+        let sourceName: string | undefined;
         let image = false;
         try {
           // arckep (chat-next-redesign, E1): файл пользователя из REST — без повторной загрузки
@@ -1409,6 +1410,7 @@ export class AiAgentService {
             const own = await this.findOwnFileByUrl(fileService, file.url);
             if (own) {
               source = own.id;
+              sourceName = own.name || file.name || 'image';
               attachmentRefs.push({
                 height: result.source?.height,
                 mime: own.fileType ?? mimeType,
@@ -1470,7 +1472,8 @@ export class AiAgentService {
           if (mentioned) throw error;
           log('execAgent: failed to ingest file %s: %O', file.name || file.url, error);
         } finally {
-          if (mentioned) {
+          // Editing a plain message can introduce its first mention after a reload.
+          if (fileIds.length > firstPart) {
             const kind = image
               ? 'Фото'
               : mimeType?.startsWith('audio/')
@@ -1480,6 +1483,7 @@ export class AiAgentService {
                   : 'Файл';
             studioFiles.push({
               ids: fileIds.slice(firstPart),
+              name: sourceName,
               source,
               tag: '@' + kind + ++counts[kind],
             });
