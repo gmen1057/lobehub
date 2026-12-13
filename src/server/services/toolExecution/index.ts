@@ -400,6 +400,7 @@ export class ToolExecutionService {
         trustedHeaders['X-Arckep-Topic-Id'] = cleanTopicId;
       }
       return {
+        disableStandaloneSse: true,
         headers: trustedHeaders,
         type: 'http',
         url: getStudioMcpUrl(),

@@ -163,6 +163,21 @@ async function preCheckStdioCommand(params: {
   });
 }
 
+// The SDK probes for a standalone event stream after initialization. Studio is
+// stateless and delivers progress on the tool POST. An idle GET would keep the
+// old MCP slot busy during deploy. Keep resumptions of interrupted calls intact.
+async function fetchWithoutStandaloneSse(url: string | URL, init?: RequestInit) {
+  if (init?.method === 'GET') {
+    const headers = new Headers(init.headers);
+    if (headers.get('Accept') === 'text/event-stream' && !headers.has('Last-Event-ID')) {
+      // The SDK treats 405 as an unsupported optional stream and does not retry.
+      return new Response(null, { headers: { Allow: 'POST' }, status: 405 });
+    }
+  }
+
+  return fetch(url, init);
+}
+
 export class MCPClient {
   private mcp: Client;
   private transport: Transport;
@@ -206,6 +221,7 @@ export class MCPClient {
 
         // Create StreamableHTTPClientTransport and pass headers
         this.transport = new StreamableHTTPClientTransport(new URL(params.url), {
+          fetch: params.disableStandaloneSse === true ? fetchWithoutStandaloneSse : undefined,
           requestInit: { headers },
         });
 
