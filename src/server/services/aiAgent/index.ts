@@ -1301,6 +1301,12 @@ export class AiAgentService {
     // arckep (19.10.2026): оригиналы вложений с устойчивыми адресами — модель вставляет их в HTML-предпросмотр
     // или качает в песочнице. Сохраняется в metadata user-сообщения (живёт в истории), в текст человека не попадает.
     const attachmentRefs: MessageAttachmentRef[] = [];
+    // One entry per user file. PDF pages and slices of a tall image share their parent's tag.
+    const mentioned = /(?<![\p{L}\p{N}_.@])@(?:Фото|Видео|Аудио|Файл)\d+(?![\p{L}\p{N}_])/u.test(
+      prompt,
+    );
+    const studioFiles: { ids: string[]; name?: string; source?: string; tag: string }[] = [];
+    const counts = { Аудио: 0, Видео: 0, Файл: 0, Фото: 0 };
     // arckep (19.10.2026): описание макета PDF — только в сообщение для модели (в памяти), в базу не пишется
     const pdfLayouts: LayoutInfo[] = [];
 
@@ -1328,6 +1334,10 @@ export class AiAgentService {
         await throwIfExecutionAborted('file upload');
 
         const mimeType = file.mimeType || (file.name ? mime.getType(file.name) : null) || undefined;
+        const firstPart = fileIds.length;
+        let source: string | undefined;
+        let sourceName: string | undefined;
+        let image = false;
         try {
           // arckep (chat-next-redesign, E1): файл пользователя из REST — без повторной загрузки
           if (file.fileId) {
@@ -1335,6 +1345,7 @@ export class AiAgentService {
             const name = file.name || (mimeType?.startsWith('image/') ? 'image' : 'file');
             if (mimeType?.startsWith('image/') && mimeType !== 'image/svg+xml') {
               if (file.url) {
+                image = true;
                 imageList.push({ alt: file.name || 'image', id: file.fileId, url: file.url });
                 attachmentRefs.push({ mime: mimeType, name, url: fileAddress(file.fileId) });
               }
@@ -1369,6 +1380,7 @@ export class AiAgentService {
           const result = await ingestAttachment(file, fileService, this.userId);
 
           if (result.isImage) {
+            image = true;
             // Длинная картинка пришла кусками (imageSlicing.ts): все куски сообщению, по порядку сверху вниз
             const parts = result.images?.length
               ? result.images
@@ -1397,6 +1409,8 @@ export class AiAgentService {
             // тогда она сама; иначе (внешняя картинка, ужатая или разрезанная) — сохранённые куски с пометкой «копия»
             const own = await this.findOwnFileByUrl(fileService, file.url);
             if (own) {
+              source = own.id;
+              sourceName = own.name || file.name || 'image';
               attachmentRefs.push({
                 height: result.source?.height,
                 mime: own.fileType ?? mimeType,
@@ -1455,7 +1469,25 @@ export class AiAgentService {
             }
           }
         } catch (error) {
+          if (mentioned) throw error;
           log('execAgent: failed to ingest file %s: %O', file.name || file.url, error);
+        } finally {
+          // Editing a plain message can introduce its first mention after a reload.
+          if (fileIds.length > firstPart) {
+            const kind = image
+              ? 'Фото'
+              : mimeType?.startsWith('audio/')
+                ? 'Аудио'
+                : mimeType?.startsWith('video/')
+                  ? 'Видео'
+                  : 'Файл';
+            studioFiles.push({
+              ids: fileIds.slice(firstPart),
+              name: sourceName,
+              source,
+              tag: '@' + kind + ++counts[kind],
+            });
+          }
         }
       }
 
@@ -2148,6 +2180,7 @@ export class AiAgentService {
             attachmentRefs.length > 0 || deepseekDocumentIds?.length || workspaceDelta
               ? {
                   ...(attachmentRefs.length > 0 ? { attachments: attachmentRefs } : {}),
+                  ...(studioFiles.length ? { studioFiles } : {}),
                   ...(deepseekDocumentIds?.length
                     ? {
                         deepseek_document_ids: deepseekDocumentIds,
@@ -2205,6 +2238,7 @@ export class AiAgentService {
                   }
                 : {}),
               ...(attachmentRefs.length > 0 ? { attachments: attachmentRefs } : {}),
+              ...(studioFiles.length ? { studioFiles } : {}),
               ...(fileIds && fileIds.length > 1 ? { attachmentOrder: fileIds } : {}),
               ...(pdfLayouts.length > 0 ? { layouts: pdfLayouts } : {}),
               ...(workspaceDelta ? { workspaceDelta } : {}),
