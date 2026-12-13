@@ -305,6 +305,29 @@ export class MessageContentProcessor extends BaseProcessor {
   }
 
   private async processUserMessage(message: any, fileLimits?: number[]): Promise<any> {
+    // Only bind labels on the provider copy. Names and URLs never become lookup keys.
+    const tags = new Map<string, string>();
+    const groups = message.metadata?.studioFiles;
+    if (Array.isArray(groups)) {
+      for (const group of groups) {
+        if (!/^@(?:Фото|Видео|Аудио|Файл)\d+$/.test(group?.tag) || !Array.isArray(group.ids))
+          continue;
+        for (const id of group.ids) tags.set(id, group.tag);
+      }
+    }
+    const docs = message.metadata?.deepseek_documents;
+    if (
+      Array.isArray(docs) &&
+      docs.length &&
+      typeof message.content === 'string' &&
+      message.content.includes('@Документ')
+    ) {
+      const labels = docs.map((_, index) => '@Документ' + (index + 1));
+      message = {
+        ...message,
+        content: message.content + '\nParsed documents in order: ' + labels.join(', '),
+      };
+    }
     // Check if images, videos or files need processing
     const hasImages = message.imageList && message.imageList.length > 0;
     // execAgent starts with both kinds in fileList. History splits video into videoList.
@@ -412,7 +435,11 @@ export class MessageContentProcessor extends BaseProcessor {
             !media.some((file) => ref.url?.endsWith('/f/' + file.id + '/')),
         ),
         fileLimits: fileLimits ? documentLimits : undefined,
-        fileList,
+        fileList: tags.size
+          ? fileList?.map((file: { id: string; name: string }) =>
+              tags.has(file.id) ? { ...file, name: tags.get(file.id) + ' ' + file.name } : file,
+            )
+          : fileList,
         imageList: message.imageList || [],
         // arckep (19.10.2026): описание макета PDF — execAgent кладёт его в память хода (в базу не пишется)
         layouts: Array.isArray(message.metadata?.layouts) ? message.metadata.layouts : undefined,
@@ -436,7 +463,7 @@ export class MessageContentProcessor extends BaseProcessor {
     }
 
     // Reassemble the original order across the separate lists, without putting markers in text.
-    if (media.length) {
+    if (media.length || (tags.size && hasImages)) {
       const parts = media.map(({ fileType, id, mimeType, url }) => {
         const mime = fileType || mimeType || 'video/mp4';
         const part: UserMessageContentPart = mime.startsWith('audio/')
@@ -445,14 +472,21 @@ export class MessageContentProcessor extends BaseProcessor {
         return { id, part };
       });
       if (hasImages && this.config.isCanUseVision?.(this.config.model, this.config.provider)) {
-        for (const image of message.imageList) {
-          const [part] = await this.processImageList([image]);
-          if (part) parts.push({ id: image.id, part });
-        }
+        const images = await Promise.all(
+          message.imageList.map(async (image: { id: string }) => {
+            const [part] = await this.processImageList([image]);
+            return { id: image.id, part };
+          }),
+        );
+        for (const entry of images) if (entry.part) parts.push(entry);
       }
       const positions = new Map(order.map((id, i) => [id, i]));
       parts.sort((a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity));
-      contentParts.push(...parts.map(({ part }) => part));
+      for (const { id, part } of parts) {
+        const label = tags.get(id);
+        if (label) contentParts.push({ text: label, type: 'text' });
+        contentParts.push(part);
+      }
     } else if (hasImages && this.config.isCanUseVision?.(this.config.model, this.config.provider)) {
       const imageContentParts = await this.processImageList(message.imageList || []);
       contentParts.push(...imageContentParts);
