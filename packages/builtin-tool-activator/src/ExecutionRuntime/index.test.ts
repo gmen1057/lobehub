@@ -72,4 +72,125 @@ describe('availability-scoped activation', () => {
     );
     expect(result.content).toContain('<figma_playbook>');
   });
+
+  it('activates parent connector when given unambiguous function names (web_search, create_image, execute_code) and deduplicates same-connector functions', async () => {
+    const web = 'mcp-arckep-studio-web';
+    const allManifests = [
+      {
+        apiDescriptions: [
+          { description: 'Search web', name: 'web_search' },
+          { description: 'Fetch URL', name: 'web_fetch' },
+        ],
+        identifier: web,
+        name: 'Поиск Arckep',
+      },
+      {
+        apiDescriptions: [
+          { description: 'Create image', name: 'create_image' },
+          { description: 'List image models', name: 'list_models' },
+        ],
+        identifier: images,
+        name: 'Images',
+      },
+      {
+        apiDescriptions: [
+          { description: 'Execute Python', name: 'execute_code' },
+          { description: 'Read file', name: 'read_file' },
+        ],
+        identifier: sandbox,
+        name: 'Python Sandbox (E2B)',
+      },
+    ];
+
+    const markActivated = vi.fn();
+    const runtime = new ActivatorExecutionRuntime({
+      service: {
+        getActivatedToolIds: () => [],
+        getAvailableToolManifests: async () => allManifests,
+        getToolManifests: async (ids) => allManifests.filter((m) => ids.includes(m.identifier)),
+        markActivated,
+      },
+    });
+
+    const result = await runtime.activateTools({
+      identifiers: ['web_search', 'web_fetch', 'create_image', 'execute_code'],
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.state).toMatchObject({
+      activatedTools: [
+        expect.objectContaining({ identifier: web }),
+        expect.objectContaining({ identifier: images }),
+        expect.objectContaining({ identifier: sandbox }),
+      ],
+      alreadyActive: [],
+      notFound: [],
+    });
+    expect(markActivated).toHaveBeenCalledExactlyOnceWith([web, images, sandbox]);
+    expect(result.content).toContain('mcp-arckep-studio-web');
+  });
+
+  it('marks parent connector as alreadyActive when function belongs to an already active connector', async () => {
+    const web = 'mcp-arckep-studio-web';
+    const webManifest = {
+      apiDescriptions: [{ description: 'Search web', name: 'web_search' }],
+      identifier: web,
+      name: 'Поиск Arckep',
+    };
+    const markActivated = vi.fn();
+    const runtime = new ActivatorExecutionRuntime({
+      service: {
+        getActivatedToolIds: () => [web],
+        getAvailableToolManifests: async () => [webManifest],
+        getToolManifests: async () => [],
+        markActivated,
+      },
+    });
+
+    const result = await runtime.activateTools({ identifiers: ['web_search'] });
+
+    expect(result.success).toBe(true);
+    expect(result.state).toMatchObject({
+      activatedTools: [],
+      alreadyActive: [web],
+      notFound: [],
+    });
+    expect(markActivated).not.toHaveBeenCalled();
+  });
+
+  it('refuses blind activation on ambiguous function names shared across multiple connectors and suggests exact identifiers', async () => {
+    const video = 'mcp-arckep-studio-video';
+    const allManifests = [
+      {
+        apiDescriptions: [{ description: 'List image models', name: 'list_models' }],
+        identifier: images,
+        name: 'Images',
+      },
+      {
+        apiDescriptions: [{ description: 'List video models', name: 'list_models' }],
+        identifier: video,
+        name: 'Video',
+      },
+    ];
+    const markActivated = vi.fn();
+    const runtime = new ActivatorExecutionRuntime({
+      service: {
+        getActivatedToolIds: () => [],
+        getAvailableToolManifests: async () => allManifests,
+        getToolManifests: async (ids) => allManifests.filter((m) => ids.includes(m.identifier)),
+        markActivated,
+      },
+    });
+
+    const result = await runtime.activateTools({ identifiers: ['list_models'] });
+
+    expect(result.success).toBe(true);
+    expect(result.state).toMatchObject({
+      activatedTools: [],
+      notFound: ['list_models'],
+    });
+    expect(result.content).toContain('Not found: list_models');
+    expect(result.content).toContain(`${images}, ${video}`);
+    expect(markActivated).not.toHaveBeenCalled();
+  });
 });

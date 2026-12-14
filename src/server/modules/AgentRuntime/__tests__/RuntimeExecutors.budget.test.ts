@@ -204,9 +204,13 @@ describe('budget termination', () => {
     );
   });
 
-  it.each(['', '<lobeArtifact type="text/html"><html><script>'])(
-    'reconciles an SDK failure with no retry, tool or repair (%s)',
-    async (text) => {
+  it.each([
+    ['', 'budget_limit'],
+    ['', 'budget_exhausted'],
+    ['<lobeArtifact type="text/html"><html><script>', 'budget_limit'],
+  ] as const)(
+    'reconciles an SDK failure with no retry, tool or repair (text=%s, reason=%s)',
+    async (text, budgetReason) => {
       const { result } = await execute(async (cb) => {
         await cb.onUsage({ totalOutputTokens: 7, totalTokens: 7 });
         if (text) await cb.onText(text);
@@ -216,17 +220,25 @@ describe('budget termination', () => {
           ],
         });
         throw new Error('ECONNRESET');
-      }, 'budget_limit');
+      }, budgetReason);
       const row = await read();
       expect(row).toMatchObject({
         error: null,
-        metadata: { finishReason: 'budget_limit', totalTokens: 7 },
+        metadata: { finishReason: budgetReason, totalTokens: 7 },
         tools: null,
       });
       if (text) {
         expect(row.content).toBe(text);
         expect(row.metadata).toMatchObject({ budgetNotice: expect.stringContaining('лимита') });
-      } else expect(row.content).toBe('Модель исчерпала лимит расходов до начала ответа.');
+      } else if (budgetReason === 'budget_limit') {
+        expect(row.content).toBe(
+          'Модель исчерпала лимит расходов на этот запрос до начала ответа.',
+        );
+      } else {
+        expect(row.content).toBe(
+          'На балансе не хватило средств для этой задачи на выбранной модели. Пополните счёт или выберите модель полегче.',
+        );
+      }
       expect(result.nextContext.payload).toMatchObject({
         hasToolsCalling: false,
         result: { tool_calls: [] },
@@ -240,7 +252,7 @@ describe('budget termination', () => {
       });
       expect(
         await new GeneralChatAgent({} as any).runner(result.nextContext, result.newState),
-      ).toEqual({ reason: 'budget_limit', type: 'finish' });
+      ).toEqual({ reason: budgetReason, type: 'finish' });
     },
   );
 

@@ -147,3 +147,49 @@ describe('FileUploadService.uploadFile — подготовка PDF при за�
     await expect(upload(pdf())).resolves.toEqual({ file: { id: 'file_new' } });
   });
 });
+
+describe('FileUploadService.parseFile — самовосстановление 0-символьных ошибочных строк documents', () => {
+  it('перепарсивает файл через documentService.parseFile при skipExist=false, если закэширована пустая ошибка лоадера', async () => {
+    const service: any = new (FileUploadService as any)({}, 'user-1');
+    service.resolveOperationPermission = vi.fn().mockResolvedValue({ isPermitted: true });
+    service.findFileByIdWithPermission = vi.fn().mockResolvedValue({
+      fileType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      id: 'file_docx',
+      name: 'plan.docx',
+    });
+    service.documentModel = {
+      findByFileId: vi.fn().mockResolvedValue({
+        content: '',
+        createdAt: new Date('2026-12-14T12:04:31Z'),
+        pages: [
+          {
+            charCount: 0,
+            lineCount: 0,
+            metadata: {
+              error:
+                'Failed to load DOCX file: DOMParser.parseFromString: the provided mimeType "undefined" is not valid.',
+            },
+            pageContent: '',
+          },
+        ],
+        title: 'plan',
+        totalCharCount: 0,
+        totalLineCount: 0,
+      }),
+    };
+    service.documentService = {
+      parseFile: vi.fn().mockResolvedValue({
+        content: 'План отдела\n\n| № | Работы |\n| --- | --- |\n| 1 | База |\n\n',
+        pages: [{ charCount: 56, lineCount: 7, metadata: { pageNumber: 1 }, pageContent: 'ok' }],
+        title: 'plan',
+        totalCharCount: 56,
+        totalLineCount: 7,
+      }),
+    };
+
+    const res = await service.parseFile('file_docx', { skipExist: false });
+    expect(service.documentService.parseFile).toHaveBeenCalledWith('file_docx');
+    expect(res.content).toContain('| № | Работы |');
+    expect(res.metadata.totalCharCount).toBe(56);
+  });
+});

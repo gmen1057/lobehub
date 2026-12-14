@@ -8,6 +8,8 @@ export interface ToolExecutionContext {
   /** Agent ID executing the tool call */
   agentId?: string;
   dataGuardProtected?: boolean;
+  /** Tool identifiers explicitly disabled/hidden for this operation */
+  disabledToolIds?: readonly string[];
   /** Memory tool permission from agent chat config */
   memoryToolPermission?: 'read-only' | 'read-write';
   /** Tool result message ID when known */

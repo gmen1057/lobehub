@@ -737,5 +737,64 @@ describe('DocumentService', () => {
         }),
       );
     });
+
+    it('self-heals an existing 0-char loader-error document row instead of returning cached empty content', async () => {
+      mockDocumentModel.findByFileId.mockResolvedValue({
+        content: '',
+        fileId: 'file-docx',
+        fileType: 'custom/document',
+        id: 'doc-poisoned',
+        metadata: {},
+        pages: [
+          {
+            charCount: 0,
+            lineCount: 0,
+            metadata: {
+              error:
+                'Failed to load DOCX file: DOMParser.parseFromString: the provided mimeType "undefined" is not valid.',
+            },
+            pageContent: '',
+          },
+        ],
+        totalCharCount: 0,
+        totalLineCount: 0,
+      });
+      mockFileService.downloadFileToLocal.mockResolvedValue({
+        cleanup: mockCleanup,
+        file: { name: 'plan.docx', parentId: null, url: 'uploads/plan.docx' },
+        filePath: '/tmp/plan.docx',
+      });
+      vi.mocked(loadFile).mockResolvedValue({
+        content: 'План продаж\n\n| № | Работы |\n| --- | --- |\n| 1 | База |\n\n',
+        fileType: 'docx',
+        metadata: {},
+        pages: [
+          {
+            charCount: 56,
+            lineCount: 7,
+            metadata: { pageNumber: 1 },
+            pageContent: 'План продаж\n\n| № | Работы |\n| --- | --- |\n| 1 | База |\n\n',
+          },
+        ],
+        totalCharCount: 56,
+        totalLineCount: 7,
+      } as any);
+
+      const result = await service.parseFile('file-docx');
+
+      expect(loadFile).toHaveBeenCalledWith('/tmp/plan.docx');
+      expect(mockDocumentModel.create).not.toHaveBeenCalled();
+      expect(mockDocumentModel.update).toHaveBeenCalledWith(
+        'doc-poisoned',
+        expect.objectContaining({
+          content: 'План продаж\n\n| № | Работы |\n| --- | --- |\n| 1 | База |\n\n',
+          title: 'plan',
+          totalCharCount: 56,
+          totalLineCount: 7,
+        }),
+      );
+      expect(result.totalCharCount).toBe(56);
+      expect(mockCleanup).toHaveBeenCalled();
+    });
   });
 });

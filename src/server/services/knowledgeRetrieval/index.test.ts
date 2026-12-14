@@ -60,6 +60,57 @@ describe('shared owner-scoped knowledge retrieval', () => {
     expect(mocks.embeddings).not.toHaveBeenCalled();
   });
 
+  it('re-parses a cached 0-char loader-error document row and surfaces error if still unreadable', async () => {
+    mocks.file.mockResolvedValue({ name: 'plan.docx' });
+    mocks.document.mockResolvedValue({
+      content: '',
+      metadata: {},
+      pages: [
+        {
+          charCount: 0,
+          lineCount: 0,
+          metadata: { error: 'Failed to load DOCX file: old parser failure' },
+          pageContent: '',
+        },
+      ],
+      totalCharCount: 0,
+    });
+    mocks.parse.mockResolvedValueOnce({
+      content: 'План отдела\n| № | Сроки |',
+      metadata: {},
+      pages: [{ charCount: 25, lineCount: 2, metadata: { pageNumber: 1 }, pageContent: 'ok' }],
+      totalCharCount: 25,
+    });
+
+    const service = new KnowledgeRetrievalService({} as any, 'owner');
+    const healed = await service.getFileContents(['file_docx_1']);
+    expect(mocks.parse).toHaveBeenCalledWith('file_docx_1');
+    expect(healed[0]).toMatchObject({
+      content: 'План отдела\n| № | Сроки |',
+      totalCharCount: 25,
+      totalLineCount: 2,
+    });
+
+    mocks.parse.mockResolvedValueOnce({
+      content: '',
+      metadata: {},
+      pages: [
+        {
+          charCount: 0,
+          lineCount: 0,
+          metadata: { error: 'Failed to load DOCX file: corrupted "zip" header' },
+          pageContent: '',
+        },
+      ],
+      totalCharCount: 0,
+    });
+    const corrupted = await service.getFileContents(['file_docx_2']);
+    expect(corrupted[0]).toMatchObject({
+      content: '',
+      error: "Failed to load DOCX file: corrupted 'zip' header",
+    });
+  });
+
   it('removes foreign file IDs before the vector search that has no internal tenant filter', async () => {
     mocks.runtime.mockResolvedValue({ embeddings: mocks.embeddings });
     mocks.embeddings.mockResolvedValue([[1, 2]]);

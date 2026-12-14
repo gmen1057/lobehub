@@ -25,6 +25,7 @@ import type { LobeChatDatabase } from '@/database/type';
 import type { S3 } from '@/server/modules/S3';
 import { FileS3 } from '@/server/modules/S3';
 import { DocumentService } from '@/server/services/document';
+import { isFailedEmptyDocumentParse } from '@/server/services/document/isFailedEmptyDocumentParse';
 import { FileService as CoreFileService } from '@/server/services/file';
 import type { SafeDeleteFilesResult } from '@/server/services/file/safeDelete';
 import { FileDeleteConflictError, safeDeleteFiles } from '@/server/services/file/safeDelete';
@@ -931,7 +932,7 @@ export class FileUploadService extends BaseService {
       // 4. Check if file has already been parsed (if not skipping existing)
       if (!options.skipExist) {
         const existingDocument = await this.documentModel.findByFileId(fileId);
-        if (existingDocument) {
+        if (existingDocument && !isFailedEmptyDocumentParse(existingDocument)) {
           this.log('info', 'File already parsed, returning existing result', { fileId });
 
           return {

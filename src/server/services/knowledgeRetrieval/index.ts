@@ -16,6 +16,10 @@ import { FileModel } from '@/database/models/file';
 import { getServerDefaultFilesConfig } from '@/server/globalConfig';
 import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
 import { DocumentService } from '@/server/services/document';
+import {
+  getFailedEmptyDocumentParseError,
+  isFailedEmptyDocumentParse,
+} from '@/server/services/document/isFailedEmptyDocumentParse';
 
 /**
  * Group chunks by file and calculate relevance scores
@@ -98,11 +102,16 @@ export class KnowledgeRetrievalService {
           | {
               content: string | null;
               metadata: Record<string, any> | null;
+              pages?: Array<{
+                metadata?: Record<string, any> | null;
+                pageContent?: string | null;
+              }> | null;
+              totalCharCount?: number | null;
             }
           | undefined = await this.documentModel.findByFileId(fileId);
 
-        // 3. If not exists, parse the file
-        if (!document) {
+        // 3. If not exists (or previous parse stored a 0-char loader error row), parse the file
+        if (!document || isFailedEmptyDocumentParse(document)) {
           try {
             document = await this.documentService.parseFile(fileId);
           } catch (error) {
@@ -113,6 +122,16 @@ export class KnowledgeRetrievalService {
               filename: file.name,
             };
           }
+        }
+
+        const loaderError = getFailedEmptyDocumentParseError(document);
+        if (loaderError) {
+          return {
+            content: '',
+            error: loaderError.replaceAll('"', "'"),
+            fileId,
+            filename: file.name,
+          };
         }
 
         // 4. Calculate file statistics

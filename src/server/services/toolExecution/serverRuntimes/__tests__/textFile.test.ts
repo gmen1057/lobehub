@@ -219,4 +219,40 @@ describe('activatorRuntime co-activation for arckep-text-file', () => {
     expect(result.success).toBe(true);
     expect(result.state?.activatedTools.map((t: any) => t.identifier)).toEqual([TEXT_FILE_TOOL]);
   });
+
+  it('resolves function name (e.g. web_search -> mcp-arckep-studio-web, patchFile -> arckep-text-file + co-activation) while ignoring hidden and disabled tools', async () => {
+    const manifest = (id: string, apiNames: string[]) =>
+      ({
+        api: apiNames.map((name) => ({
+          description: 'desc',
+          name,
+          parameters: { properties: {}, type: 'object' },
+        })),
+        identifier: id,
+        meta: { title: id },
+        type: 'builtin',
+      }) as any;
+
+    const runtime = await activatorRuntime.factory({
+      disabledToolIds: ['disabled-connector'],
+      toolManifestMap: {
+        'arckep-layout': manifest('arckep-layout', ['writeArtifact']),
+        'disabled-connector': manifest('disabled-connector', ['disabled_fn']),
+        'mcp-arckep-studio-web': manifest('mcp-arckep-studio-web', ['web_search', 'web_fetch']),
+        [TEXT_FILE_TOOL]: manifest(TEXT_FILE_TOOL, ['writePart', 'patchFile']),
+        [TopicReferenceIdentifier]: manifest(TopicReferenceIdentifier, ['getTopicContext']),
+      },
+    });
+
+    const result = await runtime.activateTools({
+      identifiers: ['web_search', 'patchFile', 'writeArtifact', 'disabled_fn'],
+    });
+    expect(result.success).toBe(true);
+    expect(result.state?.activatedTools.map((t: any) => t.identifier)).toEqual([
+      'mcp-arckep-studio-web',
+      TEXT_FILE_TOOL,
+      TopicReferenceIdentifier,
+    ]);
+    expect(result.state?.notFound).toEqual(['writeArtifact', 'disabled_fn']);
+  });
 });
