@@ -38,6 +38,7 @@ const REPO_WRITE_SUMMARY_LIMIT = 560;
 
 export const ARCKEP_GITHUB_CONNECTOR_ID = 'mcp-arckep-github';
 export const ARCKEP_GITLAB_CONNECTOR_ID = 'mcp-arckep-gitlab';
+export const ARCKEP_GOOGLE_SHEETS_CONNECTOR_ID = 'mcp-arckep-google-sheets';
 
 const GITHUB_READ_ONLY_TOOLS = new Set([
   'get_file_or_tree',
@@ -61,6 +62,14 @@ const GITLAB_READ_ONLY_TOOLS = new Set([
   'whoami',
 ]);
 
+export const GOOGLE_SHEETS_READ_ONLY_TOOLS = new Set([
+  'list_sheets',
+  'ping',
+  'read_sheet',
+  'search_sheet',
+  'whoami',
+]);
+
 /**
  * arckep (03.12.2026): fail-closed предикат пишущих инструментов GitHub/GitLab.
  * Без подтверждения пропускаются только явно перечисленные инструменты чтения (+ `ping`);
@@ -77,8 +86,36 @@ export const isArckepAlwaysConfirmWriteTool = (identifier?: string, apiName?: st
   return false;
 };
 
+/**
+ * arckep (14.12.2026): fail-closed предикат пишущих инструментов Google Таблиц.
+ * Без проверки режима подтверждения пропускаются только 5 явно перечисленных read-only инструментов;
+ * любой другой инструмент (включая будущие, неизвестные или пустое имя) считается записью.
+ * Чтение и запись Google Таблиц не помечают тему `arckepUntrusted`.
+ */
+export const isArckepGoogleSheetsWriteTool = (identifier?: string, apiName?: string): boolean =>
+  identifier === ARCKEP_GOOGLE_SHEETS_CONNECTOR_ID &&
+  (typeof apiName !== 'string' || !GOOGLE_SHEETS_READ_ONLY_TOOLS.has(apiName));
+
+export type GoogleSheetsConfirmMode = 'always' | 'destructive' | 'never';
+
+/**
+ * Режим подтверждения записи в Google Таблицы из `user_installed_plugins.settings.write_confirm`.
+ * Любое отсутствующее или неизвестное значение fail-closed сводится к `'always'`.
+ */
+export const normalizeGoogleSheetsConfirmMode = (raw: unknown): GoogleSheetsConfirmMode => {
+  if (typeof raw !== 'string') return 'always';
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'always' || normalized === 'destructive' || normalized === 'never') {
+    return normalized;
+  }
+  return 'always';
+};
+
 export const ARCKEP_REPO_WRITE_DATA_GUARD_MESSAGE =
   'В чате с защитой данных запись во внешние репозитории отключена, чтобы маскированные данные не попали в коммит или задачу. Вызов НЕ выполнен. Подготовь текст изменений в ответе, чтобы человек скопировал его вручную, или предложи отключить защиту данных в новом чате.';
+
+export const ARCKEP_SHEETS_WRITE_DATA_GUARD_MESSAGE =
+  'В чате с защитой данных запись в Google Таблицы отключена, чтобы маскированные данные не попали в таблицу. Вызов НЕ выполнен. Подготовь данные текстом в ответе, чтобы человек перенёс их вручную, или предложи отключить защиту данных в новом чате.';
 
 export type ConfirmationStatus = 'approved' | 'consumed' | 'pending' | 'rejected';
 
@@ -120,6 +157,16 @@ const readMetadata = async (
   if (!row) return undefined;
   const metadata = row.metadata as unknown;
   return metadata && typeof metadata === 'object' ? (metadata as TopicMetadataShape) : {};
+};
+
+/** Включена ли в `topics.metadata` защита данных (Data Guard) — для проверки даже без подтверждения. */
+export const isTopicDataGuardProtected = async (
+  db: LobeChatDatabase,
+  userId: string,
+  topicId: string,
+): Promise<boolean> => {
+  const metadata = await readMetadata(db, userId, topicId);
+  return metadata?.dataGuardProtected === true || metadata?.deepseekDataGuardProtected === true;
 };
 
 /**
@@ -668,7 +715,379 @@ export const summarizeRepoWriteCall = (
   return oneLine(parts.join(', '), REPO_WRITE_SUMMARY_LIMIT);
 };
 
-type ConfirmationKind = 'page' | 'paid' | 'repo_write';
+const SHEETS_SAFE_MANAGE_SHEET_ACTIONS = new Set(['add', 'duplicate', 'rename']);
+const SHEETS_SAFE_MANAGE_ROWS_COLS_ACTIONS = new Set([
+  'auto_resize',
+  'format_cells',
+  'freeze',
+  'insert_columns',
+  'insert_rows',
+]);
+const FORMULA_CELL_RE = /^\s*=/;
+const NETWORK_FORMULA_RE =
+  /^\s*=\s*(?:IMPORTDATA|IMPORTXML|IMPORTHTML|IMPORTFEED|IMPORTRANGE|IMAGE|WEBSERVICE|HYPERLINK)\b/i;
+
+const isSafePrimitiveCell = (cell: unknown): boolean =>
+  cell === null ||
+  cell === undefined ||
+  typeof cell === 'string' ||
+  typeof cell === 'number' ||
+  typeof cell === 'boolean';
+
+const matrixHasFormulaOrMalformed = (matrix: unknown): boolean => {
+  if (!Array.isArray(matrix)) return true;
+  for (const row of matrix) {
+    if (!Array.isArray(row)) return true;
+    for (const cell of row) {
+      if (!isSafePrimitiveCell(cell)) return true;
+      if (typeof cell === 'string' && FORMULA_CELL_RE.test(cell)) return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * arckep (14.12.2026): fail-closed классификатор опасных вызовов Google Таблиц для режима `write_confirm='destructive'`.
+ * Возвращает `true` (требует подтверждения) для:
+ *  - нечитаемых аргументов или неизвестных инструментов;
+ *  - `clear_range`;
+ *  - `manage_sheet` с `action !== 'add' | 'rename' | 'duplicate'` (включая `delete`);
+ *  - `manage_rows_cols` с `action !== 'insert_rows' | 'insert_columns' | 'freeze' | 'auto_resize' | 'format_cells'`
+ *    (включая `delete_rows` и `delete_columns`);
+ *  - `append_rows` / `update_cells`, если любая ячейка в `values` или `updates[*].values` начинается с `=`
+ *    (формула) либо массивы значений отсутствуют/невалидны.
+ */
+export const isGoogleSheetsDestructiveCall = (apiName: string, rawArguments: unknown): boolean => {
+  const parsed = parseToolArgsObject(rawArguments);
+  if (!parsed.ok) return true;
+  const { args } = parsed;
+
+  if (apiName === 'clear_range') return true;
+
+  if (apiName === 'manage_sheet') {
+    return typeof args.action !== 'string' || !SHEETS_SAFE_MANAGE_SHEET_ACTIONS.has(args.action);
+  }
+
+  if (apiName === 'manage_rows_cols') {
+    return (
+      typeof args.action !== 'string' || !SHEETS_SAFE_MANAGE_ROWS_COLS_ACTIONS.has(args.action)
+    );
+  }
+
+  if (apiName === 'append_rows') {
+    if (matrixHasFormulaOrMalformed(args.values)) return true;
+    if (args.updates !== undefined) {
+      if (!Array.isArray(args.updates)) return true;
+      for (const item of args.updates) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return true;
+        if (matrixHasFormulaOrMalformed((item as Record<string, unknown>).values)) return true;
+      }
+    }
+    return false;
+  }
+
+  if (apiName === 'update_cells') {
+    const hasValues = args.values !== undefined;
+    const hasUpdates = args.updates !== undefined;
+    if (!hasValues && !hasUpdates) return true;
+    if (hasValues && matrixHasFormulaOrMalformed(args.values)) return true;
+    if (hasUpdates) {
+      if (!Array.isArray(args.updates)) return true;
+      for (const item of args.updates) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return true;
+        if (matrixHasFormulaOrMalformed((item as Record<string, unknown>).values)) return true;
+      }
+    }
+    return false;
+  }
+
+  return true;
+};
+
+const extractSpreadsheetId = (raw: unknown): string | undefined => {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const urlMatch = trimmed.match(/\/spreadsheets\/(?:u\/\d+\/)?d\/([\w-]+)/);
+  if (urlMatch?.[1]) return oneLine(urlMatch[1], 64);
+  return oneLine(trimmed, 64);
+};
+
+interface SheetsMatrixStats {
+  cellCount: number;
+  firstFormula?: string;
+  firstNetworkFormula?: string;
+  hasNetworkFormula: boolean;
+  hasOtherFormula: boolean;
+  previewRows: string[];
+  rowCount: number;
+}
+
+const formatCellPreview = (cell: unknown): string => {
+  if (cell === null || cell === undefined) return '';
+  if (typeof cell === 'string') return oneLine(cell, 32);
+  if (typeof cell === 'number' || typeof cell === 'boolean') return String(cell);
+  try {
+    return oneLine(JSON.stringify(cell), 32);
+  } catch {
+    return '?';
+  }
+};
+
+const collectSheetsMatrixStats = (matrices: unknown[]): SheetsMatrixStats => {
+  const stats: SheetsMatrixStats = {
+    cellCount: 0,
+    hasNetworkFormula: false,
+    hasOtherFormula: false,
+    previewRows: [],
+    rowCount: 0,
+  };
+  for (const matrix of matrices) {
+    if (!Array.isArray(matrix)) continue;
+    for (const row of matrix) {
+      if (!Array.isArray(row)) continue;
+      stats.rowCount += 1;
+      stats.cellCount += row.length;
+      if (stats.previewRows.length < 3) {
+        const rendered = row.slice(0, 5).map(formatCellPreview).join(' | ');
+        const suffix = row.length > 5 ? ' | …' : '';
+        stats.previewRows.push(`«${rendered}${suffix}»`);
+      }
+      for (const cell of row) {
+        if (typeof cell === 'string' && FORMULA_CELL_RE.test(cell)) {
+          if (NETWORK_FORMULA_RE.test(cell)) {
+            stats.hasNetworkFormula = true;
+            if (!stats.firstNetworkFormula) stats.firstNetworkFormula = oneLine(cell, 70);
+          } else {
+            stats.hasOtherFormula = true;
+            if (!stats.firstFormula) stats.firstFormula = oneLine(cell, 70);
+          }
+        }
+      }
+    }
+  }
+  return stats;
+};
+
+const formatRangeList = (ranges: string[]): string => {
+  if (ranges.length === 1) return `диапазон ${oneLine(ranges[0], 80)}`;
+  const shown = ranges.slice(0, 4).join(', ');
+  const tail = ranges.length > 4 ? ` (+${ranges.length - 4})` : '';
+  return `диапазоны ${oneLine(`${shown}${tail}`, 120)}`;
+};
+
+/**
+ * arckep (14.12.2026): человеческое описание пишущего вызова Google Таблиц для карточки `ARCKEP_CONFIRM`
+ * (до 560 знаков, одна строка). Целевые координаты (`таблица <id>`, `лист`, `диапазон`) и явные теги риска
+ * (`[УДАЛЕНИЕ ЛИСТА]`, `[УДАЛЕНИЕ СТРОК]`, `[УДАЛЕНИЕ СТОЛБЦОВ]`, `[ОЧИСТКА]`, `[СЕТЕВАЯ ФОРМУЛА!]`, `[ФОРМУЛЫ]`)
+ * всегда ставятся перед превью данных, чтобы длинный массив ячеек не вытеснил ни адрес записи, ни предупреждение.
+ */
+export const summarizeSheetsWriteCall = (apiName: string, rawArguments: unknown): string => {
+  const parsed = parseToolArgsObject(rawArguments);
+  const args = parsed.ok ? parsed.args : {};
+  const parts: string[] = [];
+  const action = typeof args.action === 'string' ? args.action.trim() : '';
+
+  // 1. Целевые координаты (всегда первыми, с жёсткими лимитами)
+  const spreadsheetId =
+    extractSpreadsheetId(args.spreadsheet_id) ?? extractSpreadsheetId(args.spreadsheet_url);
+  if (spreadsheetId) {
+    parts.push(`таблица ${spreadsheetId}`);
+  }
+
+  const explicitSheetTitle =
+    cleanField(args.sheet_title, 60) ??
+    cleanField(args.sheet_name, 60) ??
+    cleanField(args.sheet, 60);
+  const sheetId = cleanField(args.sheet_id, 24);
+  const sheetTitle =
+    explicitSheetTitle ??
+    (apiName === 'manage_sheet' && action !== 'rename' && !(action === 'duplicate' && sheetId)
+      ? cleanField(args.title, 60)
+      : undefined);
+
+  if (sheetTitle) {
+    parts.push(`лист «${sheetTitle}»`);
+  } else if (sheetId) {
+    parts.push(`лист #${sheetId}`);
+  }
+
+  const rangeList: string[] = [];
+  const singleRange = cleanField(args.range, 80);
+  if (singleRange) rangeList.push(singleRange);
+  if (Array.isArray(args.ranges)) {
+    for (const item of args.ranges) {
+      const cleaned = cleanField(item, 50);
+      if (cleaned) rangeList.push(cleaned);
+    }
+  }
+  if (Array.isArray(args.updates)) {
+    for (const item of args.updates) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const cleaned = cleanField((item as Record<string, unknown>).range, 50);
+      if (cleaned) rangeList.push(cleaned);
+    }
+  }
+  if (rangeList.length > 0) {
+    parts.push(formatRangeList(rangeList));
+  }
+
+  // 2. Собираем статистику по матрицам значений (для тегов формул, счётчиков и превью)
+  const matrices: unknown[] = [];
+  if (args.values !== undefined) matrices.push(args.values);
+  if (Array.isArray(args.updates)) {
+    for (const item of args.updates) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const vals = (item as Record<string, unknown>).values;
+        if (vals !== undefined) matrices.push(vals);
+      }
+    }
+  }
+  const matrixStats = collectSheetsMatrixStats(matrices);
+
+  // 3. Явные теги риска ДО названия действия и превью
+  if (apiName === 'manage_sheet' && action === 'delete') {
+    parts.push('[УДАЛЕНИЕ ЛИСТА]');
+  } else if (apiName === 'manage_rows_cols' && action === 'delete_rows') {
+    parts.push('[УДАЛЕНИЕ СТРОК]');
+  } else if (apiName === 'manage_rows_cols' && action === 'delete_columns') {
+    parts.push('[УДАЛЕНИЕ СТОЛБЦОВ]');
+  } else if (apiName === 'clear_range') {
+    parts.push('[ОЧИСТКА]');
+  }
+  if (matrixStats.hasNetworkFormula) {
+    parts.push('[СЕТЕВАЯ ФОРМУЛА!]');
+  }
+  if (matrixStats.hasOtherFormula) {
+    parts.push('[ФОРМУЛЫ]');
+  }
+
+  // 4. Действие, объём и компактное превью
+  const newTitle =
+    cleanField(args.new_title, 60) ??
+    (apiName === 'manage_sheet' &&
+    (action === 'rename' || (action === 'duplicate' && (explicitSheetTitle || sheetId)))
+      ? cleanField(args.title, 60)
+      : undefined);
+
+  if (apiName === 'append_rows') {
+    parts.push(
+      `добавление строк (строк: ${matrixStats.rowCount}, ячеек: ${matrixStats.cellCount})`,
+    );
+  } else if (apiName === 'update_cells') {
+    const batchCount = Array.isArray(args.updates) ? args.updates.length : 0;
+    const actionLabel =
+      batchCount > 1 ? `пакетное обновление (${batchCount} диапазонов)` : 'обновление ячеек';
+    parts.push(`${actionLabel} (строк: ${matrixStats.rowCount}, ячеек: ${matrixStats.cellCount})`);
+  } else if (apiName === 'clear_range') {
+    parts.push('очистка диапазона');
+  } else if (apiName === 'manage_sheet') {
+    const labelMap: Record<string, string> = {
+      add: 'создание листа',
+      delete: 'удаление листа',
+      duplicate: newTitle ? `дублирование листа → «${newTitle}»` : 'дублирование листа',
+      rename: newTitle ? `переименование листа → «${newTitle}»` : 'переименование листа',
+    };
+    parts.push(labelMap[action] ?? `управление листом (${cleanField(action, 40) ?? 'неизвестно'})`);
+  } else if (apiName === 'manage_rows_cols') {
+    const labelMap: Record<string, string> = {
+      auto_resize: 'автоподбор ширины',
+      delete_columns: 'удаление столбцов',
+      delete_rows: 'удаление строк',
+      format_cells: 'форматирование ячеек',
+      freeze: 'закрепление области',
+      insert_columns: 'вставка столбцов',
+      insert_rows: 'вставка строк',
+    };
+    parts.push(
+      labelMap[action] ?? `изменение строк/столбцов (${cleanField(action, 40) ?? 'неизвестно'})`,
+    );
+
+    const isCols =
+      action === 'delete_columns' ||
+      action === 'insert_columns' ||
+      action === 'auto_resize' ||
+      (typeof args.dimension === 'string' && args.dimension.toUpperCase() === 'COLUMNS');
+    const dimLabel = isCols ? 'столбцы' : 'строки';
+
+    const startIndex = cleanField(args.start_index, 16);
+    const endIndex = cleanField(args.end_index, 16);
+    const startRow = cleanField(args.start_row, 16);
+    const endRow = cleanField(args.end_row, 16);
+    const startCol = cleanField(args.start_column, 16) ?? cleanField(args.start_col, 16);
+    const endCol = cleanField(args.end_column, 16) ?? cleanField(args.end_col, 16);
+    const startGeneric = cleanField(args.start, 16);
+    const endGeneric = cleanField(args.end, 16);
+    const indexVal = cleanField(args.index, 16);
+    const countVal = cleanField(args.count, 16);
+
+    if (startIndex && endIndex) {
+      parts.push(`${dimLabel} ${startIndex}..${endIndex}`);
+    } else if (startRow && endRow) {
+      parts.push(`строки ${startRow}..${endRow}`);
+    } else if (startCol && endCol) {
+      parts.push(`столбцы ${startCol}..${endCol}`);
+    } else if (startGeneric && endGeneric) {
+      parts.push(`${dimLabel} ${startGeneric}..${endGeneric}`);
+    } else if ((startIndex ?? indexVal) && countVal) {
+      parts.push(`${dimLabel} с ${startIndex ?? indexVal} (${countVal} шт.)`);
+    } else if (startIndex ?? indexVal) {
+      parts.push(`${dimLabel} с ${startIndex ?? indexVal}`);
+    } else if (countVal) {
+      parts.push(`${countVal} шт.`);
+    }
+
+    if (action === 'freeze') {
+      const frozenRows = cleanField(args.frozen_rows, 16) ?? cleanField(args.rows, 16);
+      const frozenCols =
+        cleanField(args.frozen_columns, 16) ??
+        cleanField(args.frozen_cols, 16) ??
+        cleanField(args.columns, 16) ??
+        cleanField(args.cols, 16);
+      if (frozenRows) parts.push(`строк: ${frozenRows}`);
+      if (frozenCols) parts.push(`столбцов: ${frozenCols}`);
+    }
+    if (
+      action === 'format_cells' &&
+      args.format &&
+      typeof args.format === 'object' &&
+      !Array.isArray(args.format)
+    ) {
+      const formatKeys = Object.keys(args.format as Record<string, unknown>);
+      if (formatKeys.length > 0) {
+        parts.push(`формат: ${oneLine(formatKeys.join(', '), 60)}`);
+      }
+    }
+  } else {
+    parts.push(`${ARCKEP_GOOGLE_SHEETS_CONNECTOR_ID}/${apiName || 'unknown'}`);
+  }
+
+  if (matrixStats.previewRows.length > 0) {
+    const rawPreview = matrixStats.previewRows.join(', ');
+    const clipped =
+      rawPreview.length > 140
+        ? `${oneLine(rawPreview, 139)}…`
+        : matrixStats.rowCount > matrixStats.previewRows.length
+          ? `${rawPreview}…`
+          : rawPreview;
+    parts.push(`данные: ${clipped}`);
+
+    const highlightedFormula = matrixStats.firstNetworkFormula ?? matrixStats.firstFormula;
+    if (highlightedFormula && !clipped.includes(highlightedFormula.slice(0, 20))) {
+      parts.push(`формула: «${highlightedFormula}»`);
+    }
+  }
+
+  if (parts.length === 0) {
+    return oneLine(
+      `${ARCKEP_GOOGLE_SHEETS_CONNECTOR_ID}/${apiName || 'unknown'}`,
+      REPO_WRITE_SUMMARY_LIMIT,
+    );
+  }
+  return oneLine(parts.join(', '), REPO_WRITE_SUMMARY_LIMIT);
+};
+
+type ConfirmationKind = 'page' | 'paid' | 'repo_write' | 'sheets_write';
 
 const repoServiceLabel = (identifier: string): string =>
   identifier === ARCKEP_GITHUB_CONNECTOR_ID
@@ -685,11 +1104,13 @@ const needConfirmationText = (
   const headline =
     kind === 'repo_write'
       ? `Нужно подтверждение человека: «${entry.tool}» записывает изменения в ${repoServiceLabel(entry.identifier)}. Вызов НЕ выполнен.`
-      : kind === 'page'
-        ? `Нужно подтверждение человека: «${entry.tool}» открывает страницу, а в этой теме работает чужой инструмент. Вызов НЕ выполнен.`
-        : `Нужно подтверждение человека: «${entry.tool}» — платный запуск, а в этой теме работает чужой инструмент. Вызов НЕ выполнен.`;
+      : kind === 'sheets_write'
+        ? `Нужно подтверждение человека: «${entry.tool}» изменяет данные в Google Таблицах. Вызов НЕ выполнен.`
+        : kind === 'page'
+          ? `Нужно подтверждение человека: «${entry.tool}» открывает страницу, а в этой теме работает чужой инструмент. Вызов НЕ выполнен.`
+          : `Нужно подтверждение человека: «${entry.tool}» — платный запуск, а в этой теме работает чужой инструмент. Вызов НЕ выполнен.`;
   const instruction =
-    kind === 'repo_write'
+    kind === 'repo_write' || kind === 'sheets_write'
       ? 'Скажи человеку одной фразой, что нужно нажать «Подтвердить», дождись его ответа («Подтверждаю запуск») и повтори вызов с теми же параметрами.'
       : 'Скажи человеку одной фразой, что нужно нажать «Подтвердить», дождись его ответа и повтори вызов с теми же параметрами.';
   return [
@@ -699,15 +1120,18 @@ const needConfirmationText = (
   ].join('\n');
 };
 
-const rejectedText = (entry: TopicConfirmation, alwaysConfirmWrite: boolean) =>
-  alwaysConfirmWrite
+const rejectedText = (entry: TopicConfirmation, kind: ConfirmationKind) =>
+  kind === 'repo_write'
     ? `Человек отказался от записи в ${repoServiceLabel(entry.identifier)} («${entry.tool}»). Вызов НЕ выполнен. Не повторяй его с теми же параметрами, спроси человека, что делать дальше.`
-    : `Человек отказался от запуска «${entry.tool}». Вызов НЕ выполнен. Не повторяй его с теми же параметрами, спроси человека, что делать дальше.`;
+    : kind === 'sheets_write'
+      ? `Человек отказался от записи в Google Таблицы («${entry.tool}»). Вызов НЕ выполнен. Не повторяй его с теми же параметрами, спроси человека, что делать дальше.`
+      : `Человек отказался от запуска «${entry.tool}». Вызов НЕ выполнен. Не повторяй его с теми же параметрами, спроси человека, что делать дальше.`;
 
 /**
  * Ворота подтверждения человеком:
- *  - для пишущих инструментов GitHub/GitLab (`isArckepAlwaysConfirmWriteTool`) — в ЛЮБОЙ теме (без пометки
- *    `arckepUntrusted` и с обязательной блокировкой при Data Guard);
+ *  - для пишущих инструментов GitHub/GitLab (`isArckepAlwaysConfirmWriteTool`) и Google Таблиц
+ *    (`isArckepGoogleSheetsWriteTool`) — в ЛЮБОЙ теме (без пометки `arckepUntrusted` и с обязательной
+ *    блокировкой при Data Guard);
  *  - в теме с чужим инструментом (п. 3.Д) — для платных запусков студии и вызовов, открывающих адрес
  *    (`isArckepPageOpeningTool`). Тема без метки — сразу `proceed`.
  * Иначе:
@@ -724,28 +1148,41 @@ export const gatePaidToolCall = async (
   call: GateToolCall,
 ): Promise<GateResult> => {
   const alwaysConfirmWrite = isArckepAlwaysConfirmWriteTool(call.identifier, call.apiName);
-  const opensPage = !alwaysConfirmWrite && isArckepPageOpeningTool(call.identifier, call.apiName);
-  const kind: ConfirmationKind = alwaysConfirmWrite ? 'repo_write' : opensPage ? 'page' : 'paid';
-  const tool = alwaysConfirmWrite ? `${call.identifier}/${call.apiName}` : call.apiName;
+  const sheetsWrite =
+    !alwaysConfirmWrite && isArckepGoogleSheetsWriteTool(call.identifier, call.apiName);
+  const opensPage =
+    !alwaysConfirmWrite && !sheetsWrite && isArckepPageOpeningTool(call.identifier, call.apiName);
+  const kind: ConfirmationKind = alwaysConfirmWrite
+    ? 'repo_write'
+    : sheetsWrite
+      ? 'sheets_write'
+      : opensPage
+        ? 'page'
+        : 'paid';
+  const tool =
+    alwaysConfirmWrite || sheetsWrite ? `${call.identifier}/${call.apiName}` : call.apiName;
   const argsHash = hashToolArguments(call.arguments);
   const id = confirmationIdFor(call.identifier, tool, argsHash);
 
   try {
-    if (alwaysConfirmWrite) {
+    if (alwaysConfirmWrite || sheetsWrite) {
       const metadata = await readMetadata(db, userId, topicId);
       if (!metadata) {
         return {
           action: 'blocked',
           code: 'ARCKEP_CONFIRMATION_UNAVAILABLE',
-          content:
-            'Запись в GitHub/GitLab не выполнена: тема чата не найдена или недоступна для подтверждения.',
+          content: sheetsWrite
+            ? 'Запись в Google Таблицы не выполнена: тема чата не найдена или недоступна для подтверждения.'
+            : 'Запись в GitHub/GitLab не выполнена: тема чата не найдена или недоступна для подтверждения.',
         };
       }
       if (metadata.dataGuardProtected === true || metadata.deepseekDataGuardProtected === true) {
         return {
           action: 'blocked',
           code: 'ARCKEP_WRITE_BLOCKED_BY_DATA_GUARD',
-          content: ARCKEP_REPO_WRITE_DATA_GUARD_MESSAGE,
+          content: sheetsWrite
+            ? ARCKEP_SHEETS_WRITE_DATA_GUARD_MESSAGE
+            : ARCKEP_REPO_WRITE_DATA_GUARD_MESSAGE,
         };
       }
     } else if (!(await isTopicUntrusted(db, userId, topicId))) {
@@ -753,7 +1190,7 @@ export const gatePaidToolCall = async (
     }
 
     // Открытие адреса: подтверждается только то, что можно показать человеку целиком (describePageCall).
-    // Запись в репозиторий: аргументы должны читаться как JSON-объект, целевые координаты — в начале summary.
+    // Запись в репозиторий / Google Таблицы: аргументы должны читаться как JSON-объект, целевые координаты — в начале summary.
     let summary = '';
     if (opensPage) {
       const page = describePageCall(call.apiName, call.arguments);
@@ -775,6 +1212,16 @@ export const gatePaidToolCall = async (
         };
       }
       summary = summarizeRepoWriteCall(call.identifier, call.apiName, parsedArgs.args);
+    } else if (sheetsWrite) {
+      const parsedArgs = parseToolArgsObject(call.arguments);
+      if (!parsedArgs.ok) {
+        return {
+          action: 'blocked',
+          code: 'ARCKEP_CONFIRMATION_UNSUPPORTED',
+          content: `Вызов «${tool}» НЕ выполнен: параметры записи не читаются как JSON-объект, поэтому человеку нельзя показать целевую таблицу и изменения. Исправь аргументы и повтори.`,
+        };
+      }
+      summary = summarizeSheetsWriteCall(call.apiName, parsedArgs.args);
     } else {
       summary = summarizeToolCall(tool, call.arguments);
     }
@@ -794,7 +1241,7 @@ export const gatePaidToolCall = async (
           return {
             action: 'blocked',
             code: 'ARCKEP_CONFIRMATION_REJECTED',
-            content: rejectedText(entry, alwaysConfirmWrite),
+            content: rejectedText(entry, kind),
           };
         }
         return {
@@ -826,8 +1273,11 @@ export const gatePaidToolCall = async (
   return {
     action: 'blocked',
     code: 'ARCKEP_CONFIRMATION_UNAVAILABLE',
-    content: alwaysConfirmWrite
-      ? 'Не удалось проверить подтверждение записи в репозиторий. Вызов НЕ выполнен. Скажи человеку, что запись не удалась, и предложи повторить позже.'
-      : 'Не удалось проверить подтверждение платного запуска. Вызов НЕ выполнен. Скажи человеку, что запуск не удался, и предложи повторить позже.',
+    content:
+      kind === 'repo_write'
+        ? 'Не удалось проверить подтверждение записи в репозиторий. Вызов НЕ выполнен. Скажи человеку, что запись не удалась, и предложи повторить позже.'
+        : kind === 'sheets_write'
+          ? 'Не удалось проверить подтверждение записи в Google Таблицы. Вызов НЕ выполнен. Скажи человеку, что запись не удалась, и предложи повторить позже.'
+          : 'Не удалось проверить подтверждение платного запуска. Вызов НЕ выполнен. Скажи человеку, что запуск не удался, и предложи повторить позже.',
   };
 };

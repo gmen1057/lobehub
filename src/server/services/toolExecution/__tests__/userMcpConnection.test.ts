@@ -24,10 +24,16 @@ vi.mock('../serverRuntimes/arckepStudio', () => ({
   resolveArckepUserId: mockResolveArckepUserId,
 }));
 vi.mock('../topicTrust', () => ({
-  gatePaidToolCall: vi.fn(async () => ({ action: 'proceed' })),
+  ARCKEP_GOOGLE_SHEETS_CONNECTOR_ID: 'mcp-arckep-google-sheets',
   ARCKEP_REPO_WRITE_DATA_GUARD_MESSAGE: 'repo write disabled',
+  ARCKEP_SHEETS_WRITE_DATA_GUARD_MESSAGE: 'sheets write disabled',
+  gatePaidToolCall: vi.fn(async () => ({ action: 'proceed' })),
   isArckepAlwaysConfirmWriteTool: vi.fn(() => false),
+  isArckepGoogleSheetsWriteTool: vi.fn(() => false),
+  isGoogleSheetsDestructiveCall: vi.fn(() => true),
+  isTopicDataGuardProtected: vi.fn(async () => false),
   markTopicUntrusted: mockMark,
+  normalizeGoogleSheetsConfirmMode: vi.fn(() => 'always'),
 }));
 
 const UMCP = 'umcp-abcdefghijkl';

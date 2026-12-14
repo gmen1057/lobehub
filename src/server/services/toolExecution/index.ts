@@ -38,10 +38,17 @@ import { classifyToolError } from './errorClassification';
 import { assertMcpConnectionAllowed, getStudioMcpUrl, isInternalConnectorUrl } from './mcpPolicy';
 import { userOwnsTopic } from './topicOwnership';
 import {
+  ARCKEP_GOOGLE_SHEETS_CONNECTOR_ID,
   ARCKEP_REPO_WRITE_DATA_GUARD_MESSAGE,
+  ARCKEP_SHEETS_WRITE_DATA_GUARD_MESSAGE,
   gatePaidToolCall,
+  type GoogleSheetsConfirmMode,
   isArckepAlwaysConfirmWriteTool,
+  isArckepGoogleSheetsWriteTool,
+  isGoogleSheetsDestructiveCall,
+  isTopicDataGuardProtected,
   markTopicUntrusted,
+  normalizeGoogleSheetsConfirmMode,
 } from './topicTrust';
 import type {
   ToolExecutionContext,
@@ -209,10 +216,14 @@ export class ToolExecutionService {
   }
 
   /**
-   * arckep (19.10.2026, этап 3 «свои инструменты», п. 3.Д; 03.12.2026 — запись в GitHub/GitLab):
+   * arckep (19.10.2026, этап 3 «свои инструменты», п. 3.Д; 03.12.2026 — запись в GitHub/GitLab;
+   * 14.12.2026 — запись в Google Таблицы с режимом `write_confirm`):
    *  - пишущие инструменты `mcp-arckep-github` / `mcp-arckep-gitlab` (`isArckepAlwaysConfirmWriteTool`)
    *    всегда ждут подтверждения в основном чате (`ARCKEP_CONFIRM`) и fail-closed блокируются без `ARCKEP_CONFIRM`
    *    в фоновых задачах (`cron`), ботах (`bot`), субагентах (`threadId`), без контекста темы/БД и при Data Guard;
+   *  - пишущие инструменты `mcp-arckep-google-sheets` (`isArckepGoogleSheetsWriteTool`) всегда блокируются при
+   *    Data Guard (независимо от режима), а подтверждение зависит от `settings.write_confirm` пользователя
+   *    (`'always'` по умолчанию / `'destructive'` / `'never'`);
    *  - в теме с чужим инструментом (`umcp-*`, метка темы) платные запуски студии и вызовы, открывающие
    *    страницу по адресу (`web_fetch`, чтение страниц, импорт навыка по ссылке), также ждут подтверждения.
    * Повтор того же вызова после «Подтвердить» гасит одобрение и выполняется (см. ./topicTrust).
@@ -223,10 +234,12 @@ export class ToolExecutionService {
   ): Promise<ToolExecutionResult | undefined> {
     const { identifier, apiName } = payload;
     const alwaysConfirmWrite = isArckepAlwaysConfirmWriteTool(identifier, apiName);
+    const sheetsWrite = !alwaysConfirmWrite && isArckepGoogleSheetsWriteTool(identifier, apiName);
     const paidOrPage =
       !alwaysConfirmWrite &&
+      !sheetsWrite &&
       (isArckepPaidStudioTool(identifier, apiName) || isArckepPageOpeningTool(identifier, apiName));
-    if (!alwaysConfirmWrite && !paidOrPage) {
+    if (!alwaysConfirmWrite && !sheetsWrite && !paidOrPage) {
       return undefined;
     }
 
@@ -286,6 +299,132 @@ export class ToolExecutionService {
           success: false,
         };
       }
+    } else if (sheetsWrite) {
+      // 1. Data Guard ВСЕГДА блокирует любую запись в Google Таблицы, даже при write_confirm='never'.
+      if (context.dataGuardProtected === true) {
+        log(
+          'Google Sheets write tool %s:%s blocked by Data Guard (context flag)',
+          identifier,
+          apiName,
+        );
+        return {
+          content: ARCKEP_SHEETS_WRITE_DATA_GUARD_MESSAGE,
+          error: {
+            code: 'ARCKEP_WRITE_BLOCKED_BY_DATA_GUARD',
+            message: 'В чате с защитой данных запись в Google Таблицы отключена',
+          },
+          success: false,
+        };
+      }
+
+      // 2. Режим подтверждения пользователя (fail-closed -> 'always').
+      let confirmMode: GoogleSheetsConfirmMode = 'always';
+      if (context.serverDB && context.userId) {
+        try {
+          const plugin = await new PluginModel(context.serverDB, context.userId).findById(
+            ARCKEP_GOOGLE_SHEETS_CONNECTOR_ID,
+          );
+          confirmMode = normalizeGoogleSheetsConfirmMode(
+            (plugin?.settings as Record<string, unknown> | undefined)?.write_confirm,
+          );
+        } catch (error) {
+          log('Google Sheets write_confirm lookup failed, fail-closed to always: %O', error);
+          confirmMode = 'always';
+        }
+      }
+
+      // 3. Требуется ли подтверждение для этого вызова?
+      const needsConfirm =
+        confirmMode === 'never'
+          ? false
+          : confirmMode === 'destructive'
+            ? isGoogleSheetsDestructiveCall(apiName, payload.arguments)
+            : true;
+
+      // 4. Подтверждение не требуется — всё равно сверяем Data Guard по topics.metadata в БД.
+      if (!needsConfirm) {
+        if (context.serverDB && context.userId && context.topicId) {
+          try {
+            if (
+              await isTopicDataGuardProtected(context.serverDB, context.userId, context.topicId)
+            ) {
+              log(
+                'Google Sheets write tool %s:%s blocked by Data Guard (topics.metadata, mode=%s)',
+                identifier,
+                apiName,
+                confirmMode,
+              );
+              return {
+                content: ARCKEP_SHEETS_WRITE_DATA_GUARD_MESSAGE,
+                error: {
+                  code: 'ARCKEP_WRITE_BLOCKED_BY_DATA_GUARD',
+                  message: 'В чате с защитой данных запись в Google Таблицы отключена',
+                },
+                success: false,
+              };
+            }
+          } catch (error) {
+            log('Google Sheets Data Guard metadata check failed, fail-closed: %O', error);
+            return {
+              content:
+                'Не удалось проверить режим защиты данных чата перед записью в Google Таблицы. Вызов НЕ выполнен. Повторите попытку позже.',
+              error: {
+                code: 'ARCKEP_CONFIRMATION_UNAVAILABLE',
+                message: 'Проверка защиты данных сейчас недоступна',
+              },
+              success: false,
+            };
+          }
+        }
+        return undefined;
+      }
+
+      // 5. Подтверждение требуется: неинтерактивные контексты блокируются fail-closed без ARCKEP_CONFIRM и записи в БД.
+      const normalizedTrigger = context.trigger?.trim().toLowerCase();
+      if (
+        Boolean(context.threadId?.trim()) ||
+        normalizedTrigger === 'cron' ||
+        normalizedTrigger === 'bot'
+      ) {
+        log(
+          'Google Sheets write tool %s:%s blocked in non-interactive context (threadId=%s, trigger=%s, mode=%s)',
+          identifier,
+          apiName,
+          context.threadId ?? '-',
+          context.trigger ?? '-',
+          confirmMode,
+        );
+        return {
+          content:
+            'Запись в Google Таблицы требует подтверждения и недоступна в фоновых задачах, ботах и подзадачах. Выполните действие в основном чате или измените режим подтверждения в «Подключения → Google Таблицы». Вызов НЕ выполнен.',
+          error: {
+            code: 'ARCKEP_WRITE_REQUIRES_DIRECT_CHAT',
+            message:
+              'Запись в Google Таблицы требует подтверждения и недоступна в фоновых задачах, ботах и подзадачах',
+          },
+          success: false,
+        };
+      }
+
+      if (!context.serverDB || !context.userId || !context.topicId) {
+        log(
+          'Google Sheets write tool %s:%s blocked: missing context (db=%s, user=%s, topic=%s)',
+          identifier,
+          apiName,
+          Boolean(context.serverDB),
+          Boolean(context.userId),
+          Boolean(context.topicId),
+        );
+        return {
+          content:
+            'Запись в Google Таблицы не выполнена: подтверждение сейчас недоступно вне активного чата. Выполните действие в основном чате.',
+          error: {
+            code: 'ARCKEP_CONFIRMATION_UNAVAILABLE',
+            message: 'Подтверждение записи сейчас недоступно',
+          },
+          success: false,
+        };
+      }
     } else if (!context.serverDB || !context.userId || !context.topicId) {
       return undefined;
     }
@@ -300,18 +439,21 @@ export class ToolExecutionService {
     log('Gated tool %s:%s held: %s', identifier, apiName, gate.code);
     // Короткий текст без служебных слов («timeout», «network»…): ошибка не должна попасть под повтор
     // инструмента (errorClassification); полный текст для модели — в content.
+    const isWriteGate = alwaysConfirmWrite || sheetsWrite;
     const message =
       gate.code === 'ARCKEP_WRITE_BLOCKED_BY_DATA_GUARD'
-        ? 'В чате с защитой данных запись во внешние репозитории отключена'
+        ? sheetsWrite
+          ? 'В чате с защитой данных запись в Google Таблицы отключена'
+          : 'В чате с защитой данных запись во внешние репозитории отключена'
         : gate.code === 'ARCKEP_CONFIRMATION_REJECTED'
-          ? alwaysConfirmWrite
+          ? isWriteGate
             ? 'Человек отказался от записи'
             : 'Человек отказался от запуска'
           : gate.code === 'ARCKEP_CONFIRMATION_REQUIRED'
             ? 'Нужно подтверждение человека'
             : gate.code === 'ARCKEP_CONFIRMATION_UNSUPPORTED'
               ? 'Этот вызов нельзя подтвердить'
-              : alwaysConfirmWrite
+              : isWriteGate
                 ? 'Подтверждение записи сейчас недоступно'
                 : 'Подтверждение сейчас недоступно';
     return { content: gate.content, error: { code: gate.code, message }, success: false };
@@ -361,7 +503,7 @@ export class ToolExecutionService {
           if (value === undefined || value === null || value === '') continue;
           const text = String(value)
             .replaceAll(/[\r\n\0]/g, '')
-            .slice(0, 2000);
+            .slice(0, 8192);
           if (text) settings[key] = text;
         }
       }
