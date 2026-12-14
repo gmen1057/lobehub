@@ -28,6 +28,7 @@ vi.mock('../topicTrust', () => ({
   ARCKEP_REPO_WRITE_DATA_GUARD_MESSAGE: 'repo write disabled',
   ARCKEP_SHEETS_WRITE_DATA_GUARD_MESSAGE: 'sheets write disabled',
   gatePaidToolCall: vi.fn(async () => ({ action: 'proceed' })),
+  getTopicDataGuardStatus: vi.fn(async () => 'unprotected'),
   isArckepAlwaysConfirmWriteTool: vi.fn(() => false),
   isArckepGoogleSheetsWriteTool: vi.fn(() => false),
   isGoogleSheetsDestructiveCall: vi.fn(() => true),

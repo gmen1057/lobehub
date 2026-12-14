@@ -159,15 +159,32 @@ const readMetadata = async (
   return metadata && typeof metadata === 'object' ? (metadata as TopicMetadataShape) : {};
 };
 
+export type TopicDataGuardStatus = 'missing' | 'protected' | 'unprotected';
+
+/**
+ * Статус защиты данных (Data Guard) темы в `topics.metadata`:
+ *  - `'protected'` — включён `dataGuardProtected` или `deepseekDataGuardProtected`;
+ *  - `'unprotected'` — тема найдена и принадлежит пользователю, Data Guard выключен;
+ *  - `'missing'` — тема не найдена или принадлежит другому пользователю (fail-closed!).
+ */
+export const getTopicDataGuardStatus = async (
+  db: LobeChatDatabase,
+  userId: string,
+  topicId: string,
+): Promise<TopicDataGuardStatus> => {
+  const metadata = await readMetadata(db, userId, topicId);
+  if (!metadata) return 'missing';
+  return metadata.dataGuardProtected === true || metadata.deepseekDataGuardProtected === true
+    ? 'protected'
+    : 'unprotected';
+};
+
 /** Включена ли в `topics.metadata` защита данных (Data Guard) — для проверки даже без подтверждения. */
 export const isTopicDataGuardProtected = async (
   db: LobeChatDatabase,
   userId: string,
   topicId: string,
-): Promise<boolean> => {
-  const metadata = await readMetadata(db, userId, topicId);
-  return metadata?.dataGuardProtected === true || metadata?.deepseekDataGuardProtected === true;
-};
+): Promise<boolean> => (await getTopicDataGuardStatus(db, userId, topicId)) === 'protected';
 
 /**
  * Пометить тему: в ней работает чужой инструмент. Первая метка остаётся (`since`, `identifier` не
@@ -723,9 +740,10 @@ const SHEETS_SAFE_MANAGE_ROWS_COLS_ACTIONS = new Set([
   'insert_columns',
   'insert_rows',
 ]);
-const FORMULA_CELL_RE = /^\s*=/;
+const FORMULA_CELL_RE =
+  /^\s*(?:=|@\s*[a-z_][\w.]*\s*\(|[+-]\s*(?:=|[a-z_][\w.]*\s*\(|\(|[a-z]{1,3}\d))/i;
 const NETWORK_FORMULA_RE =
-  /^\s*=\s*(?:IMPORTDATA|IMPORTXML|IMPORTHTML|IMPORTFEED|IMPORTRANGE|IMAGE|WEBSERVICE|HYPERLINK)\b/i;
+  /^\s*(?:=\s*|[+-]\s*(?:=\s*)?|@\s*)(?:IMPORTDATA|IMPORTXML|IMPORTHTML|IMPORTFEED|IMPORTRANGE|IMAGE|WEBSERVICE|HYPERLINK)\b/i;
 
 const isSafePrimitiveCell = (cell: unknown): boolean =>
   cell === null ||
@@ -1025,8 +1043,12 @@ export const summarizeSheetsWriteCall = (apiName: string, rawArguments: unknown)
       parts.push(`${dimLabel} ${startIndex}..${endIndex}`);
     } else if (startRow && endRow) {
       parts.push(`строки ${startRow}..${endRow}`);
+    } else if (startRow) {
+      parts.push(`со строки ${startRow}`);
     } else if (startCol && endCol) {
       parts.push(`столбцы ${startCol}..${endCol}`);
+    } else if (startCol) {
+      parts.push(action === 'auto_resize' ? `столбец ${startCol}` : `со столбца ${startCol}`);
     } else if (startGeneric && endGeneric) {
       parts.push(`${dimLabel} ${startGeneric}..${endGeneric}`);
     } else if ((startIndex ?? indexVal) && countVal) {
@@ -1047,15 +1069,39 @@ export const summarizeSheetsWriteCall = (apiName: string, rawArguments: unknown)
       if (frozenRows) parts.push(`строк: ${frozenRows}`);
       if (frozenCols) parts.push(`столбцов: ${frozenCols}`);
     }
-    if (
-      action === 'format_cells' &&
-      args.format &&
-      typeof args.format === 'object' &&
-      !Array.isArray(args.format)
-    ) {
-      const formatKeys = Object.keys(args.format as Record<string, unknown>);
-      if (formatKeys.length > 0) {
-        parts.push(`формат: ${oneLine(formatKeys.join(', '), 60)}`);
+    if (action === 'format_cells') {
+      const styleParts: string[] = [];
+      if (args.bold === true) styleParts.push('жирный');
+      else if (args.bold === false) styleParts.push('не жирный');
+      if (args.italic === true) styleParts.push('курсив');
+      else if (args.italic === false) styleParts.push('без курсива');
+      const fontSize = cleanField(args.font_size, 12);
+      if (fontSize) styleParts.push(`шрифт ${fontSize} pt`);
+      const textColor = cleanField(args.text_color, 20);
+      if (textColor) styleParts.push(`текст ${textColor}`);
+      const bgColor = cleanField(args.background_color, 20);
+      if (bgColor) styleParts.push(`фон ${bgColor}`);
+      const hAlign = cleanField(args.horizontal_align, 20);
+      if (hAlign) styleParts.push(`выравнивание ${hAlign}`);
+      const numType = cleanField(args.number_format_type, 24);
+      const numPattern = cleanField(args.number_format_pattern, 32);
+      if (numType && numPattern) {
+        styleParts.push(`формат ${numType} (${numPattern})`);
+      } else if (numType) {
+        styleParts.push(`формат ${numType}`);
+      } else if (numPattern) {
+        styleParts.push(`формат ${numPattern}`);
+      }
+      const wrapStrategy = cleanField(args.wrap_strategy, 24);
+      if (wrapStrategy) styleParts.push(`перенос ${wrapStrategy}`);
+
+      if (styleParts.length > 0) {
+        parts.push(oneLine(styleParts.join(', '), 160));
+      } else if (args.format && typeof args.format === 'object' && !Array.isArray(args.format)) {
+        const formatKeys = Object.keys(args.format as Record<string, unknown>);
+        if (formatKeys.length > 0) {
+          parts.push(`формат: ${oneLine(formatKeys.join(', '), 60)}`);
+        }
       }
     }
   } else {

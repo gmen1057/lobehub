@@ -42,11 +42,11 @@ import {
   ARCKEP_REPO_WRITE_DATA_GUARD_MESSAGE,
   ARCKEP_SHEETS_WRITE_DATA_GUARD_MESSAGE,
   gatePaidToolCall,
+  getTopicDataGuardStatus,
   type GoogleSheetsConfirmMode,
   isArckepAlwaysConfirmWriteTool,
   isArckepGoogleSheetsWriteTool,
   isGoogleSheetsDestructiveCall,
-  isTopicDataGuardProtected,
   markTopicUntrusted,
   normalizeGoogleSheetsConfirmMode,
 } from './topicTrust';
@@ -341,33 +341,60 @@ export class ToolExecutionService {
             ? isGoogleSheetsDestructiveCall(apiName, payload.arguments)
             : true;
 
-      // 4. Подтверждение не требуется — всё равно сверяем Data Guard по topics.metadata в БД.
+      // 4. Подтверждение не требуется — всё равно fail-closed сверяем Data Guard по topics.metadata в БД.
       if (!needsConfirm) {
-        if (context.serverDB && context.userId && context.topicId) {
-          try {
-            if (
-              await isTopicDataGuardProtected(context.serverDB, context.userId, context.topicId)
-            ) {
-              log(
-                'Google Sheets write tool %s:%s blocked by Data Guard (topics.metadata, mode=%s)',
-                identifier,
-                apiName,
-                confirmMode,
-              );
-              return {
-                content: ARCKEP_SHEETS_WRITE_DATA_GUARD_MESSAGE,
-                error: {
-                  code: 'ARCKEP_WRITE_BLOCKED_BY_DATA_GUARD',
-                  message: 'В чате с защитой данных запись в Google Таблицы отключена',
-                },
-                success: false,
-              };
-            }
-          } catch (error) {
-            log('Google Sheets Data Guard metadata check failed, fail-closed: %O', error);
+        if (!context.serverDB || !context.userId || !context.topicId) {
+          log(
+            'Google Sheets write tool %s:%s blocked (mode=%s): missing context for Data Guard check (db=%s, user=%s, topic=%s)',
+            identifier,
+            apiName,
+            confirmMode,
+            Boolean(context.serverDB),
+            Boolean(context.userId),
+            Boolean(context.topicId),
+          );
+          return {
+            content:
+              'Запись в Google Таблицы не выполнена: не удалось проверить режим защиты данных вне активного чата. Выполните действие в своём чате.',
+            error: {
+              code: 'ARCKEP_CONFIRMATION_UNAVAILABLE',
+              message: 'Проверка защиты данных сейчас недоступна',
+            },
+            success: false,
+          };
+        }
+        try {
+          const dgStatus = await getTopicDataGuardStatus(
+            context.serverDB,
+            context.userId,
+            context.topicId,
+          );
+          if (dgStatus === 'protected') {
+            log(
+              'Google Sheets write tool %s:%s blocked by Data Guard (topics.metadata, mode=%s)',
+              identifier,
+              apiName,
+              confirmMode,
+            );
+            return {
+              content: ARCKEP_SHEETS_WRITE_DATA_GUARD_MESSAGE,
+              error: {
+                code: 'ARCKEP_WRITE_BLOCKED_BY_DATA_GUARD',
+                message: 'В чате с защитой данных запись в Google Таблицы отключена',
+              },
+              success: false,
+            };
+          }
+          if (dgStatus === 'missing') {
+            log(
+              'Google Sheets write tool %s:%s blocked (mode=%s): topic missing or not owned',
+              identifier,
+              apiName,
+              confirmMode,
+            );
             return {
               content:
-                'Не удалось проверить режим защиты данных чата перед записью в Google Таблицы. Вызов НЕ выполнен. Повторите попытку позже.',
+                'Запись в Google Таблицы не выполнена: тема чата не найдена или недоступна для проверки защиты данных.',
               error: {
                 code: 'ARCKEP_CONFIRMATION_UNAVAILABLE',
                 message: 'Проверка защиты данных сейчас недоступна',
@@ -375,6 +402,17 @@ export class ToolExecutionService {
               success: false,
             };
           }
+        } catch (error) {
+          log('Google Sheets Data Guard metadata check failed, fail-closed: %O', error);
+          return {
+            content:
+              'Не удалось проверить режим защиты данных чата перед записью в Google Таблицы. Вызов НЕ выполнен. Повторите попытку позже.',
+            error: {
+              code: 'ARCKEP_CONFIRMATION_UNAVAILABLE',
+              message: 'Проверка защиты данных сейчас недоступна',
+            },
+            success: false,
+          };
         }
         return undefined;
       }
