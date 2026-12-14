@@ -1712,7 +1712,10 @@ export const createRuntimeExecutors = (
         }
       };
 
-      const maxAttempts = LLM_MAX_RETRIES + 1;
+      // OpenRouter already tries Prime Intellect and Z.ai in one request.
+      // Replaying a dropped connection could start a second non-abortable generation.
+      const maxRetries = model === 'z-ai/glm-5.4' ? 0 : LLM_MAX_RETRIES;
+      const maxAttempts = maxRetries + 1;
       let recoveredInput = false;
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -3047,7 +3050,7 @@ export const createRuntimeExecutors = (
           if (
             !hasReceivedResult &&
             !interrupted &&
-            shouldRetryLLM(effectiveKind, attempt, LLM_MAX_RETRIES)
+            shouldRetryLLM(effectiveKind, attempt, maxRetries)
           ) {
             const delayMs = getLLMRetryDelayMs(attempt);
 
