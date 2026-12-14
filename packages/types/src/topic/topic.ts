@@ -4,12 +4,7 @@ import type { BaseDataModel } from '../meta';
 export type ShareVisibility = 'private' | 'link';
 
 export type TimeGroupId =
-  | 'today'
-  | 'yesterday'
-  | 'week'
-  | 'month'
-  | `${number}-${string}`
-  | `${number}`;
+  'today' | 'yesterday' | 'week' | 'month' | `${number}-${string}` | `${number}`;
 
 export enum TopicDisplayMode {
   ByCreatedTime = 'byTime',
@@ -40,6 +35,22 @@ export interface ChatTopicBotContext {
   platformThreadId: string;
 }
 
+export type PinnedTaskRuleCategory = 'calculation' | 'scope' | 'constraint';
+
+export interface PinnedTaskRuleItem {
+  category: PinnedTaskRuleCategory;
+  id: string;
+  sourceMessageId?: string;
+  text: string;
+}
+
+export interface TopicPinnedTaskRules {
+  items: PinnedTaskRuleItem[];
+  revision: number;
+  updatedAt: string;
+  version: 1;
+}
+
 export interface ChatTopicMetadata {
   bot?: ChatTopicBotContext;
   boundDeviceId?: string;
@@ -48,6 +59,11 @@ export interface ChatTopicMetadata {
    */
   cronJobId?: string;
   model?: string;
+  /**
+   * Durable task conditions & calculation rules pinned across rolling compressions
+   * and deep multi-hundred-message threads so formulas, thresholds, and exclusions never wash out.
+   */
+  pinnedTaskRules?: TopicPinnedTaskRules;
   provider?: string;
   userMemoryExtractRunState?: TopicUserMemoryExtractRunState;
   userMemoryExtractStatus?: 'pending' | 'completed' | 'failed';

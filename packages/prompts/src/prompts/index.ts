@@ -11,6 +11,7 @@ export * from './groupChat';
 export * from './gtd';
 export * from './knowledgeBaseQA';
 export * from './messagesToText';
+export * from './pinnedTaskRules';
 export * from './plugin';
 export * from './remoteDevice';
 export * from './search';

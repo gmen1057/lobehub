@@ -7,8 +7,15 @@ import {
   compressContextSystemPrompt,
   compressContextUserPrompt,
   fileReferences,
+  formatExistingPinnedRulesBlock,
+  mergePinnedTaskRules,
+  parseCompressionOutputWithPinnedRules,
 } from '@lobechat/prompts';
-import { type UIChatMessage } from '@lobechat/types';
+import {
+  type ChatTopicMetadata,
+  type TopicPinnedTaskRules,
+  type UIChatMessage,
+} from '@lobechat/types';
 import { and, eq, isNull } from 'drizzle-orm';
 
 import { MessageModel } from '@/database/models/message';
@@ -37,6 +44,7 @@ import {
 } from '@/server/services/projectWorkspace';
 
 import { getActiveTopicCompactions } from './compactionRegistry';
+import { persistTopicPinnedTaskRules } from './pinnedTaskRules';
 
 export {
   hasInFlightTopicCompaction,
@@ -250,10 +258,13 @@ const hasOversizedDeepSeekUserTurn = (
 };
 
 const buildCompressionPromptMessages = (params: {
+  existingPinnedRules?: TopicPinnedTaskRules;
   existingSummary?: string;
   fileRefsText: string;
   messages: UIChatMessage[];
 }): ChatStreamPayload['messages'] => {
+  const existingPinnedBlock = formatExistingPinnedRulesBlock(params.existingPinnedRules);
+  const existingPinnedPrefix = existingPinnedBlock ? `${existingPinnedBlock}\n\n` : '';
   const existingSummary = params.existingSummary?.trim();
   const existingSummaryBlock = existingSummary
     ? `<existing_summary>\n${existingSummary}\n</existing_summary>\n\n`
@@ -274,18 +285,19 @@ const buildCompressionPromptMessages = (params: {
       role: 'system',
     },
     {
-      content: `${existingSummaryBlock}${historyBlock}${fileRefsBlock}\n\n${compressContextUserPrompt}`,
+      content: `${existingPinnedPrefix}${existingSummaryBlock}${historyBlock}${fileRefsBlock}\n\n${compressContextUserPrompt}`,
       role: 'user',
     },
   ];
 };
 
 const buildDeepSeekAlternatingCompressionMessages = (params: {
+  existingPinnedRules?: TopicPinnedTaskRules;
   existingSummary?: string;
   fileRefsText: string;
   messages: UIChatMessage[];
 }): ChatStreamPayload['messages'] => {
-  const { existingSummary, fileRefsText, messages: inputMessages } = params;
+  const { existingPinnedRules, existingSummary, fileRefsText, messages: inputMessages } = params;
   const result: ChatStreamPayload['messages'] = [
     { content: compressContextSystemPrompt, role: 'system' },
   ];
@@ -293,6 +305,11 @@ const buildDeepSeekAlternatingCompressionMessages = (params: {
   const pushAlternatingUserSegment = (content: string) => {
     result.push({ content, role: 'user' }, { content: DEEPSEEK_CHUNK_ACK, role: 'assistant' });
   };
+
+  const pinnedBlock = formatExistingPinnedRulesBlock(existingPinnedRules);
+  if (pinnedBlock) {
+    pushAlternatingUserSegment(pinnedBlock);
+  }
 
   const trimmedSummary = existingSummary?.trim();
   if (trimmedSummary) {
@@ -675,6 +692,7 @@ export const compactTopic = async (params: CompactTopicParams): Promise<CompactT
         agentId: topics.agentId,
         groupId: topics.groupId,
         id: topics.id,
+        metadata: topics.metadata,
         sessionId: topics.sessionId,
       })
       .from(topics)
@@ -835,7 +853,13 @@ export const compactTopic = async (params: CompactTopicParams): Promise<CompactT
       topicId,
     });
 
+    const initialPinnedRules: TopicPinnedTaskRules | undefined =
+      (topic.metadata as ChatTopicMetadata | undefined)?.pinnedTaskRules ??
+      (priorCompressedGroups[0]?.metadata as { pinnedTaskRules?: TopicPinnedTaskRules } | undefined)
+        ?.pinnedTaskRules;
+
     const runSummarizerPass = async (pass: {
+      existingPinnedRules?: TopicPinnedTaskRules;
       existingSummary?: string;
       maxFileRefsTokens?: number;
       messages: UIChatMessage[];
@@ -862,14 +886,18 @@ export const compactTopic = async (params: CompactTopicParams): Promise<CompactT
       let rawPromptMessages: ChatStreamPayload['messages'];
       if (shouldTruncateFileRefs) {
         rawPromptMessages = buildCompressionPromptMessages({
+          existingPinnedRules: pass.existingPinnedRules,
           existingSummary: pass.existingSummary,
           fileRefsText: boundedFileRefsText,
           messages: pass.messages,
         });
       } else {
         const compressOptions =
-          pass.existingSummary || pass.priorGroups.length > 0
+          pass.existingSummary || pass.priorGroups.length > 0 || pass.existingPinnedRules
             ? {
+                ...(pass.existingPinnedRules
+                  ? { existingPinnedRules: pass.existingPinnedRules }
+                  : {}),
                 ...(pass.existingSummary ? { existingSummary: pass.existingSummary } : {}),
                 ...(pass.priorGroups.length > 0 ? { priorMessages: pass.priorGroups } : {}),
               }
@@ -888,6 +916,7 @@ export const compactTopic = async (params: CompactTopicParams): Promise<CompactT
         );
       const compressionMessages = needsDeepSeekTurnChunking
         ? buildDeepSeekAlternatingCompressionMessages({
+            existingPinnedRules: pass.existingPinnedRules,
             existingSummary: pass.existingSummary,
             fileRefsText: boundedFileRefsText,
             messages: pass.messages,
@@ -959,20 +988,35 @@ export const compactTopic = async (params: CompactTopicParams): Promise<CompactT
         ? [...sanitizedPriorCompressedGroups, ...preparedMessages]
         : preparedMessages;
     const allFileRefsText = fileReferences(fileReferenceSources).trim();
+    const initialPinnedBlock = formatExistingPinnedRulesBlock(initialPinnedRules);
+    const pinnedRulesTokens = initialPinnedBlock
+      ? estimateSummaryBlockTokens(initialPinnedBlock)
+      : 0;
     const singlePassTokens =
       PROMPT_OVERHEAD_TOKENS +
+      pinnedRulesTokens +
       estimateSummaryBlockTokens(sanitizedExistingSummary) +
       (allFileRefsText ? estimateDeepSeekUserTurnTokens(allFileRefsText) + 32 : 0) +
       preparedMessages.reduce((sum, msg) => sum + estimatePreparedMessageTokens(msg), 0);
 
     let summaryContent: string;
+    let rollingPinnedRules: TopicPinnedTaskRules | undefined = initialPinnedRules;
 
     if (singlePassTokens <= safeBudget) {
-      summaryContent = await runSummarizerPass({
+      const rawSingle = await runSummarizerPass({
+        existingPinnedRules: rollingPinnedRules,
         existingSummary: sanitizedExistingSummary,
         messages: preparedMessages,
         priorGroups: sanitizedPriorCompressedGroups,
       });
+      const parsedSingle = parseCompressionOutputWithPinnedRules(rawSingle);
+      rollingPinnedRules = mergePinnedTaskRules({
+        compressedMessages: sourceMessagesForSummarizer,
+        existingRules: rollingPinnedRules,
+        existingSummary: sanitizedExistingSummary,
+        parsedOutput: parsedSingle,
+      });
+      summaryContent = parsedSingle.summaryContent;
     } else {
       const maxSummaryTokens = Math.max(4_000, Math.floor(safeBudget * 0.25));
       const maxSummaryBodyTokens = Math.max(256, maxSummaryTokens - 64);
@@ -987,26 +1031,51 @@ export const compactTopic = async (params: CompactTopicParams): Promise<CompactT
             )
           : sanitizedExistingSummary;
 
-      const summaryReserve = PROMPT_OVERHEAD_TOKENS + maxSummaryTokens + fileRefsReserve + 1_024;
+      const summaryReserve =
+        PROMPT_OVERHEAD_TOKENS + pinnedRulesTokens + maxSummaryTokens + fileRefsReserve + 1_024;
       const batchMessageBudget = Math.max(4_000, safeBudget - summaryReserve);
       const batches = partitionMessagesIntoBatches(preparedMessages, batchMessageBudget);
 
       if (batches.length === 0) {
-        summaryContent = await runSummarizerPass({
+        const rawEmpty = await runSummarizerPass({
+          existingPinnedRules: rollingPinnedRules,
           existingSummary: rollingSummary,
           maxFileRefsTokens: fileRefsReserve,
           messages: [],
           priorGroups: sanitizedPriorCompressedGroups,
         });
+        const parsedEmpty = parseCompressionOutputWithPinnedRules(rawEmpty);
+        rollingPinnedRules = mergePinnedTaskRules({
+          compressedMessages: [],
+          existingRules: rollingPinnedRules,
+          existingSummary: rollingSummary,
+          parsedOutput: parsedEmpty,
+        });
+        summaryContent = parsedEmpty.summaryContent;
       } else {
+        let batchStartOffset = 0;
         for (let i = 0; i < batches.length; i++) {
           const priorGroupsForPass = i === 0 ? sanitizedPriorCompressedGroups : [];
-          const nextSummary = await runSummarizerPass({
+          const batchSourceSlice = sourceMessagesForSummarizer.slice(
+            batchStartOffset,
+            batchStartOffset + batches[i].length,
+          );
+          batchStartOffset += batches[i].length;
+          const rawNext = await runSummarizerPass({
+            existingPinnedRules: rollingPinnedRules,
             existingSummary: rollingSummary,
             maxFileRefsTokens: fileRefsReserve,
             messages: batches[i],
             priorGroups: priorGroupsForPass,
           });
+          const parsedPass = parseCompressionOutputWithPinnedRules(rawNext);
+          rollingPinnedRules = mergePinnedTaskRules({
+            compressedMessages: batchSourceSlice,
+            existingRules: rollingPinnedRules,
+            existingSummary: rollingSummary,
+            parsedOutput: parsedPass,
+          });
+          const nextSummary = parsedPass.summaryContent;
           rollingSummary =
             i < batches.length - 1 && estimateSummaryBlockTokens(nextSummary) > maxSummaryTokens
               ? truncateMiddleToTokenBudget(nextSummary, maxSummaryBodyTokens, 'rolling summary')
@@ -1034,6 +1103,9 @@ export const compactTopic = async (params: CompactTopicParams): Promise<CompactT
       },
       summaryContent,
     );
+    if (rollingPinnedRules || initialPinnedRules) {
+      await persistTopicPinnedTaskRules(db, userId, topicId, rollingPinnedRules);
+    }
 
     return {
       compacted: true,

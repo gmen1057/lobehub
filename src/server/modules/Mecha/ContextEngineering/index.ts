@@ -63,6 +63,7 @@ export const serverMessagesEngine = async ({
   forceFinishPrompt,
   historyCount,
   historySummary,
+  topicPinnedRules,
   formatHistorySummary,
   knowledge,
   agentDocuments,
@@ -107,6 +108,7 @@ export const serverMessagesEngine = async ({
     historyCount,
 
     historySummary,
+    ...(topicPinnedRules && { topicPinnedRules }),
 
     inputTemplate,
 

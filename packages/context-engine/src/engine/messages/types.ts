@@ -5,6 +5,7 @@ import type {
   RuntimeSelectedSkill,
   RuntimeSelectedTool,
   RuntimeStepContext,
+  TopicPinnedTaskRules,
 } from '@lobechat/types';
 
 import type { OpenAIChatMessage, UIChatMessage } from '@/types/index';
@@ -236,6 +237,8 @@ export interface MessagesEngineParams {
   historyCount?: number;
   /** History summary content */
   historySummary?: string;
+  /** Durable pinned task conditions & calculation rules for the current topic */
+  topicPinnedRules?: TopicPinnedTaskRules;
   /** Input template */
   inputTemplate?: string;
   /** System role */

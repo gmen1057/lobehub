@@ -15,6 +15,7 @@ import { sanitizeFileName } from '@/utils/sanitizeFileName';
 import { buildXlsxFile, EXCEL_MIME_TYPE, extractSpreadsheetRows } from '@/utils/spreadsheet';
 
 import { FileService } from '../file';
+import { pruneTopicPinnedTaskRulesBeforeDelete } from '../topic/pinnedTaskRules';
 
 const log = debug('lobe-server:message-service');
 
@@ -46,6 +47,7 @@ interface CreateMessageResult {
  * After performing update/delete operations, conditionally returns message list based on sessionId/topicId.
  */
 export class MessageService {
+  private db: LobeChatDatabase;
   private messageModel: MessageModel;
   private fileService: FileService;
   private compressionRepository: CompressionRepository;
@@ -53,6 +55,7 @@ export class MessageService {
   private userId: string;
 
   constructor(db: LobeChatDatabase, userId: string) {
+    this.db = db;
     this.messageModel = new MessageModel(db, userId);
     this.fileService = new FileService(db, userId);
     this.compressionRepository = new CompressionRepository(db, userId);
@@ -142,6 +145,7 @@ export class MessageService {
    * Pattern: delete + conditional query
    */
   async removeMessages(ids: string[], options?: QueryOptions) {
+    await pruneTopicPinnedTaskRulesBeforeDelete(this.db, this.userId, ids);
     await this.messageModel.deleteMessages(ids);
     return this.queryWithSuccess(options);
   }
@@ -151,6 +155,7 @@ export class MessageService {
    * Pattern: delete + conditional query
    */
   async removeMessage(id: string, options?: QueryOptions) {
+    await pruneTopicPinnedTaskRulesBeforeDelete(this.db, this.userId, [id]);
     await this.messageModel.deleteMessage(id);
     return this.queryWithSuccess(options);
   }

@@ -17,7 +17,7 @@ import type {
   UserMemoryData,
 } from '@lobechat/context-engine';
 import type { PageContentContext } from '@lobechat/prompts';
-import type { UIChatMessage } from '@lobechat/types';
+import type { TopicPinnedTaskRules, UIChatMessage } from '@lobechat/types';
 
 /**
  * Model capability checker functions for server-side
@@ -109,6 +109,8 @@ export interface ServerMessagesEngineParams {
   historyCount?: number;
   /** History summary content */
   historySummary?: string;
+  /** Durable pinned task conditions & calculation rules for the current topic */
+  topicPinnedRules?: TopicPinnedTaskRules;
   /** Input template */
   inputTemplate?: string;
   // ========== Knowledge ==========

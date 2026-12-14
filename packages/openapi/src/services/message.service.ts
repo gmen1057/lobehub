@@ -13,6 +13,7 @@ import {
   hasInFlightTopicCompaction,
   hasInFlightTopicCompactionsForUser,
 } from '@/server/services/topic/compactionRegistry';
+import { pruneTopicPinnedTaskRulesBeforeDelete } from '@/server/services/topic/pinnedTaskRules';
 
 import { BaseService } from '../common/base.service';
 import { processPaginationConditions } from '../helpers/pagination';
@@ -711,7 +712,7 @@ export class MessageService extends BaseService {
    */
   async deleteMessage(
     messageId: string,
-    options?: { skipTopicIdleCheck?: boolean },
+    options?: { skipPinnedRulesPrune?: boolean; skipTopicIdleCheck?: boolean },
   ): Promise<void> {
     try {
       if (!options?.skipTopicIdleCheck) {
@@ -733,6 +734,10 @@ export class MessageService extends BaseService {
       // Apply permission conditions
       if (permissionResult.condition?.userId) {
         whereConditions.push(eq(messages.userId, permissionResult.condition.userId));
+      }
+
+      if (!options?.skipPinnedRulesPrune) {
+        await pruneTopicPinnedTaskRulesBeforeDelete(this.db, this.userId, [messageId]);
       }
 
       // Use a transaction to delete messages and their associations with files
@@ -759,6 +764,7 @@ export class MessageService extends BaseService {
   }> {
     try {
       await this.assertMessagesTopicsIdle(messageIds);
+      await pruneTopicPinnedTaskRulesBeforeDelete(this.db, this.userId, messageIds);
 
       const result = {
         errors: [] as Array<{ error: string; messageId: string }>,
@@ -768,7 +774,10 @@ export class MessageService extends BaseService {
 
       for (const messageId of messageIds) {
         try {
-          await this.deleteMessage(messageId, { skipTopicIdleCheck: true });
+          await this.deleteMessage(messageId, {
+            skipPinnedRulesPrune: true,
+            skipTopicIdleCheck: true,
+          });
           result.success++;
         } catch (error) {
           result.failed++;

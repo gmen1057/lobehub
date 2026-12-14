@@ -10,7 +10,10 @@ export {
   MIN_ARTIFACT_BODY_TO_COMPACT,
   RECENT_UNCOMPACTED_USER_TURNS,
 } from './ArckepToolResultTrim';
-export { CompressedGroupRoleTransformProcessor } from './CompressedGroupRoleTransform';
+export {
+  type CompressedGroupRoleTransformConfig,
+  CompressedGroupRoleTransformProcessor,
+} from './CompressedGroupRoleTransform';
 export {
   DisabledToolCallFilter,
   type DisabledToolCallFilterConfig,
@@ -49,6 +52,11 @@ export {
   type ToolResultImagesConfig,
   ToolResultImagesProcessor,
 } from './ToolResultImages';
+export {
+  DEEP_THREAD_PINNED_RULES_STRIDE,
+  type TopicPinnedRulesConfig,
+  TopicPinnedRulesProcessor,
+} from './TopicPinnedRules';
 
 // Re-export types
 export type { AgentInfo, GroupRoleTransformConfig } from './GroupRoleTransform';

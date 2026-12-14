@@ -115,6 +115,7 @@ import { CONTINUATION_CONTEXT } from '@/server/services/textFiles/diagnostics';
 import { TextFileStore } from '@/server/services/textFiles/store';
 import { deviceProxy } from '@/server/services/toolExecution/deviceProxy';
 import { markTopicIfUserMcp } from '@/server/services/toolExecution/topicTrust';
+import { loadTopicPinnedTaskRules } from '@/server/services/topic/pinnedTaskRules';
 import { isChunkingUnsupported } from '@/utils/isChunkingUnsupported';
 
 import { topicHasCodeArtifacts } from '../topicContext/codeArtifacts';
@@ -2425,6 +2426,8 @@ export class AiAgentService {
       log('execAgent: failed to build operationSkillSet: %O', error);
     }
 
+    const topicPinnedRules = await loadTopicPinnedTaskRules(this.db, this.userId, topicId);
+
     // 19. Create operation using AgentRuntimeService
     log(
       'execAgent: creating operation %s — agentDocuments=%d, knowledgeBases=%s, tools=%d, skills=%d',
@@ -2461,6 +2464,7 @@ export class AiAgentService {
           topicCacheTtlMs,
           topicCacheWarm,
           topicId,
+          ...(topicPinnedRules ? { topicPinnedRules } : {}),
           trigger,
           ...(estimatedAnthropicInputTokens !== undefined
             ? { cacheTTLEstimatedInputTokens: estimatedAnthropicInputTokens }
