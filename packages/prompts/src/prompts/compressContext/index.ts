@@ -9,7 +9,19 @@ export const compressContextSystemPrompt = `You are a conversation context compr
 
 ## Output Format
 
-Structure your summary using these sections (omit empty sections, and translate ALL section headings into the language of the conversation):
+1. **Pinned Task & Calculation Rules Ledger (<pinned_rules>...</pinned_rules>, when applicable):**
+   If <existing_pinned_rules> is provided OR the conversation contains durable calculation formulas, metric/cohort thresholds (e.g., ABC 30%/70%, weights, coefficients, indices, rounding), dataset scope/row exclusions, or immutable output/terminology mandates, emit a raw XML <pinned_rules> block FIRST before the summary (do NOT wrap <pinned_rules> in markdown code fences):
+   <pinned_rules>
+   - [R1 | calculation] Exact formula, metric/cohort definition, weights, coefficients, or numeric thresholds [source_message_id: ...]
+   - [R2 | scope] Dataset boundaries, included/excluded rows, periods, or source-of-truth tables [source_message_id: ...]
+   - [R3 | constraint] Hard output, terminology, or formatting rule [source_message_id: ...]
+   </pinned_rules>
+   - Keep every active [Rk] from <existing_pinned_rules> intact with its ID (R1, R2, ...) even when recent turns focus on formatting or other subtasks.
+   - If the user explicitly changed a rule in <chat_history>, update that [Rk | category] line with the new rule; if the user explicitly cancelled a rule without replacement, emit - [Rk | revoked] Cancelled by user. NEVER drop an existing [Rk] silently.
+   - Omit <pinned_rules> only for casual chats with no durable task rules and no <existing_pinned_rules>.
+
+2. **Structured Summary:**
+   After <pinned_rules> (if any), structure your summary using these sections (omit empty sections, and translate ALL section headings into the language of the conversation):
 
 ### Context
 Brief background, active goal, and conversation setup (1-2 sentences max)
@@ -84,6 +96,6 @@ Preserve essential code snippets, commands, or technical syntax
 - Recipient should be able to continue the conversation seamlessly without repeating failed approaches or losing user constraints
 - Prioritize information that affects future responses`;
 
-export const compressContextUserPrompt = `Please compress the above conversation context into a single, self-contained structured summary in the conversation's language (including section headings). If a prior summary is provided above, consolidate it with the conversation history into one unified summary without appending duplicate sections or dropping immutable user constraints, durable facts, rejected approaches, exact identifiers, active fileIds, or URLs. If a current user request focus block is provided above, do not include or answer it — use it only to ensure all details needed to answer it are preserved.
+export const compressContextUserPrompt = `Please compress the above conversation context into a single, self-contained structured summary in the conversation's language (including section headings). If <existing_pinned_rules> or durable calculation formulas, metric thresholds, dataset exclusions, or hard constraints exist, emit <pinned_rules>...</pinned_rules> first without silently dropping any active [Rk] rule unless explicitly revoked by the user ([Rk | revoked]). If a prior summary is provided above, consolidate it with the conversation history into one unified summary without appending duplicate sections or dropping immutable user constraints, durable facts, rejected approaches, exact identifiers, active fileIds, or URLs. If a current user request focus block is provided above, do not include or answer it — use it only to ensure all details needed to answer it are preserved.
 
-Output ONLY the structured summary following the format specified. No additional commentary or meta-discussion.`;
+Output ONLY the structured summary (preceded by <pinned_rules>...</pinned_rules> when applicable) following the format specified. No additional commentary or meta-discussion.`;

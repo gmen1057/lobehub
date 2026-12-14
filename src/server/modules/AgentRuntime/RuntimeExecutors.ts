@@ -61,8 +61,16 @@ import {
   compressContextUserPrompt,
   fileReferences,
   formatCurrentUserRequestBlock,
+  formatExistingPinnedRulesBlock,
+  mergePinnedTaskRules,
+  parseCompressionOutputWithPinnedRules,
 } from '@lobechat/prompts';
-import { type ChatToolPayload, type MessageToolCall, type UIChatMessage } from '@lobechat/types';
+import {
+  type ChatToolPayload,
+  type MessageToolCall,
+  type TopicPinnedTaskRules,
+  type UIChatMessage,
+} from '@lobechat/types';
 import { serializePartsForStorage } from '@lobechat/utils';
 import debug from 'debug';
 
@@ -91,6 +99,10 @@ import {
   type ToolExecutionResultResponse,
   type ToolExecutionService,
 } from '@/server/services/toolExecution';
+import {
+  loadTopicPinnedTaskRules,
+  persistTopicPinnedTaskRules,
+} from '@/server/services/topic/pinnedTaskRules';
 import { shouldAutoAttachSpreadsheet } from '@/utils/spreadsheet';
 import { nanoid } from '@/utils/uuid';
 
@@ -464,11 +476,18 @@ const extractCurrentUserRequestForSummarizer = (
 
 const buildDeepSeekAlternatingCompressionMessages = (params: {
   currentUserRequest?: string;
+  existingPinnedRules?: TopicPinnedTaskRules;
   existingSummary?: string;
   messages: UIChatMessage[];
   priorCompressedGroups: UIChatMessage[];
 }): ChatStreamPayload['messages'] => {
-  const { currentUserRequest, existingSummary, messages, priorCompressedGroups } = params;
+  const {
+    currentUserRequest,
+    existingPinnedRules,
+    existingSummary,
+    messages,
+    priorCompressedGroups,
+  } = params;
   const result: ChatStreamPayload['messages'] = [
     { content: compressContextSystemPrompt, role: 'system' },
   ];
@@ -476,6 +495,11 @@ const buildDeepSeekAlternatingCompressionMessages = (params: {
   const pushAlternatingUserSegment = (content: string) => {
     result.push({ content, role: 'user' }, { content: DEEPSEEK_CHUNK_ACK, role: 'assistant' });
   };
+
+  const pinnedBlock = formatExistingPinnedRulesBlock(existingPinnedRules);
+  if (pinnedBlock) {
+    pushAlternatingUserSegment(pinnedBlock);
+  }
 
   const trimmedSummary = existingSummary?.trim();
   if (trimmedSummary) {
@@ -1471,6 +1495,9 @@ export const createRuntimeExecutors = (
           model,
           provider,
           systemRole: agentConfig.systemRole ?? undefined,
+          ...(state.metadata?.topicPinnedRules
+            ? { topicPinnedRules: state.metadata.topicPinnedRules }
+            : {}),
           workspaceIndexBlock: state.metadata?.workspaceIndexBlock,
           workspaceRulesBlock: state.metadata?.workspaceRulesBlock,
           toolDiscoveryConfig,
@@ -3321,10 +3348,21 @@ export const createRuntimeExecutors = (
         dataGuardProtected,
         workspaceDataGuardReady: stateWorkspaceDataGuardReady,
       });
+      const existingPinnedRules: TopicPinnedTaskRules | undefined =
+        state.metadata?.topicPinnedRules ??
+        (
+          priorCompressedGroups[0]?.metadata as
+            { pinnedTaskRules?: TopicPinnedTaskRules } | undefined
+        )?.pinnedTaskRules ??
+        (await loadTopicPinnedTaskRules(ctx.serverDB, ctx.userId, topicId));
       const compressOptions =
-        sanitizedExistingSummary || sanitizedPriorCompressedGroups.length > 0 || currentUserRequest
+        sanitizedExistingSummary ||
+        sanitizedPriorCompressedGroups.length > 0 ||
+        currentUserRequest ||
+        existingPinnedRules
           ? {
               ...(currentUserRequest ? { currentUserRequest } : {}),
+              ...(existingPinnedRules ? { existingPinnedRules } : {}),
               ...(sanitizedExistingSummary ? { existingSummary: sanitizedExistingSummary } : {}),
               ...(sanitizedPriorCompressedGroups.length > 0
                 ? { priorMessages: sanitizedPriorCompressedGroups }
@@ -3344,6 +3382,7 @@ export const createRuntimeExecutors = (
       const compressionMessages = needsDeepSeekTurnChunking
         ? buildDeepSeekAlternatingCompressionMessages({
             currentUserRequest,
+            existingPinnedRules,
             existingSummary: sanitizedExistingSummary,
             messages: preparedMessages,
             priorCompressedGroups: sanitizedPriorCompressedGroups,
@@ -3418,6 +3457,15 @@ export const createRuntimeExecutors = (
 
       if (!summaryContent.trim()) throw new Error('Compression returned an empty summary');
 
+      const parsedCompression = parseCompressionOutputWithPinnedRules(summaryContent);
+      const mergedPinnedRules = mergePinnedTaskRules({
+        compressedMessages: sourceMessagesForSummarizer,
+        existingRules: existingPinnedRules,
+        existingSummary: sanitizedExistingSummary,
+        parsedOutput: parsedCompression,
+      });
+      const finalSummaryContent = parsedCompression.summaryContent;
+
       // Publish a single rolling summary and hide its source messages atomically, only
       // after the stream has finished successfully.
       const compressionResult = await messageService.upsertRollingCompressionGroup(
@@ -3428,12 +3476,20 @@ export const createRuntimeExecutors = (
           threadId: state.metadata?.threadId,
           topicId,
         },
-        summaryContent,
+        finalSummaryContent,
       );
+      if (mergedPinnedRules || existingPinnedRules) {
+        await persistTopicPinnedTaskRules(ctx.serverDB, ctx.userId, topicId, mergedPinnedRules);
+      }
 
       newState.metadata = {
         ...newState.metadata,
         compressionConsecutiveFailures: 0,
+        ...(mergedPinnedRules
+          ? { topicPinnedRules: mergedPinnedRules }
+          : existingPinnedRules
+            ? { topicPinnedRules: undefined }
+            : {}),
       };
 
       const preservedTargetAssistant = incomingAssistantMessageId

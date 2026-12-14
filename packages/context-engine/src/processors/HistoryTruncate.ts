@@ -266,17 +266,23 @@ export const getSlicedMessages = (
     }
   }
 
-  // Step 2: Walk backwards through messages to select last N groups
+  // Step 2: Walk backwards through messages to select last N non-compressedGroup logical groups,
+  // while always preserving historical compressedGroup anchors at the head of history so
+  // compressed summaries and pinned task/calculation rules never wash out of a bounded history window.
   const selectedGroupIndices = new Set<number>();
-  for (
-    let i = messages.length - 1;
-    i >= 0 && selectedGroupIndices.size < options.historyCount;
-    i--
-  ) {
+  let keptRecentGroups = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i] as MinimalMessage;
     const groupIdx = messageToGroup.get(msg.id);
-    if (groupIdx !== undefined) {
+    if (groupIdx === undefined) continue;
+    if (msg.role === 'compressedGroup') {
       selectedGroupIndices.add(groupIdx);
+      continue;
+    }
+    if (!selectedGroupIndices.has(groupIdx)) {
+      if (keptRecentGroups >= options.historyCount) continue;
+      selectedGroupIndices.add(groupIdx);
+      keptRecentGroups += 1;
     }
   }
 

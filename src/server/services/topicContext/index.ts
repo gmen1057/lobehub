@@ -6,6 +6,7 @@ import { readFilePage } from '@lobechat/prompts';
 import { MessageModel } from '@/database/models/message';
 import { TopicModel } from '@/database/models/topic';
 import { messagePlugins } from '@/database/schemas';
+import { loadTopicRollingSummaryWithPinnedRules } from '@/server/services/topic/pinnedTaskRules';
 
 import { readCodeArtifacts } from './codeArtifacts';
 
@@ -91,7 +92,14 @@ export async function getTopicContext(
     };
   }
 
+  const rollingSummary = await loadTopicRollingSummaryWithPinnedRules(
+    db,
+    userId,
+    params.topicId,
+    topic.metadata?.pinnedTaskRules,
+  );
   const source =
+    (rollingSummary ? String(rewriteStoredMessageContentForLLM(rollingSummary) ?? '') : '') ||
     (topic.historySummary
       ? String(rewriteStoredMessageContentForLLM(topic.historySummary) ?? '')
       : '') ||

@@ -161,7 +161,7 @@ export class MessageModel {
     {
       agentId,
       current = 0,
-      pageSize = 1000,
+      pageSize = 5000,
       sessionId,
       topicId,
       groupId,
@@ -243,7 +243,7 @@ export class MessageModel {
    * @returns Messages with all related data, including MessageGroup nodes
    */
   queryWithWhere = async (options: QueryMessagesOptions = {}): Promise<UIChatMessage[]> => {
-    const { where, current = 0, pageSize = 1000, postProcessUrl, topicId } = options;
+    const { where, current = 0, pageSize = 5000, postProcessUrl, topicId } = options;
     const offset = current * pageSize;
 
     // 1. get basic messages with joins, excluding messages that belong to MessageGroups

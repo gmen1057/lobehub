@@ -14,6 +14,7 @@ import { authedProcedure, publicProcedure, router } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { FileService } from '@/server/services/file';
 import { MessageService } from '@/server/services/message';
+import { persistTopicPinnedTaskRules } from '@/server/services/topic/pinnedTaskRules';
 
 import { resolveAgentIdFromSession, resolveContext } from './_helpers/resolveContext';
 import { basicContextSchema } from './_schema/context';
@@ -297,6 +298,9 @@ export const messageRouter = router({
       const { agentId, ...options } = input;
       const resolved = await resolveContext({ agentId, ...options }, ctx.serverDB, ctx.userId);
 
+      if (resolved.topicId) {
+        await persistTopicPinnedTaskRules(ctx.serverDB, ctx.userId, resolved.topicId, undefined);
+      }
       return ctx.messageModel.deleteMessagesBySession(
         resolved.sessionId,
         resolved.topicId,
@@ -312,6 +316,9 @@ export const messageRouter = router({
       }),
     )
     .mutation(async ({ input, ctx }) => {
+      if (input.topicId) {
+        await persistTopicPinnedTaskRules(ctx.serverDB, ctx.userId, input.topicId, undefined);
+      }
       return ctx.messageModel.deleteMessagesBySession(null, input.topicId, input.groupId);
     }),
 

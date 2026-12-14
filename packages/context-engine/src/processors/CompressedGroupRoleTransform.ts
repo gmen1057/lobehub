@@ -1,4 +1,9 @@
-import { fileReferences } from '@lobechat/prompts';
+import {
+  fileReferences,
+  formatPinnedTaskRulesForLLM,
+  seedPinnedRulesFromSummary,
+} from '@lobechat/prompts';
+import type { PinnedTaskRuleItem, TopicPinnedTaskRules } from '@lobechat/types';
 import debug from 'debug';
 
 import { BaseProcessor } from '../base/BaseProcessor';
@@ -8,10 +13,82 @@ import { rewriteSavedCodeArtifactTagsForLLM } from '../utils/codeArtifactTags';
 declare module '../types' {
   interface PipelineContextMetadataOverrides {
     compressedGroupRoleTransformProcessed?: number;
+    topicPinnedRulesHeadInjected?: boolean;
   }
 }
 
 const log = debug('context-engine:processor:CompressedGroupRoleTransformProcessor');
+
+const MAX_PINNED_FAVORITE_MESSAGES_CHARS = 4000;
+const PINNED_MESSAGES_BREAKOUT_RE = /<\/?pinned_messages>/gi;
+const WORKSPACE_SENSITIVE_XML_RE =
+  /<(?:updated_project_rules|project_rules|workspace_updates|project_workspace_index)\b[\s\S]*?<\/(?:updated_project_rules|project_rules|workspace_updates|project_workspace_index)>/gi;
+
+export interface CompressedGroupRoleTransformConfig {
+  blockUnmaskedWorkspace?: boolean;
+  topicPinnedRules?: TopicPinnedTaskRules;
+}
+
+const formatPinnedFavoriteMessages = (
+  pinnedMessages: unknown,
+  blockUnmaskedWorkspace: boolean,
+): string => {
+  if (!Array.isArray(pinnedMessages) || pinnedMessages.length === 0) return '';
+  const lines: string[] = [];
+  let usedChars = 0;
+
+  for (const item of pinnedMessages) {
+    if (!item || typeof item !== 'object') continue;
+    const role =
+      typeof (item as { role?: unknown }).role === 'string'
+        ? (item as { role: string }).role
+        : 'user';
+    if (blockUnmaskedWorkspace && role === 'tool') continue;
+
+    let rawContent =
+      typeof (item as { content?: unknown }).content === 'string'
+        ? rewriteSavedCodeArtifactTagsForLLM((item as { content: string }).content)
+        : '';
+    if (blockUnmaskedWorkspace && rawContent) {
+      rawContent = rawContent.replaceAll(WORKSPACE_SENSITIVE_XML_RE, '');
+    }
+    rawContent = rawContent.replaceAll(PINNED_MESSAGES_BREAKOUT_RE, '').trim();
+    if (!rawContent) continue;
+
+    const entry = `[${role}] ${rawContent}`;
+    if (usedChars + entry.length > MAX_PINNED_FAVORITE_MESSAGES_CHARS) {
+      const remaining = MAX_PINNED_FAVORITE_MESSAGES_CHARS - usedChars;
+      if (remaining > 64) {
+        lines.push(`${entry.slice(0, remaining).trimEnd()}…`);
+      }
+      break;
+    }
+    lines.push(entry);
+    usedChars += entry.length + 2;
+  }
+
+  if (lines.length === 0) return '';
+  return `<pinned_messages>\n${lines.join('\n\n')}\n</pinned_messages>\n`;
+};
+
+const resolveGroupPinnedRules = (
+  msg: Message,
+  sanitizedSummary: unknown,
+  configuredRules?: TopicPinnedTaskRules,
+): PinnedTaskRuleItem[] => {
+  if (configuredRules?.items && configuredRules.items.length > 0) {
+    return configuredRules.items;
+  }
+  const groupRules = (msg.metadata as { pinnedTaskRules?: TopicPinnedTaskRules } | undefined)
+    ?.pinnedTaskRules;
+  if (groupRules?.items && groupRules.items.length > 0) {
+    return groupRules.items;
+  }
+  if (typeof sanitizedSummary === 'string' && sanitizedSummary) {
+    return seedPinnedRulesFromSummary(sanitizedSummary);
+  }
+  return [];
+};
 
 /**
  * Compressed Group Role Transform Processor
@@ -39,7 +116,10 @@ const log = debug('context-engine:processor:CompressedGroupRoleTransformProcesso
 export class CompressedGroupRoleTransformProcessor extends BaseProcessor {
   readonly name = 'CompressedGroupRoleTransformProcessor';
 
-  constructor(options: ProcessorOptions = {}) {
+  constructor(
+    private config: CompressedGroupRoleTransformConfig = {},
+    options: ProcessorOptions = {},
+  ) {
     super(options);
   }
 
@@ -47,6 +127,7 @@ export class CompressedGroupRoleTransformProcessor extends BaseProcessor {
     const clonedContext = this.cloneContext(context);
 
     let processedCount = 0;
+    let headPinnedInjected = false;
 
     clonedContext.messages = clonedContext.messages.map((msg: Message) => {
       if (msg.role === 'compressedGroup') {
@@ -58,10 +139,33 @@ export class CompressedGroupRoleTransformProcessor extends BaseProcessor {
           typeof msg.content === 'string'
             ? rewriteSavedCodeArtifactTagsForLLM(msg.content)
             : msg.content;
+        const blockUnmasked = Boolean(this.config.blockUnmaskedWorkspace);
+        const rawPinnedItems = !headPinnedInjected
+          ? resolveGroupPinnedRules(msg, sanitizedSummary, this.config.topicPinnedRules)
+          : [];
+        const pinnedItems = blockUnmasked
+          ? rawPinnedItems
+              .map((item) => ({
+                ...item,
+                text: item.text.replaceAll(WORKSPACE_SENSITIVE_XML_RE, '').trim(),
+              }))
+              .filter((item) => Boolean(item.text))
+          : rawPinnedItems;
+        const pinnedRulesBlock =
+          pinnedItems.length > 0 ? `${formatPinnedTaskRulesForLLM(pinnedItems)}\n` : '';
+        if (pinnedRulesBlock) {
+          headPinnedInjected = true;
+        }
+        const pinnedFavoritesBlock = formatPinnedFavoriteMessages(
+          (msg as { pinnedMessages?: unknown }).pinnedMessages,
+          blockUnmasked,
+        );
         const summaryContent = sanitizedSummary
           ? `<compressed_history_summary>\n${sanitizedSummary}\n</compressed_history_summary>`
           : '';
         const wrappedContent =
+          pinnedRulesBlock +
+          pinnedFavoritesBlock +
           summaryContent +
           fileReferences([{ fileList: msg.fileList, compressedMessages: msg.compressedMessages }]) +
           (msg.topicId
@@ -71,6 +175,10 @@ export class CompressedGroupRoleTransformProcessor extends BaseProcessor {
         return {
           ...msg,
           content: wrappedContent,
+          meta: {
+            ...msg.meta,
+            compressedGroup: true,
+          },
           role: 'user',
         };
       }
@@ -80,6 +188,9 @@ export class CompressedGroupRoleTransformProcessor extends BaseProcessor {
 
     // Update metadata
     clonedContext.metadata.compressedGroupRoleTransformProcessed = processedCount;
+    if (headPinnedInjected) {
+      clonedContext.metadata.topicPinnedRulesHeadInjected = true;
+    }
 
     log(`Compressed group role transform completed: ${processedCount} messages processed`);
 

@@ -1,6 +1,10 @@
 import { type AgentRuntimeContext, type AgentState } from '@lobechat/agent-runtime';
 import type { LobeToolManifest, OperationSkillSet, ToolSource } from '@lobechat/context-engine';
-import { type SecurityBlacklistConfig, type UserInterventionConfig } from '@lobechat/types';
+import {
+  type SecurityBlacklistConfig,
+  type TopicPinnedTaskRules,
+  type UserInterventionConfig,
+} from '@lobechat/types';
 
 import { type ServerUserMemoryConfig } from '@/server/modules/Mecha/ContextEngineering/types';
 
@@ -144,6 +148,7 @@ export interface OperationCreationParams {
     topicCacheTtlMs?: number;
     topicCacheWarm?: boolean;
     topicId?: string | null;
+    topicPinnedRules?: TopicPinnedTaskRules;
     trigger?: string;
     workspaceActive?: boolean;
     workspaceIndexBlock?: string;

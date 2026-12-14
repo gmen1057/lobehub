@@ -417,6 +417,7 @@ export class BackgroundTurnsService extends BaseService {
       userId,
       agent.chatConfig?.memory?.enabled,
     );
+    const topicPinnedRules = topic?.metadata?.pinnedTaskRules;
     const wire = await serverMessagesEngine({
       ...project,
       capabilities: await getModelCapabilities(),
@@ -432,6 +433,7 @@ export class BackgroundTurnsService extends BaseService {
       historyCount: agent.chatConfig?.historyCount,
       model: body.model,
       provider: body.provider,
+      ...(topicPinnedRules ? { topicPinnedRules } : {}),
     });
     const result: PreparedTurn = {
       agentId: agent.id,

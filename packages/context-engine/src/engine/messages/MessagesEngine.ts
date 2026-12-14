@@ -26,6 +26,7 @@ import {
   ToolCallProcessor,
   ToolMessageReorder,
   ToolResultImagesProcessor,
+  TopicPinnedRulesProcessor,
 } from '../../processors';
 import {
   AgentBuilderContextInjector,
@@ -359,6 +360,7 @@ export class MessagesEngine {
       forceFinish,
       forceFinishPrompt,
       historySummary,
+      topicPinnedRules,
       formatHistorySummary,
       knowledge,
       skillsConfig,
@@ -602,7 +604,7 @@ export class MessagesEngine {
       // Supervisor role restore
       new SupervisorRoleRestoreProcessor(),
       // Compressed group role transform
-      new CompressedGroupRoleTransformProcessor(),
+      new CompressedGroupRoleTransformProcessor({ blockUnmaskedWorkspace, topicPinnedRules }),
       // Placeholder variables processing — AFTER every flatten step. Before them, tool results
       // nested in assistantGroup/tasks rows were skipped while the same rows stored flat were
       // rendered, so one history alternated between `{{date}}` and the resolved date from step
@@ -610,6 +612,13 @@ export class MessagesEngine {
       new PlaceholderVariablesProcessor({ variableGenerators: variableGenerators || {} }),
       // Placeholder/empty assistant stub filter (must run BEFORE GroupOrchestrationFilter/MessageContent/MessageCleanup)
       new PlaceholderMessageFilter(),
+      // Topic pinned task & calculation rules (head fallback, truncated pre-window rescue, and deep-thread cache-safe stride checkpoints)
+      new TopicPinnedRulesProcessor({
+        blockUnmaskedWorkspace,
+        enableHistoryCount,
+        initialMessages: messages,
+        topicPinnedRules,
+      }),
       // Group orchestration filter (must run BEFORE GroupRoleTransformProcessor)
       ...(isAgentGroupEnabled && agentGroup.agentMap && agentGroup.currentAgentId
         ? [
