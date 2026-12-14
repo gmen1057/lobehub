@@ -10,6 +10,7 @@ import { FileModel } from '@/database/models/file';
 import { type LobeDocument } from '@/types/document';
 
 import { FileService } from '../file';
+import { isFailedEmptyDocumentParse } from './isFailedEmptyDocumentParse';
 
 const log = debug('lobe-chat:service:document');
 
@@ -305,9 +306,11 @@ export class DocumentService {
    *
    */
   async parseFile(fileId: string): Promise<LobeDocument> {
-    // Idempotent: return existing document if already parsed
+    // Idempotent for valid parses; self-heal previously persisted 0-char loader error rows
     const existingDoc = await this.documentModel.findByFileId(fileId);
-    if (existingDoc) return existingDoc as LobeDocument;
+    if (existingDoc && !isFailedEmptyDocumentParse(existingDoc)) {
+      return existingDoc as LobeDocument;
+    }
 
     const { filePath, file, cleanup } = await this.fileService.downloadFileToLocal(fileId);
 
@@ -328,6 +331,21 @@ export class DocumentService {
         fileDocument.metadata?.title ||
         file.name.replace(/\.(pdf|docx?|md|markdown)$/i, '') ||
         'Untitled';
+
+      if (existingDoc) {
+        const refreshedFields = {
+          content: fileDocument.content,
+          filename: title,
+          metadata: fileDocument.metadata,
+          pages: fileDocument.pages,
+          source: file.url,
+          title,
+          totalCharCount: fileDocument.totalCharCount,
+          totalLineCount: fileDocument.totalLineCount,
+        };
+        await this.documentModel.update(existingDoc.id, refreshedFields);
+        return { ...existingDoc, ...refreshedFields } as LobeDocument;
+      }
 
       const document = await this.documentModel.create({
         content: fileDocument.content,

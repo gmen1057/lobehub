@@ -19,6 +19,13 @@ export type ChatPayloadForTransformStream = {
  * context in the stream to save temporarily data
  */
 export interface StreamContext {
+  anthropic?: {
+    hasEmittedText: boolean;
+    inServerToolBlock?: boolean;
+    needsTextBlockSeparator: boolean;
+    serverToolBlockIndices: Set<number>;
+    trailingNewlines: number;
+  };
   chunkIndex?: number;
   deepseek?: {
     annotations: any[];

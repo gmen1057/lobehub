@@ -120,4 +120,40 @@ describe('lobe-activator executor discovery allowlist', () => {
     const activatedIds = state.activatedTools?.map((t: any) => t.identifier) ?? [];
     expect(activatedIds).toContain('community-plugin');
   });
+
+  it('resolves unambiguous function name to discoverable parent plugin without exposing non-discoverable tools', async () => {
+    const webPlugin = {
+      identifier: 'mcp-arckep-studio-web',
+      manifest: {
+        api: [{ description: 'Web search', name: 'web_search' }],
+        meta: { avatar: '🌐', description: 'Web', title: 'Поиск Arckep' },
+      },
+    };
+    const hiddenPlugin = {
+      identifier: 'hidden-secret',
+      manifest: {
+        api: [{ description: 'Secret', name: 'secret_fn' }],
+        meta: { avatar: '🔒', description: 'Hidden', title: 'Hidden' },
+      },
+    };
+
+    mockGetState.mockReturnValue({
+      builtinTools: [],
+      installedPlugins: [webPlugin, hiddenPlugin],
+    });
+    mockAvailableToolsForDiscovery.mockReturnValue([
+      { description: 'Web', identifier: 'mcp-arckep-studio-web', name: 'Поиск Arckep' },
+    ]);
+
+    const result = await activatorExecutor.invoke(
+      'activateTools',
+      { identifiers: ['web_search', 'secret_fn'] },
+      { messageId: 'msg-2', operationId: 'op-2' },
+    );
+
+    expect(result.success).toBe(true);
+    const state = result.state as any;
+    expect(state.activatedTools?.map((t: any) => t.identifier)).toEqual(['mcp-arckep-studio-web']);
+    expect(state.notFound).toEqual(['secret_fn']);
+  });
 });

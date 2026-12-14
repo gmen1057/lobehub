@@ -37,6 +37,11 @@ const skillsRuntime = new SkillsExecutionRuntime({
 const service: ActivatorRuntimeService = {
   activateSkill: (args) => skillsRuntime.activateSkill(args),
   getActivatedToolIds: () => [],
+  getAvailableToolManifests: async (): Promise<ToolManifestInfo[]> => {
+    const s = getToolStoreState();
+    const discoverableIds = toolSelectors.availableToolsForDiscovery(s).map((t) => t.identifier);
+    return service.getToolManifests(discoverableIds);
+  },
   getToolManifests: async (identifiers: string[]): Promise<ToolManifestInfo[]> => {
     const s = getToolStoreState();
 

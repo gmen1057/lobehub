@@ -250,4 +250,22 @@ describe('Studio ordinary budget delivery', () => {
     expect(row.content).toBe(text);
     expect(row.metadata).toMatchObject({ budgetNotice: expect.stringContaining('лимита') });
   });
+
+  it.each([
+    [
+      'budget_exhausted',
+      'На балансе не хватило средств для этой задачи на выбранной модели. Пополните счёт или выберите модель полегче.',
+    ],
+    ['budget_limit', 'Модель исчерпала лимит расходов на этот запрос до начала ответа.'],
+  ] as const)(
+    'explains %s clearly when budget runs out before any text output',
+    async (reason, expectedNotice) => {
+      const res = await deliver({ ...run, lastSeq: 1, reason, text: '' });
+      expect(res.status).toBe(200);
+      const row = await read();
+      expect(row.content).toBe(expectedNotice);
+      expect(row.metadata).toMatchObject({ finishReason: reason });
+      expect(budgetPromptMessage(row).content).toBe('');
+    },
+  );
 });

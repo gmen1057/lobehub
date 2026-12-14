@@ -1001,4 +1001,253 @@ describe('AnthropicStream', () => {
       }),
     );
   });
+
+  it('separates text blocks around server_tool_use with \\n\\n, does not emit server_tool_use as tool_calls, and keeps consecutive citation text blocks inline', async () => {
+    const streams = [
+      {
+        type: 'message_start',
+        message: {
+          id: 'msg_server_web_search',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-sonnet-5-5',
+          content: [],
+          stop_reason: null,
+          stop_sequence: null,
+          usage: { input_tokens: 120, output_tokens: 1 },
+        },
+      },
+      {
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'thinking', thinking: '', signature: '' },
+      },
+      {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'thinking_delta', thinking: 'Сначала проверю сервер.' },
+      },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+      {
+        type: 'content_block_delta',
+        index: 1,
+        delta: {
+          type: 'text_delta',
+          text: 'Сначала уточню, что сейчас представляет собой WoW Forever: какие у него реалмы и рейты.',
+        },
+      },
+      { type: 'content_block_stop', index: 1 },
+      {
+        type: 'content_block_start',
+        index: 2,
+        content_block: {
+          type: 'server_tool_use',
+          id: 'srvtoolu_01WebSearch',
+          name: 'web_search',
+          input: {},
+        },
+      },
+      {
+        type: 'content_block_delta',
+        index: 2,
+        delta: { type: 'input_json_delta', partial_json: '{"query":"WoW Forever rulesets"}' },
+      },
+      { type: 'content_block_stop', index: 2 },
+      {
+        type: 'content_block_start',
+        index: 3,
+        content_block: {
+          type: 'web_search_tool_result',
+          tool_use_id: 'srvtoolu_01WebSearch',
+          content: [
+            {
+              type: 'web_search_result',
+              title: 'WoW Forever Wiki',
+              url: 'https://example.com/wow',
+            },
+          ],
+        },
+      },
+      { type: 'content_block_stop', index: 3 },
+      {
+        type: 'content_block_start',
+        index: 4,
+        content_block: { type: 'thinking', thinking: '', signature: '' },
+      },
+      {
+        type: 'content_block_delta',
+        index: 4,
+        delta: { type: 'thinking_delta', thinking: 'Готовлю ответ.' },
+      },
+      { type: 'content_block_stop', index: 4 },
+      { type: 'content_block_start', index: 5, content_block: { type: 'text', text: '' } },
+      {
+        type: 'content_block_delta',
+        index: 5,
+        delta: { type: 'text_delta', text: 'Я не врач, и это не диагноз. ' },
+      },
+      { type: 'content_block_stop', index: 5 },
+      // Consecutive text block carrying an inline citation — must NOT be split by \n\n
+      { type: 'content_block_start', index: 6, content_block: { type: 'text', text: '' } },
+      {
+        type: 'content_block_delta',
+        index: 6,
+        delta: { type: 'text_delta', text: 'Вы выбираете ruleset: Normal или PvP.' },
+      },
+      {
+        type: 'content_block_delta',
+        index: 6,
+        delta: {
+          type: 'citations_delta',
+          citation: { title: 'WoW Forever Wiki', url: 'https://example.com/wow' },
+        },
+      },
+      { type: 'content_block_stop', index: 6 },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn', stop_sequence: null },
+        usage: { output_tokens: 180 },
+      },
+      { type: 'message_stop' },
+    ];
+
+    const mockReadableStream = new ReadableStream({
+      start(controller) {
+        streams.forEach((chunk) => controller.enqueue(chunk));
+        controller.close();
+      },
+    });
+
+    const textChunks: string[] = [];
+    const onToolsCalling = vi.fn();
+    const onGrounding = vi.fn();
+    const onCompletion = vi.fn();
+
+    const protocolStream = AnthropicStream(mockReadableStream, {
+      callbacks: {
+        onCompletion,
+        onGrounding,
+        onText: async (text) => {
+          textChunks.push(text);
+        },
+        onToolsCalling,
+      },
+    });
+
+    const reader = protocolStream.getReader();
+    while (!(await reader.read()).done) {
+      // drain
+    }
+
+    expect(onToolsCalling).not.toHaveBeenCalled();
+    expect(textChunks.join('')).toBe(
+      'Сначала уточню, что сейчас представляет собой WoW Forever: какие у него реалмы и рейты.\n\nЯ не врач, и это не диагноз. Вы выбираете ruleset: Normal или PvP.',
+    );
+    expect(onGrounding).toHaveBeenCalledWith({
+      citations: [{ title: 'WoW Forever Wiki', url: 'https://example.com/wow' }],
+    });
+    expect(onCompletion).toHaveBeenCalledWith(expect.objectContaining({ stopReason: 'end_turn' }));
+  });
+
+  it('keeps real client tool_use indexing clean when preceded by server_tool_use and does not duplicate existing newlines', async () => {
+    const streams = [
+      {
+        type: 'message_start',
+        message: { id: 'msg_mixed_tools', usage: { input_tokens: 10, output_tokens: 1 } },
+      },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'text_delta', text: 'Проверю поиск.\n' },
+      },
+      { type: 'content_block_stop', index: 0 },
+      {
+        type: 'content_block_start',
+        index: 1,
+        content_block: {
+          type: 'server_tool_use',
+          id: 'srvtoolu_01',
+          name: 'web_search',
+          input: {},
+        },
+      },
+      {
+        type: 'content_block_delta',
+        index: 1,
+        delta: { type: 'input_json_delta', partial_json: '{"query":"q"}' },
+      },
+      { type: 'content_block_stop', index: 1 },
+      { type: 'content_block_start', index: 2, content_block: { type: 'text', text: '' } },
+      {
+        type: 'content_block_delta',
+        index: 2,
+        delta: { type: 'text_delta', text: 'Теперь подключу песочницу.' },
+      },
+      { type: 'content_block_stop', index: 2 },
+      {
+        type: 'content_block_start',
+        index: 3,
+        content_block: {
+          type: 'tool_use',
+          id: 'toolu_01Real',
+          name: 'lobe-activator____activateTools____builtin',
+          input: {},
+        },
+      },
+      {
+        type: 'content_block_delta',
+        index: 3,
+        delta: {
+          type: 'input_json_delta',
+          partial_json: '{"identifiers":["mcp-arckep-e2b-sandbox"]}',
+        },
+      },
+      { type: 'content_block_stop', index: 3 },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'tool_use', stop_sequence: null },
+        usage: { output_tokens: 40 },
+      },
+      { type: 'message_stop' },
+    ];
+
+    const mockReadableStream = new ReadableStream({
+      start(controller) {
+        streams.forEach((chunk) => controller.enqueue(chunk));
+        controller.close();
+      },
+    });
+
+    const textChunks: string[] = [];
+    let latestToolCalls: any[] = [];
+    const protocolStream = AnthropicStream(mockReadableStream, {
+      callbacks: {
+        onText: async (t) => {
+          textChunks.push(t);
+        },
+        onToolsCalling: async ({ toolsCalling }) => {
+          latestToolCalls = toolsCalling;
+        },
+      },
+    });
+
+    const reader = protocolStream.getReader();
+    while (!(await reader.read()).done) {
+      // drain
+    }
+
+    expect(textChunks.join('')).toBe('Проверю поиск.\n\nТеперь подключу песочницу.');
+    expect(latestToolCalls).toEqual([
+      {
+        function: {
+          arguments: '{"identifiers":["mcp-arckep-e2b-sandbox"]}',
+          name: 'lobe-activator____activateTools____builtin',
+        },
+        id: 'toolu_01Real',
+        type: 'function',
+      },
+    ]);
+  });
 });

@@ -5,6 +5,8 @@ import {
   type ActivatorRuntimeService,
   type ToolManifestInfo,
 } from '@lobechat/builtin-tool-activator/executionRuntime';
+import { ArckepLayoutIdentifier } from '@lobechat/builtin-tool-arckep-layout';
+import { SkillsIdentifier } from '@lobechat/builtin-tool-skills';
 import { SkillsExecutionRuntime } from '@lobechat/builtin-tool-skills/executionRuntime';
 import { TopicReferenceIdentifier } from '@lobechat/builtin-tool-topic-reference';
 import { TEXT_FILE_TOOL } from '@lobechat/builtin-tools';
@@ -15,6 +17,17 @@ import { filterBuiltinSkills, filterUserSkills, isHeadlessSkillMode } from '@/he
 import { markTopicIfUserMcp } from '../topicTrust';
 import { withSkillTools } from './skillTools';
 import { type ServerRuntimeRegistration } from './types';
+
+/**
+ * Internal/hidden tools present in operation manifestMap that must never be discoverable via activateTools
+ * (matches HIDDEN_FROM_DISCOVERY in RuntimeExecutors + activator itself + synthetic unresolved placeholder).
+ */
+const NON_DISCOVERABLE_TOOL_IDS = new Set<string>([
+  '__arckep_unresolved_tool__',
+  ArckepLayoutIdentifier,
+  LobeActivatorIdentifier,
+  SkillsIdentifier,
+]);
 
 /**
  * Tools Activator Server Runtime
@@ -55,14 +68,38 @@ export const activatorRuntime: ServerRuntimeRegistration = {
           }
         : undefined,
       getActivatedToolIds: () => [...activatedIds],
+      getAvailableToolManifests: async (): Promise<ToolManifestInfo[]> => {
+        const disabledSet = new Set(context.disabledToolIds ?? []);
+        const available: ToolManifestInfo[] = [];
+
+        for (const [id, manifest] of Object.entries(context.toolManifestMap)) {
+          if (!manifest || NON_DISCOVERABLE_TOOL_IDS.has(id) || disabledSet.has(id)) continue;
+
+          available.push({
+            apiDescriptions: (manifest.api ?? []).map((a) => ({
+              description: a.description,
+              name: a.name,
+            })),
+            identifier: manifest.identifier,
+            name: manifest.meta?.title ?? manifest.identifier,
+            systemRole: manifest.systemRole,
+          });
+        }
+
+        return available;
+      },
       getToolManifests: async (identifiers: string[]): Promise<ToolManifestInfo[]> => {
+        const disabledSet = new Set(context.disabledToolIds ?? []);
         // Note: context.toolManifestMap should only contain discoverable tools.
         // The caller is responsible for scoping this map to exclude hidden/internal tools.
-        const requestedIds = [...identifiers];
+        const requestedIds = identifiers.filter(
+          (id) => !NON_DISCOVERABLE_TOOL_IDS.has(id) && !disabledSet.has(id),
+        );
         if (
           requestedIds.includes(TEXT_FILE_TOOL) &&
           context.toolManifestMap[TEXT_FILE_TOOL] &&
           context.toolManifestMap[TopicReferenceIdentifier] &&
+          !disabledSet.has(TopicReferenceIdentifier) &&
           !requestedIds.includes(TopicReferenceIdentifier) &&
           !activatedIds.includes(TopicReferenceIdentifier)
         ) {

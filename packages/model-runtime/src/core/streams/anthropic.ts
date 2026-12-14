@@ -39,6 +39,17 @@ export const transformAnthropicStream = (
   );
 };
 
+const getAnthropicState = (context: StreamContext) => {
+  context.anthropic ??= {
+    hasEmittedText: false,
+    inServerToolBlock: false,
+    needsTextBlockSeparator: false,
+    serverToolBlockIndices: new Set<number>(),
+    trailingNewlines: 0,
+  };
+  return context.anthropic;
+};
+
 const transformNativeAnthropic = (
   chunk: Anthropic.MessageStreamEvent,
   context: StreamContext,
@@ -53,6 +64,13 @@ const transformNativeAnthropic = (
     case 'message_start': {
       context.id = chunk.message.id;
       context.returnedCitationArray = [];
+      context.anthropic = {
+        hasEmittedText: false,
+        inServerToolBlock: false,
+        needsTextBlockSeparator: false,
+        serverToolBlockIndices: new Set<number>(),
+        trailingNewlines: 0,
+      };
       const usage = convertAnthropicUsage(chunk, undefined, payload);
 
       if (usage) {
@@ -64,6 +82,12 @@ const transformNativeAnthropic = (
       return { data: chunk.message, id: chunk.message.id, type: 'data' };
     }
     case 'content_block_start': {
+      const anthropicState = getAnthropicState(context);
+      anthropicState.inServerToolBlock = false;
+      if (chunk.content_block.type !== 'text' && anthropicState.hasEmittedText) {
+        anthropicState.needsTextBlockSeparator = true;
+      }
+
       switch (chunk.content_block.type) {
         case 'redacted_thinking': {
           return {
@@ -77,7 +101,17 @@ const transformNativeAnthropic = (
           return { data: chunk.content_block.text, id: context.id, type: 'data' };
         }
 
-        case 'server_tool_use':
+        case 'server_tool_use': {
+          // Anthropic server-side tools (e.g. built-in web_search) execute within the same
+          // upstream response and must never be emitted as executable client/MCP tool_calls.
+          if (typeof chunk.index === 'number') {
+            anthropicState.serverToolBlockIndices.add(chunk.index);
+          } else {
+            anthropicState.inServerToolBlock = true;
+          }
+          return { data: chunk.content_block, id: context.id, type: 'data' };
+        }
+
         case 'tool_use': {
           const toolChunk = chunk.content_block;
 
@@ -155,10 +189,46 @@ const transformNativeAnthropic = (
     case 'content_block_delta': {
       switch (chunk.delta.type) {
         case 'text_delta': {
-          return { data: chunk.delta.text, id: context.id, type: 'text' };
+          let text = chunk.delta.text;
+          if (text) {
+            const anthropicState = getAnthropicState(context);
+            if (anthropicState.needsTextBlockSeparator && anthropicState.hasEmittedText) {
+              anthropicState.needsTextBlockSeparator = false;
+              let leadingNewlines = 0;
+              while (leadingNewlines < 2 && text[leadingNewlines] === '\n') {
+                leadingNewlines += 1;
+              }
+              const missingNewlines = Math.max(
+                0,
+                2 - (anthropicState.trailingNewlines + leadingNewlines),
+              );
+              if (missingNewlines > 0) {
+                text = '\n'.repeat(missingNewlines) + text;
+              }
+            }
+            anthropicState.hasEmittedText = true;
+            if (text.endsWith('\n\n')) {
+              anthropicState.trailingNewlines = 2;
+            } else if (text.endsWith('\n')) {
+              anthropicState.trailingNewlines =
+                text.length === 1 ? Math.min(2, anthropicState.trailingNewlines + 1) : 1;
+            } else {
+              anthropicState.trailingNewlines = 0;
+            }
+          }
+          return { data: text, id: context.id, type: 'text' };
         }
 
         case 'input_json_delta': {
+          const anthropicState = getAnthropicState(context);
+          const isServerToolDelta =
+            typeof chunk.index === 'number'
+              ? anthropicState.serverToolBlockIndices.has(chunk.index)
+              : Boolean(anthropicState.inServerToolBlock);
+          if (isServerToolDelta) {
+            return { data: chunk, id: context.id, type: 'data' };
+          }
+
           const delta = chunk.delta.partial_json;
 
           const toolCall: StreamToolCallChunkData = {
@@ -240,6 +310,13 @@ const transformNativeAnthropic = (
           : []),
         { data: 'message_stop', id: context.id, type: 'stop' },
       ] as any;
+    }
+
+    case 'content_block_stop': {
+      if (context.anthropic) {
+        context.anthropic.inServerToolBlock = false;
+      }
+      return { data: chunk, id: context.id, type: 'data' };
     }
 
     default: {
