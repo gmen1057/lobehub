@@ -163,6 +163,37 @@ describe('LobeOpenRouterAI - custom features', () => {
       );
     });
 
+    it('passes GLM vision, tool history and the generic max encoding to the billing proxy', async () => {
+      const image = { image_url: { url: 'https://example.org/chart.png' }, type: 'image_url' };
+      const fn = { arguments: '{}', name: 'read_chart' };
+      await instance.chat({
+        messages: [
+          { content: [image], role: 'user' },
+          {
+            content: '',
+            role: 'assistant',
+            tool_calls: [{ function: fn, id: 'a', type: 'function' }],
+          },
+          { content: '42', role: 'tool', tool_call_id: 'a' },
+        ] as any,
+        model: 'z-ai/glm-5.4',
+        reasoning_effort: 'max',
+        stream: true,
+      });
+      expect(instance['client'].chat.completions.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messages: expect.arrayContaining([
+            expect.objectContaining({ content: expect.arrayContaining([image]), role: 'user' }),
+            expect.objectContaining({ content: '42', role: 'tool', tool_call_id: 'a' }),
+          ]),
+          model: 'z-ai/glm-5.4',
+          reasoning: { effort: 'xhigh' }, // The studio proxy maps this back to Z.ai's max.
+          stream: true,
+        }),
+        expect.anything(),
+      );
+    });
+
     it('should not add reasoning object when thinking is not enabled', async () => {
       await instance.chat({
         messages: [{ content: 'Hello', role: 'user' }],
