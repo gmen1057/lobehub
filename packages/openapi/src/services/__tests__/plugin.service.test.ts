@@ -147,6 +147,7 @@ describe('summarizeConnector (arckep: карточка подключения)',
       'X-MCP-Port',
       'X-MCP-Database',
       'X-MCP-User',
+      'write_confirm',
     ]);
     expect([...SECRET_SETTING_KEYS]).toEqual(['X-MCP-Password']);
 
@@ -705,7 +706,7 @@ describe('PluginService (arckep: подключения по REST)', () => {
       'X-MCP-User': 'corp_b_user',
     });
 
-    // Single-secret коннекторы (Figma / Google Sheets / GitHub) вычищают любые старые посторонние публичные поля
+    // Single-secret коннекторы (Figma / GitHub) вычищают любые старые посторонние публичные поля
     store.rows.set('mcp-arckep-figma', {
       identifier: 'mcp-arckep-figma',
       manifest: { api: [{ name: 'whoami' }], meta: { title: 'Figma' } },
@@ -784,5 +785,74 @@ describe('PluginService (arckep: подключения по REST)', () => {
     });
     expect(clearedGitlabHost?.publicSettings).toEqual({});
     expect(clearedGitlabHost?.secretFilled).toBe(true);
+
+    // Google Sheets — НЕ single-secret: сохраняет и отдаёт публичный write_confirm,
+    // позволяет менять его без повторной передачи X-MCP-Password и никогда не светит секрет.
+    store.rows.set('mcp-arckep-google-sheets', {
+      identifier: 'mcp-arckep-google-sheets',
+      manifest: {
+        api: [{ name: 'whoami' }, { name: 'append_rows' }],
+        meta: { title: 'Google Sheets' },
+      },
+      settings: {},
+    });
+    const savedSheets = await service.updateSettings('mcp-arckep-google-sheets', {
+      'X-MCP-Password': 'enc:v1:google-sa-json-cipher',
+      'write_confirm': 'destructive',
+    });
+    expect(mockUpdate).toHaveBeenLastCalledWith('mcp-arckep-google-sheets', {
+      settings: {
+        'X-MCP-Password': 'enc:v1:google-sa-json-cipher',
+        'write_confirm': 'destructive',
+      },
+    });
+    expect(savedSheets?.publicSettings).toEqual({ write_confirm: 'destructive' });
+    expect(savedSheets?.secretFilled).toBe(true);
+    expect(JSON.stringify(savedSheets)).not.toContain('google-sa-json-cipher');
+
+    // Смена write_confirm без передачи ключа сохраняет X-MCP-Password и канонизирует регистр ключа
+    store.rows.set('mcp-arckep-google-sheets', {
+      identifier: 'mcp-arckep-google-sheets',
+      manifest: {
+        api: [{ name: 'whoami' }, { name: 'append_rows' }],
+        meta: { title: 'Google Sheets' },
+      },
+      settings: {
+        'X-MCP-Password': 'enc:v1:google-sa-json-cipher',
+        'write_confirm': 'destructive',
+      },
+    });
+    const updatedSheetsMode = await service.updateSettings('mcp-arckep-google-sheets', {
+      WRITE_CONFIRM: 'never',
+    });
+    expect(mockUpdate).toHaveBeenLastCalledWith('mcp-arckep-google-sheets', {
+      settings: {
+        'X-MCP-Password': 'enc:v1:google-sa-json-cipher',
+        'write_confirm': 'never',
+      },
+    });
+    expect(updatedSheetsMode?.publicSettings).toEqual({ write_confirm: 'never' });
+    expect(updatedSheetsMode?.secretFilled).toBe(true);
+    expect(JSON.stringify(updatedSheetsMode)).not.toContain('google-sa-json-cipher');
+
+    // Явная очистка write_confirm (null / '') удаляет его, сохраняя X-MCP-Password
+    store.rows.set('mcp-arckep-google-sheets', {
+      identifier: 'mcp-arckep-google-sheets',
+      manifest: { api: [{ name: 'whoami' }], meta: { title: 'Google Sheets' } },
+      settings: {
+        'X-MCP-Password': 'enc:v1:google-sa-json-cipher',
+        'write_confirm': 'never',
+      },
+    });
+    const clearedSheetsMode = await service.updateSettings('mcp-arckep-google-sheets', {
+      write_confirm: null,
+    });
+    expect(mockUpdate).toHaveBeenLastCalledWith('mcp-arckep-google-sheets', {
+      settings: {
+        'X-MCP-Password': 'enc:v1:google-sa-json-cipher',
+      },
+    });
+    expect(clearedSheetsMode?.publicSettings).toEqual({});
+    expect(clearedSheetsMode?.secretFilled).toBe(true);
   });
 });
