@@ -317,4 +317,74 @@ describe('файлы', () => {
     expect(await make().prepRecord('pdf3')).toBe(plain);
     expect(mocks.prep.waitFor).not.toHaveBeenCalled();
   });
+
+  it('loadWorkspaceFiles: строго ограничивает доступ текущим (userId, agentId), соблюдает Data Guard и грузит документы проекта', async () => {
+    vi.stubEnv('ARCKEP_WORKSPACE_ENABLED', '1');
+    try {
+      let call = 0;
+      const chain = (rows: unknown[]): any =>
+        new Proxy(
+          {},
+          {
+            get: (_, key) => (key === 'then' ? (resolve: any) => resolve(rows) : () => chain(rows)),
+          },
+        );
+      const db = {
+        select: vi.fn(() => {
+          call += 1;
+          if (call === 1) return chain([{ id: 'agent-227', slug: null, virtual: false }]);
+          if (call === 2) {
+            return chain([
+              {
+                byteSize: 120,
+                currentDocumentId: 'doc-world',
+                currentFileId: 'f-world',
+                dataGuardStatus: 'unmasked',
+                path: 'lib_world.md',
+              },
+              {
+                byteSize: 80,
+                currentDocumentId: 'doc-scrubbed',
+                currentFileId: 'f-scrubbed',
+                dataGuardStatus: 'scrubbed',
+                path: 'library_animals.js',
+              },
+            ]);
+          }
+          return chain([
+            { content: 'window.CF = {};', id: 'doc-world' },
+            { content: 'CF.reg("fox", () => "");', id: 'doc-scrubbed' },
+          ]);
+        }),
+      } as any;
+
+      const depsNormal = createLayoutDeps(db, 'lobe-user-1', async () => 15, {
+        agentId: 'agent-227',
+      });
+      const filesNormal = await depsNormal.loadWorkspaceFiles!(['lib_world.md'], 'tpc_1');
+      expect(filesNormal).toEqual({
+        'lib_world.md': 'window.CF = {};',
+        'library_animals.js': 'CF.reg("fox", () => "");',
+      });
+
+      // Data Guard без готовности воркспейса блокирует загрузку файлов проекта без обращения к БД
+      const emptyDb = { select: vi.fn() } as any;
+      const depsProtectedBlocked = createLayoutDeps(emptyDb, 'lobe-user-1', async () => 15, {
+        agentId: 'agent-227',
+        dataGuardProtected: true,
+        workspaceDataGuardReady: false,
+      });
+      expect(await depsProtectedBlocked.loadWorkspaceFiles!([], 'tpc_1')).toEqual({});
+      expect(emptyDb.select).not.toHaveBeenCalled();
+
+      // Builtin inbox никогда не читает чужие project_workspace_files
+      const depsInbox = createLayoutDeps(emptyDb, 'lobe-user-1', async () => 15, {
+        agentId: 'inbox',
+      });
+      expect(await depsInbox.loadWorkspaceFiles!([], 'tpc_1')).toEqual({});
+      expect(emptyDb.select).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

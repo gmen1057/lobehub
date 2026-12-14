@@ -1,4 +1,6 @@
+import { ArckepLayoutIdentifier, ArckepLayoutManifest } from '@lobechat/builtin-tool-arckep-layout';
 import { PROJECT_WORKSPACE_TOOL } from '@lobechat/builtin-tools';
+import type { LobeToolManifest } from '@lobechat/context-engine';
 import type { SourceLineEnding, SourceTextEncoding } from '@lobechat/file-loaders';
 import type { FileReadPage } from '@lobechat/prompts';
 import {
@@ -11,6 +13,11 @@ import {
 import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { documents, projectFileRevisions, projectWorkspaceFiles } from '@/database/schemas';
+import { isLayoutCheckEnabled } from '@/server/services/arckepLayout/enable';
+import {
+  detectComplexGraphicScene,
+  unwrapMarkdownCodeIfNeeded,
+} from '@/server/services/arckepLayout/graphicScene';
 import type {
   AgentWriteOutcome,
   WorkspaceDeleteOutcome,
@@ -155,7 +162,13 @@ const formatProposalOutcome = (proposal: WorkspaceProposalDto, diffSummary?: str
   return lines.join('\n');
 };
 
-const formatAgentWriteOutcome = (res: AgentWriteOutcome): ToolExecutionResult => {
+const formatAgentWriteOutcome = (
+  res: AgentWriteOutcome,
+  options?: {
+    fallbackContent?: string;
+    toolManifestMap?: Record<string, LobeToolManifest>;
+  },
+): ToolExecutionResult => {
   if (res.outcome === 'proposal_created') {
     return {
       content: formatProposalOutcome(res.proposal, res.diffSummary),
@@ -187,9 +200,35 @@ const formatAgentWriteOutcome = (res: AgentWriteOutcome): ToolExecutionResult =>
     }),
   );
 
+  let activatedTools:
+    Array<{ apiCount: number; avatar?: string; identifier: string; name: string }> | undefined;
+  const candidateContent = res.finalContent ?? options?.fallbackContent ?? '';
+  if (candidateContent && isLayoutCheckEnabled()) {
+    const unwrapped = unwrapMarkdownCodeIfNeeded(candidateContent, res.file.path);
+    const explicitType = res.file.path.toLowerCase().endsWith('.svg') ? 'image/svg+xml' : undefined;
+    const scene = detectComplexGraphicScene(unwrapped, explicitType);
+    if (scene.isComplexGraphic) {
+      summaryLines.push(
+        `[Visual check]: Modified file contains SVG/Canvas scene graphics (${scene.summary}) — call arckep-layout____renderArtifact (using workspacePath or html + workspaceFiles, and seekSeconds for animations) to visually inspect rendering, coordinates, and JS errors before finishing.`,
+      );
+      if (options?.toolManifestMap?.[ArckepLayoutIdentifier]) {
+        const manifest = options.toolManifestMap[ArckepLayoutIdentifier] ?? ArckepLayoutManifest;
+        activatedTools = [
+          {
+            apiCount: manifest.api.length,
+            avatar: manifest.meta?.avatar,
+            identifier: ArckepLayoutIdentifier,
+            name: manifest.meta?.title ?? ArckepLayoutIdentifier,
+          },
+        ];
+      }
+    }
+  }
+
   return {
     content: summaryLines.join('\n'),
     state: {
+      ...(activatedTools ? { activatedTools } : {}),
       addedLines: res.addedLines,
       budget: res.budget,
       file: res.file,
@@ -606,7 +645,13 @@ const buildRuntimeMethods = (baseContext: ToolExecutionContext) => {
           topicId: ctx.topicId ?? null,
           workspaceFileId: args.workspaceFileId,
         } as any);
-        return formatAgentWriteOutcome(res);
+        const fallbackPatched = Array.isArray(args.edits)
+          ? args.edits.map((e) => (typeof e?.newText === 'string' ? e.newText : '')).join('\n')
+          : '';
+        return formatAgentWriteOutcome(res, {
+          fallbackContent: fallbackPatched,
+          toolManifestMap: ctx.toolManifestMap,
+        });
       } catch (error) {
         return formatWorkspaceErrorResult(error);
       }
@@ -767,7 +812,10 @@ const buildRuntimeMethods = (baseContext: ToolExecutionContext) => {
           reason: args.reason ?? null,
           topicId: ctx.topicId ?? null,
         });
-        return formatAgentWriteOutcome(res);
+        return formatAgentWriteOutcome(res, {
+          fallbackContent: rawContent,
+          toolManifestMap: ctx.toolManifestMap,
+        });
       } catch (error) {
         return formatWorkspaceErrorResult(error);
       }
@@ -889,7 +937,9 @@ const buildRuntimeMethods = (baseContext: ToolExecutionContext) => {
           };
         }
 
-        return formatAgentWriteOutcome(res.writeOutcome);
+        return formatAgentWriteOutcome(res.writeOutcome, {
+          toolManifestMap: ctx.toolManifestMap,
+        });
       } catch (error) {
         return formatWorkspaceErrorResult(error);
       }

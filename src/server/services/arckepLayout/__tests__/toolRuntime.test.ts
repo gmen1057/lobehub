@@ -534,4 +534,139 @@ describe('ответ модели после renderArtifact (vision vs text-only
     expect(out.content).toContain('Проверенные строки: найдено 1 из 2.');
     expect(out.content).toContain('"lines_found":1,"lines_total":2');
   });
+
+  it('writeArtifact и editArtifact: сохраняют формат первой строки для фронтенда и вставляют автопроверку renderArtifact на сложных SVG/Canvas-сценах', async () => {
+    const svgTag =
+      '<lobeArtifact identifier="forest-svg" type="image/svg+xml" title="Лес" src="https://arckep.ru/chat/f/file_SVG/"></lobeArtifact>';
+    const writeOut = await runtime(
+      async () => checked(),
+      vi.fn(),
+      vi.fn(async () => ({
+        artifactType: 'image/svg+xml' as const,
+        checkedScripts: 0,
+        complexGraphic: {
+          isComplexGraphic: true,
+          kind: 'svg' as const,
+          summary: 'SVG-сцена (12 примитивов)',
+        },
+        fileId: 'file_SVG',
+        identifier: 'forest-svg',
+        remainingRendersInTurn: 3,
+        sha256: 'abcdef1234567890',
+        src: 'https://arckep.ru/chat/f/file_SVG/',
+        tag: svgTag,
+        title: 'Лес',
+        unverifiedParts: ['css-layout-rendering'],
+        verifiedParts: ['html-wrapper-balance'],
+      })),
+    ).writeArtifact({
+      content: '<svg viewBox="0 0 800 600"></svg>',
+      identifier: 'forest-svg',
+      title: 'Лес',
+      type: 'image/svg+xml',
+    });
+
+    expect(writeOut.success).toBe(true);
+    expect(writeOut.content.split('\n')[0]).toBe(
+      'SVG-артефакт «Лес» (forest-svg) проверен и сохранён в файл чата (sha256: abcdef123456, проверено скриптов: 0).',
+    );
+    expect(writeOut.content).toContain('⚠️ Автопроверка графики (SVG-сцена (12 примитивов))');
+    expect(writeOut.content).toContain('renderArtifact({ identifier: "forest-svg" })');
+    expect(writeOut.content).toContain(svgTag);
+
+    // HTML-артефакт со сложным Canvas сохраняет точный префикс HTML-артефакт на 1-й строке
+    const htmlCanvasOut = await runtime(
+      async () => checked(),
+      vi.fn(),
+      vi.fn(async () => ({
+        checkedScripts: 1,
+        complexGraphic: {
+          isComplexGraphic: true,
+          kind: 'canvas' as const,
+          summary: 'Canvas/WebGL графика',
+        },
+        fileId: 'file_CANVAS',
+        identifier: 'game-canvas',
+        remainingRendersInTurn: 2,
+        sha256: '123456abcdef7890',
+        src: 'https://arckep.ru/chat/f/file_CANVAS/',
+        tag: '<lobeArtifact identifier="game-canvas" type="text/html" title="Игра" src="https://arckep.ru/chat/f/file_CANVAS/"></lobeArtifact>',
+        title: 'Игра',
+        unverifiedParts: [],
+        verifiedParts: ['inline-js-syntax'],
+      })),
+    ).writeArtifact({
+      content: '<html><body><canvas></canvas></body></html>',
+      identifier: 'game-canvas',
+      title: 'Игра',
+    });
+    expect(htmlCanvasOut.content.split('\n')[0]).toBe(
+      'HTML-артефакт «Игра» (game-canvas) проверен и сохранён в файл чата (sha256: 123456abcdef, проверено скриптов: 1).',
+    );
+    expect(htmlCanvasOut.content).toContain('⚠️ Автопроверка графики (Canvas/WebGL графика)');
+  });
+
+  it('renderArtifact форматирует runtimeErrors, выход за границы viewBox у SVG, пустой Canvas и подсказку для ephemeral-стенда проекта', async () => {
+    const out = await runtime(
+      async () => checked(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(async () =>
+        rendered({
+          canvasElements: [
+            {
+              bufferH: 720,
+              bufferW: 1280,
+              h: 720,
+              isBlank: true,
+              selector: 'canvas#fx',
+              w: 1280,
+              x: 0,
+              y: 0,
+            },
+          ],
+          ephemeral: true,
+          identifier: 'hero_check.md',
+          runtimeErrors: ['TypeError: Cannot read properties of undefined (reading "pose")'],
+          screenshot: undefined,
+          screenshotAttached: false,
+          seekSeconds: 2,
+          svgElements: [
+            {
+              bboxH: 1120,
+              bboxW: 2040,
+              bboxX: -40,
+              bboxY: 0,
+              h: 1080,
+              isEmpty: false,
+              overflowDirections: ['left', 'right', 'bottom'],
+              selector: 'svg#world',
+              shapeCount: 37,
+              viewBox: '0 0 1920 1080',
+              w: 1920,
+              x: 0,
+              y: 0,
+            },
+          ],
+          title: 'hero_check.md',
+          viewportHeight: 1080,
+          width: 1920,
+          workspaceFilesLoaded: ['lib_world.md', 'lib_hero.md'],
+        }),
+      ),
+    ).renderArtifact({ seekSeconds: 2, workspacePath: 'hero_check.md' });
+
+    expect(out.success).toBe(true);
+    expect(out.content).toContain('t=2 с');
+    expect(out.content).toContain('окно 1920×1080 px');
+    expect(out.content).toContain('Подключены файлы проекта (2): lib_world.md, lib_hero.md.');
+    expect(out.content).toContain('⚠️ Ошибки выполнения JS (1):');
+    expect(out.content).toContain('TypeError: Cannot read properties of undefined');
+    expect(out.content).toContain(
+      'Элементы за пределами кадра viewBox у svg#world: left, right, bottom (проверь по снимку: запас фона под панораму камеры допустим, но персонажи, предметы и подписи не должны обрезаться краем кадра).',
+    );
+    expect(out.content).toContain('⚠️ ПУСТОЙ CANVAS canvas#fx — на холсте ничего не отрисовалось!');
+    expect(out.content).toContain('patchProjectFile / writeProjectFile');
+    expect(out.content).toContain('НЕ публикуй лишний тег <lobeArtifact> в чат');
+  });
 });

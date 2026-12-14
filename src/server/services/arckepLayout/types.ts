@@ -46,7 +46,35 @@ export interface RenderFailedImage {
   url: string;
 }
 
+export interface RenderSvgElement {
+  bbox_h?: number | null;
+  bbox_w?: number | null;
+  bbox_x?: number | null;
+  bbox_y?: number | null;
+  h: number;
+  is_empty: boolean;
+  overflow_directions?: string[];
+  selector: string;
+  shape_count: number;
+  view_box?: string | null;
+  w: number;
+  x: number;
+  y: number;
+}
+
+export interface RenderCanvasElement {
+  buffer_h: number;
+  buffer_w: number;
+  h: number;
+  is_blank?: boolean | null;
+  selector: string;
+  w: number;
+  x: number;
+  y: number;
+}
+
 export interface RenderResult {
+  canvas_elements?: RenderCanvasElement[];
   elapsed_ms?: number;
   failed_images: RenderFailedImage[];
   /** Высота документа, px */
@@ -55,9 +83,12 @@ export interface RenderResult {
   lines: RenderLine[];
   render_path?: { browser: string; sanitizer: string };
   renderer?: 'arckep_render' | 'playwright';
+  runtime_errors?: string[];
   /** Полный снимок страницы, JPEG в base64 */
   screenshot_jpeg_base64: string;
   scroll_width: number;
+  svg_elements?: RenderSvgElement[];
+  viewport_height?: number;
   /** Ширина окна, px */
   width: number;
 }

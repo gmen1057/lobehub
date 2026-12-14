@@ -1,6 +1,6 @@
 import { LobeActivatorIdentifier } from '@lobechat/builtin-tool-activator';
 import { TopicReferenceIdentifier } from '@lobechat/builtin-tool-topic-reference';
-import { TEXT_FILE_TOOL } from '@lobechat/builtin-tools';
+import { PROJECT_WORKSPACE_TOOL, TEXT_FILE_TOOL } from '@lobechat/builtin-tools';
 import type { ActivatedStepTool, LobeToolManifest } from '@lobechat/context-engine';
 
 /**
@@ -14,7 +14,11 @@ import type { ActivatedStepTool, LobeToolManifest } from '@lobechat/context-engi
  */
 
 /** Инструменты-активаторы, чьи ответы несут `pluginState.activatedTools` (старое имя — `lobe-tools`). */
-const ACTIVATOR_IDENTIFIERS = new Set<string>([LobeActivatorIdentifier, 'lobe-tools']);
+const ACTIVATOR_IDENTIFIERS = new Set<string>([
+  LobeActivatorIdentifier,
+  'lobe-tools',
+  PROJECT_WORKSPACE_TOOL,
+]);
 
 /**
  * arckep (21.10.2026): сколько последних ходов человека (включая текущий запрос в конце initialMessages,

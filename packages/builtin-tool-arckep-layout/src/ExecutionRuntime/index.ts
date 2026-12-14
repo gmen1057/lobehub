@@ -73,6 +73,9 @@ const REWRITE =
 
 const SHOW_TAG = 'Покажи письмо ТОЛЬКО этим тегом (HTML заново не печатай ни целиком, ни частями):';
 
+const buildAutoGraphicCheckDirective = (identifier: string, summary: string) =>
+  `⚠️ Автопроверка графики (${summary}): НЕ завершай ответ вслепую — сейчас вызови renderArtifact({ identifier: "${identifier}" }) (при анимации можно передать seekSeconds), чтобы визуально проверить реальный рендер, координаты, обрезку viewBox и ошибки JS. После проверки покажи пользователю итоговую версию ТОЛЬКО этим тегом (исходник заново не печатай):`;
+
 /**
  * ArcKep Layout Execution Runtime (server-side only).
  *
@@ -175,7 +178,16 @@ export class ArckepLayoutExecutionRuntime {
           ...result.rejected.map((item) => `• №${item.index} «${item.find}»: ${item.reason}`),
         );
       }
-      lines.push('', SHOW_TAG, result.tag);
+      const needsAutoRender =
+        Boolean(result.complexGraphic?.isComplexGraphic) &&
+        (result.remainingRendersInTurn ?? 1) > 0;
+      lines.push(
+        '',
+        needsAutoRender
+          ? buildAutoGraphicCheckDirective(result.identifier, result.complexGraphic!.summary)
+          : SHOW_TAG,
+        result.tag,
+      );
       return { content: lines.join('\n'), state: result, success: true };
     } catch (error) {
       return {
@@ -195,18 +207,24 @@ export class ArckepLayoutExecutionRuntime {
       typeof args.content !== 'string'
     ) {
       return {
-        content: 'writeArtifact: нужны непустые identifier, title и content (HTML-документ).',
+        content: 'writeArtifact: нужны непустые identifier, title и content (HTML/SVG-документ).',
         success: false,
       };
     }
     try {
       const result = await this.deps.writeArtifact(args);
+      const kindLabel = result.artifactType === 'image/svg+xml' ? 'SVG-артефакт' : 'HTML-артефакт';
+      const needsAutoRender =
+        Boolean(result.complexGraphic?.isComplexGraphic) &&
+        (result.remainingRendersInTurn ?? 1) > 0;
       const lines = [
-        `HTML-артефакт «${result.title}» (${result.identifier}) проверен и сохранён в файл чата (sha256: ${result.sha256.slice(0, 12)}, проверено скриптов: ${result.checkedScripts}).`,
+        `${kindLabel} «${result.title}» (${result.identifier}) проверен и сохранён в файл чата (sha256: ${result.sha256.slice(0, 12)}, проверено скриптов: ${result.checkedScripts}).`,
         `Проверено: ${result.verifiedParts.join(', ')}.`,
         `Не проверялось автоматически: ${result.unverifiedParts.join(', ')}.`,
         '',
-        SHOW_TAG,
+        needsAutoRender
+          ? buildAutoGraphicCheckDirective(result.identifier, result.complexGraphic!.summary)
+          : SHOW_TAG,
         result.tag,
       ];
       return { content: lines.join('\n'), state: result, success: true };
@@ -219,8 +237,16 @@ export class ArckepLayoutExecutionRuntime {
   }
 
   async renderArtifact(args: RenderArtifactParams): Promise<BuiltinServerRuntimeOutput> {
-    if (!args?.identifier || typeof args.identifier !== 'string' || !args.identifier.trim()) {
-      return { content: 'renderArtifact: нужен identifier HTML-артефакта.', success: false };
+    const hasIdentifier = typeof args?.identifier === 'string' && Boolean(args.identifier.trim());
+    const hasHtml = typeof args?.html === 'string' && Boolean(args.html.trim());
+    const hasWorkspacePath =
+      typeof args?.workspacePath === 'string' && Boolean(args.workspacePath.trim());
+    if (!hasIdentifier && !hasHtml && !hasWorkspacePath) {
+      return {
+        content:
+          'renderArtifact: нужен identifier артефакта темы, workspacePath файла проекта или html проверочного стенда.',
+        success: false,
+      };
     }
     try {
       const result = await this.deps.renderArtifact(args);
@@ -228,20 +254,24 @@ export class ArckepLayoutExecutionRuntime {
       if (result.status === 'limit_reached') {
         const limit = result.limit ?? 3;
         const shownAttempt = Math.min(result.attempt ?? limit, limit);
+        const tail = result.ephemeral
+          ? 'Больше не вызывай renderArtifact в этом ответе — завершай работу по файлам проекта и НЕ публикуй лишний тег <lobeArtifact> в чат.'
+          : `Больше не вызывай renderArtifact в этом ответе — покажи пользователю текущую версию HTML-артефакта «${result.title}» (${result.identifier}) и никогда не скрывай уже созданный артефакт.`;
         return {
-          content:
-            `Лимит визуальных проверок renderArtifact в этом ответе исчерпан (${shownAttempt} из ${limit}). ` +
-            `Больше не вызывай renderArtifact в этом ответе — покажи пользователю текущую версию HTML-артефакта «${result.title}» (${result.identifier}) и никогда не скрывай уже созданный артефакт.`,
+          content: `Лимит визуальных проверок renderArtifact в этом ответе исчерпан (${shownAttempt} из ${limit}). ${tail}`,
           state: result,
           success: true,
         };
       }
 
       if (result.status === 'unavailable') {
+        const tail = result.ephemeral
+          ? 'Файлы проекта не изменялись — честно сообщи, что визуальная проверка стенда не выполнена, повторно renderArtifact в этом ответе не вызывай и НЕ публикуй лишний тег <lobeArtifact> в чат.'
+          : 'HTML-артефакт сохранён и не изменялся — покажи пользователю уже созданный артефакт и честно сообщи, что визуальная проверка не выполнена; повторно renderArtifact в этом ответе не вызывай.';
         return {
           content:
             `Визуальный рендер артефакта «${result.title}» (${result.identifier}) сейчас недоступен: ${result.unavailableReason ?? 'причина неизвестна'}. ` +
-            'HTML-артефакт сохранён и не изменялся — покажи пользователю уже созданный артефакт и честно сообщи, что визуальная проверка не выполнена; повторно renderArtifact в этом ответе не вызывай.',
+            tail,
           state: result,
           success: true,
         };
@@ -250,20 +280,90 @@ export class ArckepLayoutExecutionRuntime {
       const overflow = result.horizontalOverflowPx ?? 0;
       const metaParts = [
         result.attempt && result.limit ? `проверка ${result.attempt} из ${result.limit}` : '',
+        result.seekSeconds !== undefined ? `t=${result.seekSeconds} с` : '',
         result.elapsedMs !== undefined ? `${result.elapsedMs} мс` : '',
       ].filter(Boolean);
       const metaSuffix = metaParts.length > 0 ? ` (${metaParts.join(', ')})` : '';
+      const viewportLabel =
+        result.viewportHeight !== undefined
+          ? `${result.width}×${result.viewportHeight} px`
+          : `${result.width} px`;
       const lines: string[] = [
         `Визуальный рендер «${result.title}» (${result.identifier}) выполнен${metaSuffix}.`,
-        `Геометрия: окно ${result.width} px, высота документа ${result.height} px, ширина документа (scrollWidth) ${result.scrollWidth} px` +
+        `Геометрия: окно ${viewportLabel}, высота документа ${result.height} px, ширина документа (scrollWidth) ${result.scrollWidth} px` +
           (overflow > 0
             ? ` — ГОРИЗОНТАЛЬНОЕ ПЕРЕПОЛНЕНИЕ +${overflow} px!`
             : ' — горизонтального переполнения нет.'),
       ];
       if (result.clampedFromWidth !== undefined) {
         lines.push(
-          `Запрошенная ширина ${result.clampedFromWidth} px была ограничена допустимым диапазоном 320–1600 px.`,
+          `Запрошенная ширина ${result.clampedFromWidth} px была ограничена допустимым диапазоном 320–1920 px.`,
         );
+      }
+      if (result.clampedFromHeight !== undefined) {
+        lines.push(
+          `Запрошенная высота ${result.clampedFromHeight} px была ограничена допустимым диапазоном 240–1920 px.`,
+        );
+      }
+      if (result.workspaceFilesLoaded && result.workspaceFilesLoaded.length > 0) {
+        lines.push(
+          `Подключены файлы проекта (${result.workspaceFilesLoaded.length}): ${result.workspaceFilesLoaded.join(', ')}.`,
+        );
+      }
+
+      if (result.runtimeErrors && result.runtimeErrors.length > 0) {
+        const errs = result.runtimeErrors;
+        lines.push(`⚠️ Ошибки выполнения JS (${errs.length}):`);
+        for (const err of errs.slice(0, 10)) {
+          lines.push(`- ${err}`);
+        }
+        if (errs.length > 10) {
+          lines.push(`… и ещё ${errs.length - 10} ошибок JS`);
+        }
+      }
+
+      if (result.svgElements && result.svgElements.length > 0) {
+        const svgs = result.svgElements;
+        lines.push(`SVG-элементы (${svgs.length}):`);
+        for (const svg of svgs.slice(0, 15)) {
+          const vb = svg.viewBox ? `, viewBox="${svg.viewBox}"` : '';
+          const bbox =
+            svg.bboxW !== undefined &&
+            svg.bboxW !== null &&
+            svg.bboxH !== undefined &&
+            svg.bboxH !== null
+              ? `, bbox=(${svg.bboxX ?? 0}, ${svg.bboxY ?? 0}, ${svg.bboxW}×${svg.bboxH})`
+              : '';
+          lines.push(
+            `- ${svg.selector}: x=${svg.x}, y=${svg.y}, ${svg.w}×${svg.h}${vb}, примитивов=${svg.shapeCount}${bbox}`,
+          );
+          if (svg.isEmpty) {
+            lines.push(
+              `  ⚠️ ПУСТОЙ SVG ${svg.selector} — внутри нет видимых фигур или нулевой размер!`,
+            );
+          }
+          const dirs = svg.overflowDirections?.filter(Boolean) ?? [];
+          if (dirs.length > 0) {
+            lines.push(
+              `  Элементы за пределами кадра viewBox у ${svg.selector}: ${dirs.join(', ')} (проверь по снимку: запас фона под панораму камеры допустим, но персонажи, предметы и подписи не должны обрезаться краем кадра).`,
+            );
+          }
+        }
+      }
+
+      if (result.canvasElements && result.canvasElements.length > 0) {
+        const canvases = result.canvasElements;
+        lines.push(`Canvas-элементы (${canvases.length}):`);
+        for (const c of canvases.slice(0, 15)) {
+          const blankLabel =
+            c.isBlank === true ? ', пустой' : c.isBlank === false ? ', отрисован' : '';
+          lines.push(
+            `- ${c.selector}: x=${c.x}, y=${c.y}, ${c.w}×${c.h}, буфер=${c.bufferW}×${c.bufferH}${blankLabel}`,
+          );
+          if (c.isBlank === true) {
+            lines.push(`  ⚠️ ПУСТОЙ CANVAS ${c.selector} — на холсте ничего не отрисовалось!`);
+          }
+        }
       }
 
       const imagesTotal = result.imagesTotal ?? result.images.length;
@@ -319,6 +419,9 @@ export class ArckepLayoutExecutionRuntime {
       }
 
       const metrics = {
+        ...(result.canvasElements && result.canvasElements.length > 0
+          ? { canvas_count: result.canvasElements.length }
+          : {}),
         failed_images_count: result.failedImages.length,
         height: result.height,
         horizontal_overflow_px: overflow,
@@ -327,7 +430,15 @@ export class ArckepLayoutExecutionRuntime {
         ...(linesTotal > 0 ? { lines_found: linesFound, lines_total: linesTotal } : {}),
         ...(result.renderPath ? { render_path: result.renderPath } : {}),
         ...(result.renderer ? { renderer: result.renderer } : {}),
+        ...(result.runtimeErrors && result.runtimeErrors.length > 0
+          ? { runtime_errors_count: result.runtimeErrors.length }
+          : {}),
         scroll_width: result.scrollWidth,
+        ...(result.seekSeconds !== undefined ? { seek_seconds: result.seekSeconds } : {}),
+        ...(result.svgElements && result.svgElements.length > 0
+          ? { svg_count: result.svgElements.length }
+          : {}),
+        ...(result.viewportHeight !== undefined ? { viewport_height: result.viewportHeight } : {}),
         width: result.width,
       };
       lines.push(`Метрики JSON: ${JSON.stringify(metrics)}`);
@@ -336,7 +447,9 @@ export class ArckepLayoutExecutionRuntime {
         lines.push(
           `Снимок рендера (${result.screenshot.width}×${result.screenshot.height} px` +
             `${result.screenshot.scaled ? ', уменьшен со всей страницы' : ''}) приложен следующим сообщением для визуального осмотра. ` +
-            'Это внутренний превью-снимок для проверки, а не замена HTML-артефакту.',
+            (result.ephemeral
+              ? 'Это внутренний превью-снимок стенда проекта для проверки графики.'
+              : 'Это внутренний превью-снимок для проверки, а не замена HTML-артефакту.'),
         );
       } else {
         lines.push(
@@ -344,10 +457,17 @@ export class ArckepLayoutExecutionRuntime {
         );
       }
 
-      lines.push(
-        `Если есть реальные дефекты (переполнение, битые картинки, наложение или пропавший текст) — исправь через editArtifact и при необходимости перепроверь не более 1–2 раз. ` +
-          `Если всё в порядке — не делай лишних правок и покажи пользователю уже сохранённый HTML-артефакт «${result.title}» (${result.identifier}) (никогда не скрывай созданный артефакт).`,
-      );
+      if (result.ephemeral) {
+        lines.push(
+          'Если обнаружены дефекты (ошибки JS, обрезка viewBox, пустой холст, неверные координаты, позы или предметы) — исправь файлы проекта через patchProjectFile / writeProjectFile и при необходимости перепроверь (не более 1–2 раз). ' +
+            'НЕ публикуй лишний тег <lobeArtifact> в чат, если пользователь работает с файлами проекта.',
+        );
+      } else {
+        lines.push(
+          `Если есть реальные дефекты (переполнение, битые картинки, обрезка viewBox, ошибки JS, пустой холст, наложение или пропавший текст) — исправь через editArtifact и при необходимости перепроверь не более 1–2 раз. ` +
+            `Если всё в порядке — не делай лишних правок и покажи пользователю уже сохранённый артефакт «${result.title}» (${result.identifier}) (никогда не скрывай созданный артефакт).`,
+        );
+      }
 
       // Для vision-моделей: блок `{type: 'image', data: <адрес>, fileId, mimeType}` подхватывает
       // ToolResultImagesProcessor (и дополнительно проверяет isCanUseVision). Сырой base64 в state не попадает никогда.

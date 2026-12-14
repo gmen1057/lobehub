@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { isLayoutCheckEnabled, needsLayoutTool } from '../enable';
+import { hasGraphicalWorkspaceFiles, isLayoutCheckEnabled, needsLayoutTool } from '../enable';
 
-// arckep (19.10.2026): когда в ход включается инструмент arckep-layout — в теме есть PDF или HTML-артефакт.
+// arckep (19.10.2026): когда в ход включается инструмент arckep-layout — в теме есть PDF, визуальный артефакт
+// (text/html или image/svg+xml), прежние вызовы arckep-layout или графические файлы в arckep-workspace.
 
 const artifact =
   '<lobeArtifact identifier="mail" type="text/html" title="Письмо"><p>x</p></lobeArtifact>';
+const svgArtifact =
+  '<lobeArtifact identifier="scene" type="image/svg+xml" title="Сцена"><svg viewBox="0 0 100 100"/></lobeArtifact>';
 
 describe('включение arckep-layout в ход', () => {
   afterEach(() => {
@@ -27,20 +30,43 @@ describe('включение arckep-layout в ход', () => {
     ).toBe(true);
   });
 
-  it('HTML-артефакт в прежнем ответе помощника', () => {
+  it('визуальный артефакт (text/html или image/svg+xml) или прошлый вызов arckep-layout в истории темы', () => {
     expect(needsLayoutTool({ history: [{ content: `Вот: ${artifact}`, role: 'assistant' }] })).toBe(
       true,
     );
+    expect(
+      needsLayoutTool({ history: [{ content: `Вот SVG: ${svgArtifact}`, role: 'assistant' }] }),
+    ).toBe(true);
+    expect(
+      needsLayoutTool({
+        history: [
+          { plugin: { apiName: 'renderArtifact', identifier: 'arckep-layout' }, role: 'tool' },
+        ],
+      }),
+    ).toBe(true);
   });
 
-  it('нет ни PDF, ни HTML-артефакта — не включается: картинки, SVG, обычный текст и pdf-подобные имена', () => {
+  it('графический проект arckep-workspace (#227) включает arckep-layout, а Python/Markdown проекты — нет', () => {
+    expect(hasGraphicalWorkspaceFiles(['AGENTS.md', 'src/app.py', 'README.md'])).toBe(false);
+    expect(hasGraphicalWorkspaceFiles(['AGENTS.md', 'Voice_RU_BRACE-704.md', 'docs/plan.md'])).toBe(
+      false,
+    );
+    expect(hasGraphicalWorkspaceFiles(['AGENTS.md', 'lib_world.md', 'lib_hero.md'])).toBe(true);
+    expect(hasGraphicalWorkspaceFiles(['checks/hero_check.md'])).toBe(true);
+    expect(hasGraphicalWorkspaceFiles(['library_animals.js'])).toBe(true);
+    expect(hasGraphicalWorkspaceFiles(['assets/scene.svg'])).toBe(true);
+    expect(needsLayoutTool({ hasGraphicalWorkspace: true, history: [] })).toBe(true);
+  });
+
+  it('нет ни PDF, ни визуальных артефактов, ни графического воркспейса — не включается', () => {
     expect(
       needsLayoutTool({
         files: [{ mimeType: 'image/png', name: 'a.png' }],
         history: [
           { content: 'привет', role: 'assistant' },
           {
-            content: '<lobeArtifact identifier="s" type="image/svg+xml"><svg/></lobeArtifact>',
+            content:
+              '<lobeArtifact identifier="c" type="application/lobe.artifacts.code">x=1</lobeArtifact>',
             role: 'assistant',
           },
           { fileList: [{ fileType: 'text/plain', name: 'pdf.txt' }], role: 'user' },

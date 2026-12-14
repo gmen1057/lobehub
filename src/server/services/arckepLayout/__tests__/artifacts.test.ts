@@ -3,8 +3,14 @@ import { describe, expect, it } from 'vitest';
 import {
   artifactTag,
   collectHtmlVersions,
+  collectVisualVersions,
   escapeAttr,
   hasHtmlArtifact,
+  hasSvgArtifact,
+  hasVisualArtifact,
+  isSvgArtifact,
+  isVisualArtifact,
+  normalizeVisualArtifactType,
   parseArtifacts,
   parseChatFileId,
 } from '../artifacts';
@@ -129,5 +135,54 @@ describe('теги <lobeArtifact>', () => {
       title: 'Письмо "Клиника" <1>',
     });
     expect(escapeAttr('a&b')).toBe('a&amp;b');
+  });
+
+  it('поддержка image/svg+xml: isSvgArtifact, isVisualArtifact, collectVisualVersions, hasVisualArtifact и artifactTag с type', () => {
+    expect(isSvgArtifact({ type: 'image/svg+xml' })).toBe(true);
+    expect(isSvgArtifact({ type: 'SVG' })).toBe(true);
+    expect(isSvgArtifact({ type: 'text/html' })).toBe(false);
+    expect(isVisualArtifact({ type: 'text/html' })).toBe(true);
+    expect(isVisualArtifact({ type: 'image/svg+xml' })).toBe(true);
+    expect(isVisualArtifact({ type: 'application/lobe.artifacts.code' })).toBe(false);
+
+    expect(
+      normalizeVisualArtifactType(undefined, '<svg viewBox="0 0 100 100"><circle r="10"/></svg>'),
+    ).toBe('image/svg+xml');
+    expect(normalizeVisualArtifactType(undefined, '<!DOCTYPE html><html></html>')).toBe(
+      'text/html',
+    );
+
+    const svgTag = artifactTag({
+      identifier: 'hero-svg',
+      src: 'https://arckep.ru/chat/f/file_SVG1/',
+      title: 'Сцена героя',
+      type: 'image/svg+xml',
+    });
+    expect(svgTag).toBe(
+      '<lobeArtifact identifier="hero-svg" type="image/svg+xml" title="Сцена героя" src="https://arckep.ru/chat/f/file_SVG1/"></lobeArtifact>',
+    );
+    expect(hasSvgArtifact(svgTag)).toBe(true);
+    expect(hasVisualArtifact(svgTag)).toBe(true);
+    expect(hasHtmlArtifact(svgTag)).toBe(false);
+
+    const visual = collectVisualVersions([
+      {
+        content: '<lobeArtifact identifier="page" type="text/html"><p>1</p></lobeArtifact>',
+        id: 'm1',
+      },
+      {
+        content: svgTag,
+        id: 'm2',
+      },
+      {
+        content:
+          '<lobeArtifact identifier="code" type="application/lobe.artifacts.code">x=1</lobeArtifact>',
+        id: 'm3',
+      },
+    ]);
+    expect(visual.map((v) => `${v.identifier}:${v.type}`)).toEqual([
+      'page:text/html',
+      'hero-svg:image/svg+xml',
+    ]);
   });
 });

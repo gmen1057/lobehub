@@ -135,6 +135,7 @@ export type AgentWriteOutcome =
       budget: WorkspaceBudgetSummary;
       diffSummary?: string;
       file: WorkspaceFileDto;
+      finalContent?: string;
       outcome: 'created' | 'restored' | 'updated';
       prevRevision: number | null;
       removedLines: number;
@@ -3006,6 +3007,7 @@ export class ProjectWorkspaceStore {
       addedLines: res.addedLines,
       budget: res.budget!,
       file: res.file!,
+      ...(typeof input.content === 'string' ? { finalContent: input.content } : {}),
       outcome: res.outcome,
       prevRevision: res.prevRevision,
       removedLines: res.removedLines,
@@ -3130,12 +3132,13 @@ export class ProjectWorkspaceStore {
       });
     }
 
+    const patchedContent = stripLeadingBomChar(patchRes.content);
     const res = await this.executeTextWriteCore({
       actor: input.actor ?? 'agent',
       agentId,
       baseRevision: row.currentRevision,
       changeNote: input.changeNote,
-      content: stripLeadingBomChar(patchRes.content),
+      content: patchedContent,
       dataGuardStatus:
         input.dataGuardStatus ?? (row.dataGuardStatus === 'scrubbed' ? 'scrubbed' : 'unmasked'),
       encoding: targetEncoding,
@@ -3160,6 +3163,7 @@ export class ProjectWorkspaceStore {
       budget: res.budget!,
       diffSummary: patchRes.diffSummary,
       file: res.file!,
+      finalContent: patchedContent,
       outcome: res.outcome,
       prevRevision: res.prevRevision,
       removedLines: res.removedLines,

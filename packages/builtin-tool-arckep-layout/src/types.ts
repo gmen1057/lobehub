@@ -20,28 +20,50 @@ export interface CheckLayoutParams {
   identifier: string;
 }
 
+export type VisualArtifactType = 'image/svg+xml' | 'text/html';
+
+export interface ComplexGraphicInfo {
+  isComplexGraphic: boolean;
+  kind: 'animation' | 'canvas' | 'svg' | null;
+  summary: string;
+}
+
 export interface EditArtifactParams {
-  /** Правки последней версии: до 30, `find` встречается в HTML ровно один раз */
+  /** Правки последней версии: до 30, `find` встречается в HTML/SVG ровно один раз */
   edits: LayoutEdit[];
   identifier: string;
 }
 
 export interface WriteArtifactParams {
-  /** Полный HTML-документ артефакта (содержимое внутри <lobeArtifact>, без самого тега-обёртки) */
+  /** Полный HTML- или SVG-документ артефакта (содержимое внутри <lobeArtifact>, без самого тега-обёртки) */
   content: string;
   /** kebab-case identifier артефакта */
   identifier: string;
   /** Заголовок артефакта */
   title: string;
+  /** MIME-тип артефакта: 'text/html' или 'image/svg+xml' (для чистого <svg> определяется автоматически) */
+  type?: VisualArtifactType;
 }
 
 export interface RenderArtifactParams {
-  /** identifier HTML-артефакта (последняя версия берётся из темы) */
-  identifier: string;
+  /** Высота окна просмотра в CSS px (240–1920; по умолчанию 1000; например 1080 для 1920×1080 или 720 для 1280×720) */
+  height?: number;
+  /** Автономный HTML или <svg> стенд для внутренней визуальной проверки сцены без публикации <lobeArtifact> в чат */
+  html?: string;
+  /** identifier существующего text/html или image/svg+xml <lobeArtifact> (последняя версия берётся из темы) */
+  identifier?: string;
   /** Необязательные начала ключевых текстовых строк (до 50, каждая до 60 знаков), чтобы проверить видимость и координаты */
   lines?: string[];
-  /** Ширина окна просмотра в CSS px (320–1600; по умолчанию 1280; для писем 600, для мобильных 390) */
+  /** Перемотка таймлайна анимации (GSAP / CF.tl / CSS / Web Animations) на секунду t (0–120) */
+  seekSeconds?: number;
+  /** Ожидание перед замером в мс (0–5000; по умолчанию 100) */
+  waitMs?: number;
+  /** Ширина окна просмотра в CSS px (320–1920; по умолчанию 1280; для писем 600, для мобильных 390, для FullHD сцен 1920) */
   width?: number;
+  /** Упорядоченный список JS/CSS/MD-файлов из arckep-workspace (до 50 путей), автоматически подключаемых в песочницу */
+  workspaceFiles?: string[];
+  /** Путь HTML/SVG/проверочного файла в arckep-workspace (например "hero_check.md" или "scene.svg") */
+  workspacePath?: string;
 }
 
 /** Одна строка итогов круга сверки. */
@@ -109,18 +131,24 @@ export interface CheckLayoutResult {
 
 export interface EditArtifactResult {
   applied: Array<{ find: string; index: number }>;
+  artifactType?: VisualArtifactType;
+  complexGraphic?: ComplexGraphicInfo;
   fileId: string;
   identifier: string;
   rejected: Array<{ find: string; index: number; reason: string }>;
+  remainingRendersInTurn?: number;
   src: string;
   tag: string;
   title: string;
 }
 
 export interface WriteArtifactResult {
+  artifactType?: VisualArtifactType;
   checkedScripts: number;
+  complexGraphic?: ComplexGraphicInfo;
   fileId: string;
   identifier: string;
+  remainingRendersInTurn?: number;
   sha256: string;
   src: string;
   tag: string;
@@ -167,12 +195,44 @@ export interface RenderArtifactScreenshot {
   width: number;
 }
 
+export interface RenderArtifactSvgElement {
+  bboxH?: number | null;
+  bboxW?: number | null;
+  bboxX?: number | null;
+  bboxY?: number | null;
+  h: number;
+  isEmpty: boolean;
+  overflowDirections?: string[];
+  selector: string;
+  shapeCount: number;
+  viewBox?: string | null;
+  w: number;
+  x: number;
+  y: number;
+}
+
+export interface RenderArtifactCanvasElement {
+  bufferH: number;
+  bufferW: number;
+  h: number;
+  isBlank?: boolean | null;
+  selector: string;
+  w: number;
+  x: number;
+  y: number;
+}
+
 export interface RenderArtifactResult {
   /** Номер проверки в текущем ходе (1..limit) */
   attempt?: number;
-  /** Запрошенная ширина, если она вышла за 320–1600 и была ограничена */
+  canvasElements?: RenderArtifactCanvasElement[];
+  /** Запрошенная высота окна, если она вышла за 240–1920 и была ограничена */
+  clampedFromHeight?: number;
+  /** Запрошенная ширина, если она вышла за 320–1920 и была ограничена */
   clampedFromWidth?: number;
   elapsedMs?: number;
+  /** Автономный проверочный стенд проекта (html / workspacePath) без опубликованной карточки <lobeArtifact> */
+  ephemeral?: boolean;
   failedImages: RenderArtifactFailedImage[];
   /** Высота документа scrollHeight, px */
   height?: number;
@@ -189,14 +249,24 @@ export interface RenderArtifactResult {
   linesTotal?: number;
   renderer?: 'arckep_render' | 'playwright';
   renderPath?: { browser: string; sanitizer: string };
+  runtimeErrors?: string[];
   /** Сохранённый сжатый превью-снимок (только для vision-моделей; у текстовых моделей undefined) */
   screenshot?: RenderArtifactScreenshot;
   /** Приложен ли превью-снимок для визуального осмотра моделью */
   screenshotAttached?: boolean;
   scrollWidth?: number;
+  seekSeconds?: number;
   status: 'limit_reached' | 'rendered' | 'unavailable';
+  svgElements?: RenderArtifactSvgElement[];
   title: string;
   unavailableReason?: string;
+  /** Высота окна просмотра viewport, px */
+  viewportHeight?: number;
+  waitMs?: number;
   /** Фактическая ширина окна просмотра, px */
   width?: number;
+  /** Список подключённых из arckep-workspace файлов проекта */
+  workspaceFilesLoaded?: string[];
+  /** Путь проверочного файла проекта, если рендер шёл по workspacePath */
+  workspacePath?: string;
 }

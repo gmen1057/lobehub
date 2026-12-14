@@ -28,7 +28,7 @@ export const ArckepLayoutManifest: BuiltinToolManifest = {
     },
     {
       description:
-        'Edit the latest version of an HTML artifact with small find/replace pieces instead of re-printing the page (the person asked: "make the button blue", "here are my image links"). Each find must occur in the HTML exactly once, otherwise that edit is not applied and the answer says why. Empty replace deletes the piece. Max 30 edits. Returns a short <lobeArtifact … src="…"> tag: show the result with it and never re-print the HTML. Do not pass HTML.',
+        'Edit the latest version of an HTML or SVG artifact (type="text/html" or type="image/svg+xml") with small find/replace pieces instead of re-printing the source (the person asked: "make the button blue", "move the character arm"). Each find must occur in the source exactly once, otherwise that edit is not applied and the answer says why. Empty replace deletes the piece. Max 30 edits. Returns a short <lobeArtifact … src="…"> tag: show the result with it and never re-print the source. Do not pass full HTML/SVG.',
       name: ArckepLayoutApiName.editArtifact,
       parameters: {
         additionalProperties: false,
@@ -39,7 +39,7 @@ export const ArckepLayoutManifest: BuiltinToolManifest = {
               additionalProperties: false,
               properties: {
                 find: {
-                  description: 'Exact piece of the current HTML that occurs exactly once',
+                  description: 'Exact piece of the current HTML/SVG that occurs exactly once',
                   type: 'string',
                 },
                 replace: {
@@ -55,7 +55,8 @@ export const ArckepLayoutManifest: BuiltinToolManifest = {
             type: 'array',
           },
           identifier: {
-            description: 'identifier attribute of the text/html <lobeArtifact> to edit',
+            description:
+              'identifier attribute of the text/html or image/svg+xml <lobeArtifact> to edit',
             type: 'string',
           },
         },
@@ -65,22 +66,29 @@ export const ArckepLayoutManifest: BuiltinToolManifest = {
     },
     {
       description:
-        'Create and verify a complete HTML artifact before showing it to the person. Validates document structure and syntax-checks every inline <script> block (reporting exact 1-based line and column diagnostics if invalid), saves the verified HTML to a chat file, and returns a short <lobeArtifact … src="…"> tag. Show the result with that tag and never re-print the HTML.',
+        'Create and verify a complete HTML (text/html) or SVG (image/svg+xml) artifact before showing it to the person. Validates document/SVG structure and syntax-checks every inline <script> block (reporting exact 1-based line and column diagnostics if invalid), saves the verified source to a chat file, and returns a short <lobeArtifact … src="…"> tag. Show the result with that tag and never re-print the source.',
       name: ArckepLayoutApiName.writeArtifact,
       parameters: {
         additionalProperties: false,
         properties: {
           content: {
             description:
-              'Complete HTML document source (without outer <lobeArtifact> wrapper tags)',
+              'Complete HTML or standalone <svg> document source (without outer <lobeArtifact> wrapper tags)',
             type: 'string',
           },
           identifier: {
-            description: 'Consistent kebab-case identifier attribute of the text/html artifact',
+            description:
+              'Consistent kebab-case identifier attribute of the text/html or image/svg+xml artifact',
             type: 'string',
           },
           title: {
-            description: 'Concise title of the HTML artifact',
+            description: 'Concise title of the HTML or SVG artifact',
+            type: 'string',
+          },
+          type: {
+            description:
+              'Artifact MIME type ("text/html" or "image/svg+xml"). Auto-detected as "image/svg+xml" when content is a pure <svg>...</svg> document.',
+            enum: ['text/html', 'image/svg+xml'],
             type: 'string',
           },
         },
@@ -90,14 +98,26 @@ export const ArckepLayoutManifest: BuiltinToolManifest = {
     },
     {
       description:
-        'Render the latest version of an HTML artifact in headless Chromium (sandboxed, no internet) to inspect real layout geometry, horizontal overflow, loaded/broken images, optional text line positions, and (for vision-capable models only) a scaled preview screenshot. Use ONLY for complex visual HTML artifacts (landing pages, slide decks, dashboards, infographics, styled emails without a PDF mockup) — never for plain code snippets, simple text, or trivial pages. Call at most 1–2 times per turn (hard cap 3/turn; never polish in an endless loop). Never withhold or hide the artifact from the user if rendering is unavailable or after finishing inspection. Do not pass HTML.',
+        'Render an HTML/SVG artifact or a project workspace graphic scene in headless Chromium (sandboxed, no internet; built-in GSAP available) to visually inspect real rendering, SVG bounding boxes and viewBox clipping, blank/drawn Canvas 2D/WebGL buffers, JS runtime errors, horizontal overflow, loaded/broken images, text positions, and (for vision-capable models) a preview screenshot. Provide ONE of: `identifier` (an existing text/html or image/svg+xml <lobeArtifact> in the topic), `workspacePath` (an HTML/SVG/test-stand file in arckep-workspace such as "hero_check.md" or "scene.svg"), or `html` (an ephemeral test stand HTML/SVG snippet — optionally paired with `workspaceFiles` to auto-load JS/CSS/MD modules from arckep-workspace without publishing a <lobeArtifact> card to chat). REQUIRED before finishing complex SVG scenes, Canvas/WebGL graphics, GSAP/animated scenes (use `seekSeconds` to inspect key animation moments), and complex visual HTML layouts — never edit coordinates, poses, props, or viewBox blindly. Call at most 1–2 times per turn (hard cap 3/turn). Never withhold or hide a requested chat artifact if rendering is unavailable.',
       name: ArckepLayoutApiName.renderArtifact,
       parameters: {
         additionalProperties: false,
         properties: {
+          height: {
+            description:
+              'Viewport height in CSS px (240–1920; default 1000; e.g. 1080 for 1920×1080 or 720 for 1280×720 scenes)',
+            maximum: 1920,
+            minimum: 240,
+            type: 'number',
+          },
+          html: {
+            description:
+              'Ephemeral standalone HTML or <svg> test stand for internal visual verification WITHOUT publishing a <lobeArtifact> card to chat (ideal for modular .js/.md graphic projects in arckep-workspace when paired with workspaceFiles). Omit when rendering an existing chat artifact by `identifier`.',
+            type: 'string',
+          },
           identifier: {
             description:
-              'identifier attribute of the text/html <lobeArtifact> to render and inspect',
+              'identifier attribute of an existing text/html or image/svg+xml <lobeArtifact> in the topic to render and inspect',
             type: 'string',
           },
           lines: {
@@ -109,15 +129,43 @@ export const ArckepLayoutManifest: BuiltinToolManifest = {
             maxItems: 50,
             type: 'array',
           },
+          seekSeconds: {
+            description:
+              'Fast-forward GSAP / CF.tl / CSS / Web Animations timelines to second `t` (0–120) before capturing geometry and screenshot so mid-animation poses, movement, and props can be verified',
+            maximum: 120,
+            minimum: 0,
+            type: 'number',
+          },
+          waitMs: {
+            description:
+              'Extra settle time in ms before measuring/screenshotting (0–5000; default 100)',
+            maximum: 5000,
+            minimum: 0,
+            type: 'number',
+          },
           width: {
             description:
-              'Viewport width in CSS px (320–1600; default 1280 for desktop/slides, 600 for HTML emails, 390 for mobile)',
-            maximum: 1600,
+              'Viewport width in CSS px (320–1920; default 1280 for desktop/slides, 1920 for FullHD 1920×1080 scenes, 600 for HTML emails, 390 for mobile)',
+            maximum: 1920,
             minimum: 320,
             type: 'number',
           },
+          workspaceFiles: {
+            description:
+              'Ordered list of JS/CSS/MD library paths in arckep-workspace (up to 50, e.g. ["lib_world.md", "lib_hero.md", "library_animals.js"]) automatically loaded from project DB and injected into the sandbox before running the test stand (do NOT re-type library code in `html`)',
+            items: {
+              type: 'string',
+            },
+            maxItems: 50,
+            type: 'array',
+          },
+          workspacePath: {
+            description:
+              'Path of an HTML, SVG, or check-stand file in arckep-workspace (e.g. "hero_check.md", "loc_check.md", or "scene.svg") to render directly from project DB without publishing a chat artifact',
+            type: 'string',
+          },
         },
-        required: ['identifier'],
+        required: [],
         type: 'object',
       },
     },

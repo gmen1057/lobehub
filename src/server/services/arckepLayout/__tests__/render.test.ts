@@ -63,6 +63,81 @@ describe('renderLayout: вызов бэкенда студии', () => {
     expect(result.failed_images).toHaveLength(1);
     expect(result.renderer).toBe('arckep_render');
     expect(result.render_path).toEqual({ browser: 'arckep_render', sanitizer: 'arckep_render' });
+    // Опциональные поля НЕ передаются в JSON, когда не заданы (совместимость rolling deploy)
+    expect(body).not.toHaveProperty('height');
+    expect(body).not.toHaveProperty('wait_ms');
+    expect(body).not.toHaveProperty('seek_seconds');
+    expect(body).not.toHaveProperty('scripts');
+  });
+
+  it('передаёт height, wait_ms, seek_seconds, scripts и разбирает viewport_height, runtime_errors, svg_elements, canvas_elements', async () => {
+    const richBody = {
+      ...okBody,
+      canvas_elements: [
+        {
+          buffer_h: 720,
+          buffer_w: 1280,
+          h: 720,
+          is_blank: false,
+          selector: 'canvas#main',
+          w: 1280,
+          x: 0,
+          y: 0,
+        },
+      ],
+      runtime_errors: ['ReferenceError: missingPose is not defined'],
+      svg_elements: [
+        {
+          bbox_h: 1150,
+          bbox_w: 1980,
+          bbox_x: -30,
+          bbox_y: 0,
+          h: 1080,
+          is_empty: false,
+          overflow_directions: ['left', 'right', 'bottom'],
+          selector: 'svg#scene',
+          shape_count: 42,
+          view_box: '0 0 1920 1080',
+          w: 1920,
+          x: 0,
+          y: 0,
+        },
+      ],
+      viewport_height: 1080,
+    };
+    const fetch = reply(200, richBody);
+    const result = await renderLayout(
+      {
+        ...params,
+        height: 1080,
+        scripts: { 'lib_world.js': 'window.CF = {};' },
+        seekSeconds: 2.5,
+        waitMs: 250,
+        width: 1920,
+      },
+      { fetch, token: 'secret-key' },
+    );
+    const [, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    const sent = JSON.parse(init.body as string);
+    expect(sent).toMatchObject({
+      height: 1080,
+      scripts: { 'lib_world.js': 'window.CF = {};' },
+      seek_seconds: 2.5,
+      wait_ms: 250,
+      width: 1920,
+    });
+    expect(result.viewport_height).toBe(1080);
+    expect(result.runtime_errors).toEqual(['ReferenceError: missingPose is not defined']);
+    expect(result.svg_elements?.[0]).toMatchObject({
+      overflow_directions: ['left', 'right', 'bottom'],
+      selector: 'svg#scene',
+      shape_count: 42,
+    });
+    expect(result.canvas_elements?.[0]).toMatchObject({
+      buffer_w: 1280,
+      is_blank: false,
+      selector: 'canvas#main',
+    });
   });
 
   it('429 «слишком часто» и 429 «уже идут две» — разные виды ошибки', async () => {

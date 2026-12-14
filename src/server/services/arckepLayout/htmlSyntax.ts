@@ -201,16 +201,36 @@ const validateScriptBlock = (
   return issues;
 };
 
+const isSvgDocumentSource = (raw: string, artifactType?: string): boolean => {
+  const normalizedType = (artifactType ?? '').trim().toLowerCase();
+  if (normalizedType === 'image/svg+xml' || normalizedType === 'svg') return true;
+  if (/<(?:!doctype\s+html|html)\b/i.test(raw)) return false;
+  const stripped = raw
+    .replace(/^\uFEFF/, '')
+    .trimStart()
+    .replace(/^(?:<\?xml[\s\S]*?\?>\s*|<!doctype\s+svg[^>]*>\s*|<!--[\s\S]*?-->\s*)+/i, '');
+  return /^<svg(?:\b|\\n|$)/i.test(stripped);
+};
+
+const stripXmlCdataPreservingOffsets = (scriptBody: string): string =>
+  scriptBody
+    .replace(/^(\s*)<!\[CDATA\[/, (_, ws: string) => `${ws}${' '.repeat(9)}`)
+    .replace(/\]\]>(\s*)$/, (_, ws: string) => `${' '.repeat(3)}${ws}`);
+
 /**
- * Validates raw HTML artifact bytes without executing code or making network requests:
- * - Verifies non-empty HTML structure and balanced <html/>, <body/>, <script/>, <style/> tags
+ * Validates raw HTML or SVG artifact bytes without executing code or making network requests:
+ * - Verifies non-empty HTML/SVG structure and balanced <html/>, <body/>, <svg/>, <script/>, <style/> tags
  * - Detects JSON-escaped markup corruption (`class=\"...\"` or `>\n<` outside scripts/styles)
- * - Parses every inline executable <script> block (classic & module JS) and reports 1-based line/column in the HTML document
+ * - Parses every inline executable <script> block (classic & module JS) and reports 1-based line/column in the document
  */
-export const validateHtmlArtifactSyntax = (rawHtml: string): HtmlSyntaxValidationResult => {
+export const validateHtmlArtifactSyntax = (
+  rawHtml: string,
+  artifactType?: string,
+): HtmlSyntaxValidationResult => {
   const issues: HtmlSyntaxIssue[] = [];
   const verifiedParts = [...VERIFIED_HTML_PARTS];
   const unverifiedParts = [...UNVERIFIED_HTML_PARTS];
+  const isSvgMode = isSvgDocumentSource(rawHtml, artifactType);
 
   const trimmed = rawHtml.trim();
   if (!trimmed) {
@@ -222,7 +242,7 @@ export const validateHtmlArtifactSyntax = (rawHtml: string): HtmlSyntaxValidatio
           excerpt: '',
           kind: 'html_structure',
           line: 1,
-          message: 'HTML artifact content is empty',
+          message: isSvgMode ? 'SVG artifact content is empty' : 'HTML artifact content is empty',
         },
       ],
       unverifiedParts,
@@ -231,7 +251,29 @@ export const validateHtmlArtifactSyntax = (rawHtml: string): HtmlSyntaxValidatio
     };
   }
 
-  if (!HTML_MARKUP_RE.test(trimmed)) {
+  if (isSvgMode) {
+    const svgOpenMatches = [...rawHtml.matchAll(/<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)];
+    if (svgOpenMatches.length === 0) {
+      const loc = lineAndColAt(rawHtml, 0);
+      issues.push({
+        ...loc,
+        kind: 'html_structure',
+        message: 'SVG artifact does not contain a valid <svg> root element',
+      });
+    } else {
+      const nonSelfClosingOpens = svgOpenMatches.filter((m) => !/\/\s*>$/.test(m[0]));
+      const svgCloses = [...rawHtml.matchAll(/<\/svg\s*>/gi)];
+      if (nonSelfClosingOpens.length !== svgCloses.length) {
+        const unmatched = nonSelfClosingOpens.at(-1) ?? svgOpenMatches.at(-1);
+        const loc = lineAndColAt(rawHtml, unmatched?.index ?? 0);
+        issues.push({
+          ...loc,
+          kind: 'html_structure',
+          message: `Unbalanced <svg> tag: found ${nonSelfClosingOpens.length} opening and ${svgCloses.length} closing tag(s)`,
+        });
+      }
+    }
+  } else if (!HTML_MARKUP_RE.test(trimmed)) {
     const loc = lineAndColAt(rawHtml, 0);
     issues.push({
       ...loc,
@@ -240,11 +282,14 @@ export const validateHtmlArtifactSyntax = (rawHtml: string): HtmlSyntaxValidatio
     });
   }
 
-  // Check balanced top-level structural tags (<html, <body, <script, <style)
-  for (const tag of ['html', 'body', 'script', 'style'] as const) {
-    const openRe = new RegExp(`<${tag}\\b[^>]*>`, 'gi');
+  // Check balanced top-level structural tags (<html, <body for HTML; <script, <style for both HTML & SVG)
+  const structuralTags = isSvgMode
+    ? (['script', 'style'] as const)
+    : (['html', 'body', 'script', 'style'] as const);
+  for (const tag of structuralTags) {
+    const openRe = new RegExp(`<${tag}\\b(?:[^>"']|"[^"]*"|'[^']*')*>`, 'gi');
     const closeRe = new RegExp(`</${tag}\\s*>`, 'gi');
-    const opens = [...rawHtml.matchAll(openRe)];
+    const opens = [...rawHtml.matchAll(openRe)].filter((m) => !/\/\s*>$/.test(m[0]));
     const closes = [...rawHtml.matchAll(closeRe)];
     if (opens.length !== closes.length) {
       const unmatched = opens.at(-1);
@@ -257,7 +302,7 @@ export const validateHtmlArtifactSyntax = (rawHtml: string): HtmlSyntaxValidatio
     }
   }
 
-  // Extract inline <script> blocks and mask out <script>/<style> ranges before checking HTML markup escapes
+  // Extract inline <script> blocks and mask out <script>/<style> ranges before checking HTML/SVG markup escapes
   const scriptBlockRe = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
   let checkedScripts = 0;
   const maskedRanges: Array<[number, number]> = [];
@@ -265,14 +310,15 @@ export const validateHtmlArtifactSyntax = (rawHtml: string): HtmlSyntaxValidatio
   for (const match of rawHtml.matchAll(scriptBlockRe)) {
     const fullMatch = match[0];
     const rawAttrs = match[1] ?? '';
-    const scriptBody = match[2] ?? '';
+    const rawScriptBody = match[2] ?? '';
     const matchStart = match.index ?? 0;
     const openTagEnd = fullMatch.indexOf('>') + 1;
     const bodyStartIndex = matchStart + openTagEnd;
-    maskedRanges.push([bodyStartIndex, bodyStartIndex + scriptBody.length]);
+    maskedRanges.push([bodyStartIndex, bodyStartIndex + rawScriptBody.length]);
 
     const { isModule, isSkippedType, src } = parseScriptAttrs(rawAttrs);
     if (isSkippedType) continue;
+    const scriptBody = isSvgMode ? stripXmlCdataPreservingOffsets(rawScriptBody) : rawScriptBody;
     if (src && !scriptBody.trim()) continue;
     if (!scriptBody.trim()) continue;
 
@@ -295,26 +341,26 @@ export const validateHtmlArtifactSyntax = (rawHtml: string): HtmlSyntaxValidatio
   const isInsideMaskedRange = (idx: number) =>
     maskedRanges.some(([start, end]) => idx >= start && idx < end);
 
-  // Check for JSON-escaped quotes on HTML attributes (`<div class=\"...\"`) or literal `\n` between HTML tags (`>\n  <`)
-  const escapedAttrMatch = /<[a-z][\w-]*\s[^<>]{0,200}?[a-z-]+=\\["']/i.exec(rawHtml);
+  // Check for JSON-escaped quotes on HTML/SVG attributes (`<div class=\"...\"` / `<path d=\"...\"`) or literal `\n` between tags
+  const escapedAttrMatch = /<[a-z][\w:-]*\s[^<>]{0,300}?[a-z:-]+=\\["']/i.exec(rawHtml);
   if (escapedAttrMatch && !isInsideMaskedRange(escapedAttrMatch.index)) {
     const loc = lineAndColAt(rawHtml, escapedAttrMatch.index);
     issues.push({
       ...loc,
       kind: 'escaped_sequence',
       message:
-        'HTML tag attributes contain backslash-escaped quotes (\\"); use normal unescaped quotes in HTML',
+        'HTML/SVG tag attributes contain backslash-escaped quotes (\\"); use normal unescaped quotes',
     });
   }
 
-  const escapedTagNewlineMatch = />\s*\\n\s*</.exec(rawHtml);
+  const escapedTagNewlineMatch = />\s*\\n\s*<|<[a-z][\w:-]*\\n\s/i.exec(rawHtml);
   if (escapedTagNewlineMatch && !isInsideMaskedRange(escapedTagNewlineMatch.index)) {
     const loc = lineAndColAt(rawHtml, escapedTagNewlineMatch.index);
     issues.push({
       ...loc,
       kind: 'escaped_sequence',
       message:
-        'HTML markup contains literal "\\n" sequences between tags instead of real newline characters',
+        'HTML/SVG markup contains literal "\\n" sequences instead of real newline characters',
     });
   }
 

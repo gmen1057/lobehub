@@ -23,10 +23,29 @@ export const arckepLayoutRuntime: ServerRuntimeRegistration = {
     if (!context.userId || !context.serverDB) {
       throw new Error('userId and serverDB are required for ArcKep Layout execution');
     }
-    const { parentMessageId, serverDB, topicId, userId } = context;
+    const {
+      agentId,
+      dataGuardProtected,
+      parentMessageId,
+      serverDB,
+      topicId,
+      userId,
+      workspaceDataGuardReady,
+    } = context;
     const service = new ArckepLayoutService(
-      createLayoutDeps(serverDB, userId, () => resolveArckepUserId(serverDB, userId)),
-      { parentMessageId, topicId, userId },
+      createLayoutDeps(serverDB, userId, () => resolveArckepUserId(serverDB, userId), {
+        agentId,
+        dataGuardProtected,
+        workspaceDataGuardReady,
+      }),
+      {
+        agentId,
+        dataGuardProtected,
+        parentMessageId,
+        topicId,
+        userId,
+        workspaceDataGuardReady,
+      },
     );
 
     return new ArckepLayoutExecutionRuntime({

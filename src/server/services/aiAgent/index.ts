@@ -98,7 +98,11 @@ import { type AgentHook } from '@/server/services/agentRuntime/hooks/types';
 import { type StepLifecycleCallbacks } from '@/server/services/agentRuntime/types';
 import { isArckepChatCron } from '@/server/services/arckepCron/flags';
 import { buildScheduledRunPrompt } from '@/server/services/arckepCron/prompt';
-import { isLayoutCheckEnabled, needsLayoutTool } from '@/server/services/arckepLayout/enable';
+import {
+  hasGraphicalWorkspaceFilesInIndexBlock,
+  isLayoutCheckEnabled,
+  needsLayoutTool,
+} from '@/server/services/arckepLayout/enable';
 import { DocumentService } from '@/server/services/document';
 import { FileService } from '@/server/services/file';
 import { KlavisService } from '@/server/services/klavis';
@@ -1558,10 +1562,28 @@ export class AiAgentService {
           ((agentConfig.chatConfig?.skillActivateMode === 'manual' &&
             agentPlugins.includes('lobe-artifacts')) ||
             pickedPluginIds.includes('lobe-artifacts'));
-        if (needsLayoutTool({ files, history: layoutHistory, isManualArtifacts })) {
+        const hasEagerWorkspaceTextFiles =
+          workspaceActive &&
+          !excludedPluginIds.has(PROJECT_WORKSPACE_TOOL) &&
+          (workspaceSnapshot?.unpinnedCount ?? 0) > 0 &&
+          (workspaceSnapshot?.textFilesCount ?? 0) > 0;
+        const hasGraphicalWorkspace =
+          hasEagerWorkspaceTextFiles &&
+          (workspaceSnapshot?.hasGraphicalWorkspace ??
+            hasGraphicalWorkspaceFilesInIndexBlock(workspaceSnapshot?.indexBlock));
+        if (
+          needsLayoutTool({
+            files,
+            hasGraphicalWorkspace,
+            history: layoutHistory,
+            isManualArtifacts,
+          })
+        ) {
           pickedPluginIds.push(ArckepLayoutIdentifier);
           agentPlugins = dropExcluded([...new Set([...agentPlugins, ArckepLayoutIdentifier])]);
-          log('execAgent: arckep-layout activated (PDF mockup or HTML artifact in the topic)');
+          log(
+            'execAgent: arckep-layout activated (PDF mockup, visual artifact, or graphical workspace)',
+          );
         }
       }
 
@@ -1925,7 +1947,7 @@ export class AiAgentService {
         !isBotConversation &&
         isLayoutCheckEnabled() &&
         !excludedPluginIds.has(ArckepLayoutIdentifier) &&
-        !excludedPluginIds.has('lobe-artifacts') &&
+        (!excludedPluginIds.has('lobe-artifacts') || enableProjectWorkspace) &&
         !toolManifestMap[ArckepLayoutIdentifier] &&
         typeof toolsEngine.getPluginManifest === 'function'
       ) {

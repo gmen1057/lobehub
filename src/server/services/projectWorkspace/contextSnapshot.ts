@@ -4,6 +4,7 @@ import { sha256 } from 'js-sha256';
 
 import type { ProjectWorkspaceFileItem } from '@/database/schemas';
 import { documents, projectWorkspaceFiles, topics } from '@/database/schemas';
+import { hasGraphicalWorkspaceFiles } from '@/server/services/arckepLayout/enable';
 
 import type { WorkspaceFileKind, WorkspaceLoadMode } from './paths';
 import { escapeXmlAttr, isRootAgentsMd } from './paths';
@@ -68,6 +69,7 @@ export interface ResolvedTopicWorkspaceSnapshot {
   compressionSignature: string | null;
   currentVersion: string;
   documentFilesCount: number;
+  hasGraphicalWorkspace?: boolean;
   indexBlock: string;
   pinnedChars: number;
   pinnedTokens: number;
@@ -642,6 +644,9 @@ export async function resolveTopicWorkspaceSnapshot(params: {
   }
 
   const currentVersion = computeSeenVersionHash(currentFilesMeta);
+  const hasGraphicalWorkspace = hasGraphicalWorkspaceFiles(
+    currentIndexInputs.map((entry) => entry.path),
+  );
 
   let storedSnapshot: StoredWorkspacePrefixSnapshot | null = null;
   if (topicId && params.forceRebuild !== true) {
@@ -689,6 +694,7 @@ export async function resolveTopicWorkspaceSnapshot(params: {
       compressionSignature: normalizedCompressionSig,
       currentVersion,
       documentFilesCount,
+      hasGraphicalWorkspace,
       indexBlock: freshIndexBlock,
       pinnedChars,
       pinnedTokens,
@@ -708,6 +714,7 @@ export async function resolveTopicWorkspaceSnapshot(params: {
       compressionSignature: normalizedCompressionSig,
       currentVersion,
       documentFilesCount,
+      hasGraphicalWorkspace,
       indexBlock: storedSnapshot.indexBlock,
       pinnedChars,
       pinnedTokens,
@@ -744,6 +751,7 @@ export async function resolveTopicWorkspaceSnapshot(params: {
     compressionSignature: normalizedCompressionSig,
     currentVersion,
     documentFilesCount,
+    hasGraphicalWorkspace,
     indexBlock: storedSnapshot.indexBlock,
     pinnedChars,
     pinnedTokens,
