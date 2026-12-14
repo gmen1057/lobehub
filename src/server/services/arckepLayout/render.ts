@@ -41,14 +41,22 @@ export class LayoutRenderError extends Error {
 }
 
 export interface RenderParams {
+  /** Высота окна просмотра, px (240..1920) */
+  height?: number;
   html: string;
   /** Начала строк макета: бэкенд режет каждую до 60 знаков и ищет в письме */
   lines: string[];
   messageId?: string;
+  /** Виртуальные JS/CSS-файлы из project_workspace_files (до 64 файлов, до 1 500 000 знаков суммарно; html + scripts <= 2 000 000) */
+  scripts?: Record<string, string>;
+  /** Перемотка анимации (GSAP / CSS / Web Animations) на секунду t (0..120) */
+  seekSeconds?: number;
   topicId?: string;
   /** Номер человека в студии (не id движка) */
   userId: number;
-  /** Ширина окна, px */
+  /** Ожидание перед замером, мс (0..5000) */
+  waitMs?: number;
+  /** Ширина окна, px (320..1920) */
   width: number;
 }
 
@@ -85,7 +93,15 @@ const parseResult = (data: unknown): RenderResult | undefined => {
     typeof rawPath.sanitizer === 'string'
       ? { browser: rawPath.browser, sanitizer: rawPath.sanitizer }
       : undefined;
+  const viewport_height = isNumber(value.viewport_height) ? value.viewport_height : undefined;
+  const runtime_errors = Array.isArray(value.runtime_errors)
+    ? value.runtime_errors.filter((item): item is string => typeof item === 'string')
+    : undefined;
+  const svg_elements = Array.isArray(value.svg_elements) ? value.svg_elements : undefined;
+  const canvas_elements = Array.isArray(value.canvas_elements) ? value.canvas_elements : undefined;
+
   return {
+    ...(canvas_elements ? { canvas_elements } : {}),
     elapsed_ms: isNumber(value.elapsed_ms) ? value.elapsed_ms : undefined,
     failed_images: Array.isArray(value.failed_images) ? value.failed_images : [],
     height: value.height,
@@ -93,9 +109,12 @@ const parseResult = (data: unknown): RenderResult | undefined => {
     lines: value.lines,
     ...(render_path ? { render_path } : {}),
     ...(renderer ? { renderer } : {}),
-    scroll_width: value.scroll_width,
+    ...(runtime_errors ? { runtime_errors } : {}),
     screenshot_jpeg_base64:
       typeof value.screenshot_jpeg_base64 === 'string' ? value.screenshot_jpeg_base64 : '',
+    scroll_width: value.scroll_width,
+    ...(svg_elements ? { svg_elements } : {}),
+    ...(viewport_height !== undefined ? { viewport_height } : {}),
     width: value.width,
   };
 };
@@ -112,19 +131,27 @@ export const renderLayout = async (
     throw new LayoutRenderError('failed', 'не настроен служебный ключ студии');
   }
 
+  const requestBody: Record<string, unknown> = {
+    html: params.html,
+    lines: params.lines.map((line) => line.slice(0, 60)),
+    message_id: params.messageId,
+    topic_id: params.topicId,
+    user_id: params.userId,
+    width: params.width,
+  };
+  if (isNumber(params.height)) requestBody.height = params.height;
+  if (isNumber(params.waitMs)) requestBody.wait_ms = params.waitMs;
+  if (isNumber(params.seekSeconds)) requestBody.seek_seconds = params.seekSeconds;
+  if (params.scripts && Object.keys(params.scripts).length > 0) {
+    requestBody.scripts = params.scripts;
+  }
+
   let response: Response;
   try {
     response = await (deps.fetch ?? fetch)(
       `${deps.baseUrl ?? backendUrl()}/api/chat/layout-render`,
       {
-        body: JSON.stringify({
-          html: params.html,
-          lines: params.lines.map((line) => line.slice(0, 60)),
-          message_id: params.messageId,
-          topic_id: params.topicId,
-          user_id: params.userId,
-          width: params.width,
-        }),
+        body: JSON.stringify(requestBody),
         headers: { 'Content-Type': 'application/json', 'X-Arckep-Token': token },
         method: 'POST',
         signal: AbortSignal.timeout(deps.timeoutMs ?? RENDER_TIMEOUT_MS),
@@ -154,7 +181,7 @@ export const renderLayout = async (
     if (response.status === 422) {
       throw new LayoutRenderError(
         'too_large',
-        'письмо не принято к отрисовке: длиннее 500 000 знаков или окно вне 320–1600 px',
+        'письмо не принято к отрисовке: длиннее 800 000 знаков или окно вне 320–1920 px',
         422,
       );
     }

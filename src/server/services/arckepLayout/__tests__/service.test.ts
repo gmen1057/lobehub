@@ -622,7 +622,7 @@ describe('renderArtifact: автономный визуальный рендер
     expect(savePreviewImage).not.toHaveBeenCalled();
   });
 
-  it('ширина за пределами 320–1600 аккуратно ограничивается с пометкой clampedFromWidth', async () => {
+  it('ширина за пределами 320–1920 аккуратно ограничивается с пометкой clampedFromWidth', async () => {
     const { deps } = makeDeps({
       modelHasStrictVision: vi.fn(async () => false),
       render: vi.fn(async ({ width }) => ({
@@ -637,7 +637,7 @@ describe('renderArtifact: автономный визуальный рендер
     });
 
     const wide = await service(deps).renderArtifact({ identifier: 'mail', width: 2400 });
-    expect(wide.width).toBe(1600);
+    expect(wide.width).toBe(1920);
     expect(wide.clampedFromWidth).toBe(2400);
 
     const narrow = await service(deps).renderArtifact({ identifier: 'mail', width: 120 });
@@ -715,14 +715,14 @@ describe('renderArtifact: автономный визуальный рендер
     expect([r1.attempt, r2.attempt, r3.attempt]).toEqual([2, 3, 3]);
   });
 
-  it('HTML длиннее 500 000 знаков → мягкий unavailable без вызова бэкенда', async () => {
-    const big = 'a'.repeat(500_001);
+  it('HTML длиннее 800 000 знаков → мягкий unavailable без вызова бэкенда', async () => {
+    const big = 'a'.repeat(800_001);
     const { deps } = makeDeps({
       artifactMessages: vi.fn(async () => [{ content: tag('mail', big), id: 'm1' }]),
     });
     const result = await service(deps).renderArtifact({ identifier: 'mail' });
     expect(result.status).toBe('unavailable');
-    expect(result.unavailableReason).toMatch(/500000/);
+    expect(result.unavailableReason).toMatch(/800000/);
     expect(deps.render).not.toHaveBeenCalled();
   });
 
@@ -764,5 +764,237 @@ describe('renderArtifact: автономный визуальный рендер
     expect(result.width).toBe(400);
     expect(result.screenshotAttached).toBe(false);
     expect(result.screenshot).toBeUndefined();
+  });
+
+  it('writeArtifact и editArtifact поддерживают image/svg+xml и помечают сложную графику для автопроверки', async () => {
+    const complexSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600">
+      <rect x="0" y="0" width="800" height="600" fill="#0f172a"/>
+      <g id="hero">
+        <circle cx="400" cy="200" r="40" fill="#f8fafc"/>
+        <ellipse cx="400" cy="340" rx="60" ry="90" fill="#38bdf8"/>
+        <path d="M340 310 L260 390" stroke="#fff"/>
+        <path d="M460 310 L540 250" stroke="#fff"/>
+        <text x="400" y="520">Герой</text>
+      </g>
+    </svg>`;
+    const { deps, saved } = makeDeps({
+      artifactMessages: vi.fn(async () => []),
+      recentRenderCount: vi.fn(async () => 1),
+    });
+
+    const written = await service(deps).writeArtifact({
+      content: complexSvg,
+      identifier: 'hero-scene',
+      title: 'Герой в лесу',
+    });
+    expect(written.artifactType).toBe('image/svg+xml');
+    expect(written.tag).toContain('type="image/svg+xml"');
+    expect(written.complexGraphic?.isComplexGraphic).toBe(true);
+    expect(written.remainingRendersInTurn).toBe(2);
+    expect(saved[0].name).toBe('hero-scene-write-1.svg');
+
+    const { deps: editDeps } = makeDeps({
+      artifactMessages: vi.fn(async () => [
+        {
+          content: `<lobeArtifact identifier="hero-scene" type="image/svg+xml" title="Герой в лесу">${complexSvg}</lobeArtifact>`,
+          id: 'm1',
+        },
+      ]),
+    });
+    const edited = await service(editDeps).editArtifact({
+      edits: [{ find: 'r="40"', replace: 'r="45"' }],
+      identifier: 'hero-scene',
+    });
+    expect(edited.artifactType).toBe('image/svg+xml');
+    expect(edited.tag).toContain('type="image/svg+xml"');
+    expect(edited.complexGraphic?.isComplexGraphic).toBe(true);
+  });
+
+  it('renderArtifact в автономном режиме arckep-workspace (#227): html + workspaceFiles (.md/.js) + seekSeconds и workspacePath без публикации <lobeArtifact>', async () => {
+    const wsFiles = {
+      'hero_check.md': `<!DOCTYPE html><html><body>
+        <div id="stage"></div>
+        <script src="gsap.min.js"></script>
+        <script src="lib_world.js"></script>
+        <script>CF.run('HERO_CHECK');</script>
+      </body></html>`,
+      'lib_hero.md': '```js\nCF.reg("hero", () => "<svg id=hero/>");\n```',
+      'lib_world.md':
+        '/* world */\nwindow.CF = { reg() {}, run() { gsap.to("#fx", { x: 20 }); } };',
+      'library_animals.js': 'CF.reg("dog", () => "<g id=dog/>");',
+    };
+    const render = vi.fn(async ({ height, width }) => ({
+      canvas_elements: [
+        {
+          buffer_h: height ?? 720,
+          buffer_w: width,
+          h: height ?? 720,
+          is_blank: false,
+          selector: 'canvas#fx-canvas',
+          w: width,
+          x: 0,
+          y: 0,
+        },
+      ],
+      failed_images: [],
+      height: height ?? 720,
+      images: [],
+      lines: [],
+      runtime_errors: [],
+      screenshot_jpeg_base64: '',
+      scroll_width: width,
+      svg_elements: [
+        {
+          bbox_h: 700,
+          bbox_w: 1320,
+          bbox_x: 0,
+          bbox_y: 0,
+          h: 720,
+          is_empty: false,
+          overflow_directions: ['right'],
+          selector: 'svg#stage-svg',
+          shape_count: 28,
+          view_box: '0 0 1280 720',
+          w: 1280,
+          x: 0,
+          y: 0,
+        },
+      ],
+      viewport_height: height ?? 720,
+      width,
+    }));
+    const { deps, saved } = makeDeps({
+      artifactMessages: vi.fn(async () => []),
+      loadWorkspaceFiles: vi.fn(async () => wsFiles),
+      modelHasStrictVision: vi.fn(async () => false),
+      render,
+    });
+
+    // 1. Короткий html-стенд + workspaceFiles + height + seekSeconds + waitMs
+    const standRes = await service(deps).renderArtifact({
+      height: 720,
+      html: "<div id='bg'></div><div id='fx'></div><script>CF.run('SCENE')</script>",
+      seekSeconds: 2,
+      waitMs: 150,
+      width: 1280,
+      workspaceFiles: ['lib_world.md', 'lib_hero.md', 'library_animals.js'],
+    });
+
+    expect(standRes.status).toBe('rendered');
+    expect(standRes.ephemeral).toBe(true);
+    expect(standRes.viewportHeight).toBe(720);
+    expect(standRes.seekSeconds).toBe(2);
+    expect(standRes.workspaceFilesLoaded).toEqual([
+      'lib_world.md',
+      'lib_hero.md',
+      'library_animals.js',
+    ]);
+    expect(standRes.svgElements?.[0]).toMatchObject({
+      overflowDirections: ['right'],
+      selector: 'svg#stage-svg',
+      shapeCount: 28,
+    });
+    expect(standRes.canvasElements?.[0]).toMatchObject({
+      bufferW: 1280,
+      isBlank: false,
+      selector: 'canvas#fx-canvas',
+    });
+    // Ни одного файла артефакта в чат не сохранялось!
+    expect(saved).toEqual([]);
+
+    const firstCall = render.mock.calls[0][0];
+    expect(firstCall.width).toBe(1280);
+    expect(firstCall.height).toBe(720);
+    expect(firstCall.seekSeconds).toBe(2);
+    expect(firstCall.waitMs).toBe(150);
+    expect(firstCall.html).toContain('<script src="gsap.min.js"></script>');
+    expect(firstCall.html).toContain('<script src="lib_world.js"></script>');
+    expect(firstCall.scripts).toEqual({
+      'lib_hero.js': 'CF.reg("hero", () => "<svg id=hero/>");',
+      'lib_world.js':
+        '/* world */\nwindow.CF = { reg() {}, run() { gsap.to("#fx", { x: 20 }); } };',
+      'library_animals.js': 'CF.reg("dog", () => "<g id=dog/>");',
+    });
+
+    // 2. Рендер по workspacePath ("hero_check.md") с автоподбором lib_world.md -> lib_world.js
+    const pathRes = await service(deps).renderArtifact({
+      height: 1080,
+      width: 1920,
+      workspacePath: 'hero_check.md',
+    });
+    expect(pathRes.status).toBe('rendered');
+    expect(pathRes.ephemeral).toBe(true);
+    expect(pathRes.workspacePath).toBe('hero_check.md');
+    expect(render.mock.calls[1][0].scripts).toEqual({
+      'lib_world.js':
+        '/* world */\nwindow.CF = { reg() {}, run() { gsap.to("#fx", { x: 20 }); } };',
+    });
+  });
+
+  it('renderArtifact распаковывает WORLD_SRC.toString() из lib_world.md и пропускает 36 библиотек (~864 КБ) в лимитах 64 / 1.5M / 2M', async () => {
+    const unpackedWorldJs =
+      '/* lib_world.js */\n(function(){ window.CF = { reg() {}, run() { return gsap.timeline(); } }; })();';
+    const htmlWrappedWorldMd = `<!doctype html><html><head><title>lib_world.js</title></head><body><script>
+function WORLD_SRC() {
+${unpackedWorldJs}
+}
+var SRC = WORLD_SRC.toString();
+var CODE = SRC.slice(SRC.indexOf("{") + 1, SRC.lastIndexOf("}")).trim() + "\\n";
+</script></body></html>`;
+
+    const wsFiles: Record<string, string> = {
+      'lib_world.md': htmlWrappedWorldMd,
+      'ui_check.md':
+        '<!doctype html><html><body><script src="gsap.min.js"></script><script src="lib_world.js"></script></body></html>',
+    };
+    const requested: string[] = ['lib_world.md'];
+    const chunk = 'a'.repeat(24_000);
+    for (let i = 1; i <= 35; i += 1) {
+      const file = `library_pack_${i}.js`;
+      wsFiles[file] = `window.PACK_${i} = "${chunk}";`;
+      requested.push(file);
+    }
+
+    const render = vi.fn(async ({ height, width }) => ({
+      failed_images: [],
+      height: height ?? 1080,
+      images: [],
+      lines: [],
+      screenshot_jpeg_base64: '',
+      scroll_width: width,
+      viewport_height: height ?? 1080,
+      width,
+    }));
+    const { deps } = makeDeps({
+      artifactMessages: vi.fn(async () => []),
+      loadWorkspaceFiles: vi.fn(async () => wsFiles),
+      modelHasStrictVision: vi.fn(async () => false),
+      render,
+    });
+
+    // 1) 36 библиотек (~864 КБ) через workspaceFiles + html
+    const resMany = await service(deps).renderArtifact({
+      height: 1080,
+      html: '<div id="stage"></div><script>CF.run("UI")</script>',
+      width: 1920,
+      workspaceFiles: requested,
+    });
+    expect(resMany.status).toBe('rendered');
+    expect(resMany.workspaceFilesLoaded).toHaveLength(36);
+    const sentScripts = render.mock.calls[0][0].scripts!;
+    expect(Object.keys(sentScripts)).toHaveLength(36);
+    expect(sentScripts['lib_world.js']).toBe(unpackedWorldJs);
+    expect(sentScripts['lib_world.js']).not.toContain('<!doctype');
+
+    // 2) ui_check.md через workspacePath с тем же HTML-обёрнутым lib_world.md
+    const resStand = await service(deps).renderArtifact({
+      height: 1080,
+      width: 1920,
+      workspacePath: 'ui_check.md',
+    });
+    expect(resStand.status).toBe('rendered');
+    expect(render.mock.calls[1][0].scripts).toEqual({
+      'lib_world.js': unpackedWorldJs,
+    });
   });
 });

@@ -1,7 +1,4 @@
-import {
-  ArckepLayoutIdentifier,
-  ArckepLayoutManifest,
-} from '@lobechat/builtin-tool-arckep-layout';
+import { ArckepLayoutIdentifier, ArckepLayoutManifest } from '@lobechat/builtin-tool-arckep-layout';
 import { SkillsIdentifier, SkillsManifestHeadless } from '@lobechat/builtin-tool-skills';
 import type { LobeToolManifest } from '@lobechat/context-engine';
 import type { BuiltinServerRuntimeOutput } from '@lobechat/types';
@@ -16,15 +13,14 @@ import { isLayoutCheckEnabled } from '@/server/services/arckepLayout/enable';
  * до конца операции, а в следующих сообщениях темы восстанавливаются из истории.
  *
  * Для навыка `Artifacts` (`lobe-artifacts`) аналогично подключается `arckep-layout` (`writeArtifact`,
- * `editArtifact`, `checkLayout`), если его манифест лежит в `toolManifestMap` операции.
+ * `editArtifact`, `renderArtifact`, `checkLayout`), если его манифест лежит в `toolManifestMap` операции.
  */
 export const withSkillTools = (
   result: BuiltinServerRuntimeOutput,
   toolManifestMap?: Record<string, LobeToolManifest>,
 ): BuiltinServerRuntimeOutput => {
   const state = result.state as
-    | { hasResources?: boolean; id?: string; identifier?: string; name?: string }
-    | undefined;
+    { hasResources?: boolean; id?: string; identifier?: string; name?: string } | undefined;
 
   if (!result.success || !state) return result;
 
@@ -37,7 +33,7 @@ export const withSkillTools = (
     const names = manifest.api.map((api) => api.name).join(', ');
     return {
       ...result,
-      content: `${result.content}\n\n[Artifact tools connected: ${names} (${ArckepLayoutIdentifier}) are now available as function calls. Use writeArtifact({ identifier, title, content }) to syntax-check and save new text/html artifacts before showing their <lobeArtifact … src="…"> tag, and editArtifact for subsequent edits.]`,
+      content: `${result.content}\n\n[Artifact tools connected: ${names} (${ArckepLayoutIdentifier}) are now available as function calls. Use writeArtifact({ identifier, title, content, type? }) to syntax-check and save new text/html or image/svg+xml artifacts before showing their <lobeArtifact … src="…"> tag, editArtifact for subsequent edits, and renderArtifact to visually inspect complex HTML layouts, SVG scenes, Canvas graphics, and animations before finishing.]`,
       state: {
         ...state,
         activatedTools: [

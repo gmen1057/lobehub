@@ -1,10 +1,20 @@
 import { ArckepLayoutApiName, ArckepLayoutIdentifier } from '@lobechat/builtin-tool-arckep-layout';
 import type { LobeChatDatabase } from '@lobechat/database';
-import { files, messagePlugins, messages, messagesFiles } from '@lobechat/database/schemas';
+import {
+  agents,
+  documents,
+  files,
+  messagePlugins,
+  messages,
+  messagesFiles,
+  projectWorkspaceFiles,
+  topics,
+} from '@lobechat/database/schemas';
+import { decodeSourceText } from '@lobechat/file-loaders';
 import { type ChatStreamPayload, consumeStreamUntilDone } from '@lobechat/model-runtime';
 import { nanoid } from '@lobechat/utils';
 import debug from 'debug';
-import { and, desc, eq, gte, like } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, like, ne } from 'drizzle-orm';
 
 import { FileModel } from '@/database/models/file';
 import {
@@ -15,6 +25,7 @@ import {
 import { findModelExtendParams } from '@/server/modules/AgentRuntime/serverModelParams';
 import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
 import { FileService } from '@/server/services/file';
+import { isWorkspaceEnabled } from '@/server/services/projectWorkspace/validator';
 
 import { fileAddress } from '../aiAgent/fileAddress';
 import { modelHasVision } from '../aiAgent/modelVision';
@@ -23,6 +34,12 @@ import { renderLayout } from './render';
 import { type LayoutServiceDeps, MAX_FILE_BYTES } from './service';
 
 const log = debug('lobe-server:arckep-layout:deps');
+
+export interface CreateLayoutDepsOptions {
+  agentId?: string;
+  dataGuardProtected?: boolean;
+  workspaceDataGuardReady?: boolean;
+}
 
 /**
  * arckep (19.10.2026): рабочая сборка зависимостей сверки с макетом — база движка, хранилище файлов человека,
@@ -33,6 +50,7 @@ export const createLayoutDeps = (
   db: LobeChatDatabase,
   userId: string,
   resolveStudioUserId: () => Promise<number>,
+  options: CreateLayoutDepsOptions = {},
 ): LayoutServiceDeps => {
   // хранилище файлов поднимается только когда нужно: не всякий вызов инструмента дойдёт до файлов
   let fileServiceInstance: FileService | undefined;
@@ -144,6 +162,91 @@ export const createLayoutDeps = (
         (item) => item.id === model && item.providerId === provider,
       );
       return info?.abilities?.vision === true;
+    },
+
+    loadWorkspaceFiles: async (_paths, topicId) => {
+      if (!isWorkspaceEnabled()) return {};
+      if (options.dataGuardProtected && !options.workspaceDataGuardReady) return {};
+
+      let agentId = options.agentId;
+      if (!agentId && topicId) {
+        const [topicRow] = await db
+          .select({ agentId: topics.agentId })
+          .from(topics)
+          .where(and(eq(topics.id, topicId), eq(topics.userId, userId)))
+          .limit(1);
+        agentId = topicRow?.agentId ?? undefined;
+      }
+      if (!agentId || agentId === 'inbox') return {};
+
+      const [agentRow] = await db
+        .select({ id: agents.id, slug: agents.slug, virtual: agents.virtual })
+        .from(agents)
+        .where(and(eq(agents.id, agentId), eq(agents.userId, userId)))
+        .limit(1);
+      if (!agentRow || agentRow.slug === 'inbox' || agentRow.virtual) return {};
+
+      const rows = await db
+        .select({
+          byteSize: projectWorkspaceFiles.byteSize,
+          currentDocumentId: projectWorkspaceFiles.currentDocumentId,
+          currentFileId: projectWorkspaceFiles.currentFileId,
+          dataGuardStatus: projectWorkspaceFiles.dataGuardStatus,
+          path: projectWorkspaceFiles.path,
+        })
+        .from(projectWorkspaceFiles)
+        .where(
+          and(
+            eq(projectWorkspaceFiles.userId, userId),
+            eq(projectWorkspaceFiles.agentId, agentId),
+            isNull(projectWorkspaceFiles.deletedAt),
+            ne(projectWorkspaceFiles.loadMode, 'disabled'),
+            eq(projectWorkspaceFiles.kind, 'text'),
+          ),
+        )
+        .orderBy(asc(projectWorkspaceFiles.loadPriority), asc(projectWorkspaceFiles.path));
+
+      const eligible = rows.filter((row) => {
+        if (options.dataGuardProtected && row.dataGuardStatus !== 'scrubbed') return false;
+        if (typeof row.byteSize === 'number' && row.byteSize > MAX_FILE_BYTES) return false;
+        return Boolean(row.path);
+      });
+      if (eligible.length === 0) return {};
+
+      const docIds = eligible
+        .map((row) => row.currentDocumentId)
+        .filter((id): id is string => typeof id === 'string' && Boolean(id));
+      const docContentById = new Map<string, string>();
+      if (docIds.length > 0) {
+        const docs = await db
+          .select({ content: documents.content, id: documents.id })
+          .from(documents)
+          .where(and(eq(documents.userId, userId), inArray(documents.id, docIds)));
+        for (const doc of docs) {
+          if (typeof doc.content === 'string') {
+            docContentById.set(doc.id, doc.content);
+          }
+        }
+      }
+
+      const out: Record<string, string> = {};
+      for (const row of eligible) {
+        const fromDoc = row.currentDocumentId
+          ? docContentById.get(row.currentDocumentId)
+          : undefined;
+        if (fromDoc !== undefined) {
+          out[row.path] = fromDoc;
+          continue;
+        }
+        if (row.currentFileId) {
+          const file = await fileModel().findById(row.currentFileId);
+          if (!file || file.size > MAX_FILE_BYTES) continue;
+          const bytes = await fileService().getFileByteArray(file.url);
+          if (bytes.byteLength > MAX_FILE_BYTES) continue;
+          out[row.path] = bytes.byteLength === 0 ? '' : decodeSourceText(bytes).text;
+        }
+      }
+      return out;
     },
 
     modelHasVision,

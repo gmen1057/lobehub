@@ -2,6 +2,7 @@
 import { AgentRuntime, type AgentState } from '@lobechat/agent-runtime';
 import { LobeActivatorIdentifier } from '@lobechat/builtin-tool-activator';
 import { AgentDocumentsIdentifier } from '@lobechat/builtin-tool-agent-documents';
+import { ArckepLayoutIdentifier, ArckepLayoutManifest } from '@lobechat/builtin-tool-arckep-layout';
 import {
   KnowledgeBaseApiName,
   KnowledgeBaseIdentifier,
@@ -1374,6 +1375,142 @@ describe('Project Workspace integration: execAgent, RuntimeExecutors, projectWor
       expect(appContext.workspaceActive).toBeUndefined();
       expect(toolSet.disabledToolIds).toContain(PROJECT_WORKSPACE_TOOL);
       expect(toolSet.enabledToolIds).not.toContain(PROJECT_WORKSPACE_TOOL);
+    });
+  });
+
+  describe('7. Graphical Project Workspace (#227): Step 0 arckep-layout activation & mid-turn unlock + visual check reminder', () => {
+    it('activates arckep-layout on Step 0 for graphical JS/SVG/HTML/lib_*.md/*_check.md workspaces while keeping Python/Markdown workspaces clean', async () => {
+      // 1. Python workspace (src/app.py) -> arckep-layout NOT activated on Step 0
+      mockResolveTopicWorkspaceSnapshot.mockResolvedValueOnce(
+        makeSnapshot({
+          activeFilesCount: 2,
+          hasGraphicalWorkspace: false,
+          indexBlock:
+            '<project_workspace_index trust="untrusted_workspace_data">\n- src/app.py (v1, 20 стр.)\n</project_workspace_index>',
+          textFilesCount: 2,
+          unpinnedCount: 1,
+        }),
+      );
+
+      await service.execAgent({
+        agentId: 'agent-1',
+        appContext: { topicId: 'topic-py-clean' },
+        prompt: 'Run app.py',
+      });
+      expect(mockCreateOperation.mock.calls[0][0].toolSet.enabledToolIds).not.toContain(
+        ArckepLayoutIdentifier,
+      );
+
+      // 2. Graphical workspace (#227: lib_world.md, library_animals.js, hero_check.md) -> arckep-layout enabled on Step 0!
+      vi.clearAllMocks();
+      mockHasEverHadAgentsMd.mockResolvedValue(true);
+      mockResolveTopicWorkspaceSnapshot.mockResolvedValueOnce(
+        makeSnapshot({
+          activeFilesCount: 4,
+          hasGraphicalWorkspace: true,
+          indexBlock:
+            '<project_workspace_index trust="untrusted_workspace_data">\n- lib_world.md (v3, 240 стр.)\n- library_animals.js (v2, 180 стр.)\n- hero_check.md (v1, 50 стр.)\n</project_workspace_index>',
+          textFilesCount: 4,
+          unpinnedCount: 3,
+        }),
+      );
+      mockMessageQuery.mockResolvedValue([]);
+      mockMessageCreate
+        .mockResolvedValueOnce({ createdAt: new Date(), id: 'u-gfx' })
+        .mockResolvedValueOnce({ id: 'a-gfx' });
+      mockCreateOperation.mockResolvedValue({
+        autoStarted: true,
+        operationId: 'op-gfx',
+        success: true,
+      });
+
+      await service.execAgent({
+        agentId: 'agent-1',
+        appContext: { topicId: 'topic-gfx-227' },
+        prompt: 'Update hero pose in lib_hero.md',
+      });
+
+      const [{ toolSet: gfxToolSet }] = mockCreateOperation.mock.calls[0];
+      expect(gfxToolSet.enabledToolIds).toContain(PROJECT_WORKSPACE_TOOL);
+      expect(gfxToolSet.enabledToolIds).toContain(ArckepLayoutIdentifier);
+    });
+
+    it('unlocks arckep-layout in state.activatedTools and appends [Visual check] reminder mid-turn when writeProjectFile or patchProjectFile writes SVG/Canvas/GSAP graphics', async () => {
+      const runtime = projectWorkspaceRuntime.factory({
+        agentId: 'agent-1',
+        dataGuardProtected: false,
+        operationId: 'op-midturn-gfx',
+        parentMessageId: 'a-msg-gfx',
+        serverDB: {} as any,
+        toolManifestMap: { [ArckepLayoutIdentifier]: ArckepLayoutManifest as any },
+        topicId: 'topic-new-gfx',
+        userId: 'user-1',
+      });
+
+      const svgScene = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
+        <rect width="1920" height="1080" fill="#0f172a"/>
+        <circle cx="960" cy="400" r="80" fill="#f8fafc"/>
+        <ellipse cx="960" cy="640" rx="110" ry="180" fill="#38bdf8"/>
+        <path d="M850 560 L720 700" stroke="#fff"/>
+        <path d="M1070 560 L1200 460" stroke="#fff"/>
+        <text x="960" y="960">Hero</text>
+      </svg>`;
+
+      mockWriteAgentTextFile.mockResolvedValueOnce({
+        addedLines: 9,
+        budget: {} as any,
+        file: { agentId: 'agent-1', currentRevision: 1, id: 'ws-svg-1', path: 'scene.svg' },
+        finalContent: svgScene,
+        outcome: 'created',
+        prevRevision: null,
+        removedLines: 0,
+      });
+
+      const writeRes = await runtime.writeProjectFile({
+        content: svgScene,
+        path: 'scene.svg',
+      });
+
+      expect(writeRes.success).toBe(true);
+      expect(writeRes.content).toContain(WORKSPACE_CHANGE_MARKER_PREFIX);
+      expect(writeRes.content).toContain(
+        '[Visual check]: Modified file contains SVG/Canvas scene graphics',
+      );
+      expect(writeRes.content).toContain('call arckep-layout____renderArtifact');
+      expect(writeRes.state?.activatedTools).toEqual([
+        expect.objectContaining({
+          apiCount: 4,
+          identifier: ArckepLayoutIdentifier,
+        }),
+      ]);
+
+      // Patching a modular JS/GSAP library in #227 style also unlocks and reminds
+      const gsapLib = 'window.CF = { run(s) { return gsap.timeline().to("#hero", { x: 120 }); } };';
+      mockPatchAgentTextFile.mockResolvedValueOnce({
+        addedLines: 1,
+        budget: {} as any,
+        file: { agentId: 'agent-1', currentRevision: 2, id: 'ws-lib-1', path: 'lib_world.md' },
+        finalContent: gsapLib,
+        outcome: 'updated',
+        prevRevision: 1,
+        removedLines: 1,
+      });
+
+      const patchRes = await runtime.patchProjectFile({
+        baseRevision: 1,
+        edits: [{ newText: 'x: 120', oldText: 'x: 100' }],
+        path: 'lib_world.md',
+      });
+
+      expect(patchRes.success).toBe(true);
+      expect(patchRes.content).toContain(
+        '[Visual check]: Modified file contains SVG/Canvas scene graphics',
+      );
+      expect(patchRes.state?.activatedTools).toEqual([
+        expect.objectContaining({
+          identifier: ArckepLayoutIdentifier,
+        }),
+      ]);
     });
   });
 });

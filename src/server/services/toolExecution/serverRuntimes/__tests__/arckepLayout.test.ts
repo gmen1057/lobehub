@@ -43,7 +43,7 @@ describe('регистрация arckep-layout', () => {
     expect(arckepLazyToolIds).not.toContain(ArckepLayoutIdentifier);
   });
 
-  it('манифест: identifier обязателен, HTML модель не передаёт в checkLayout/editArtifact/renderArtifact; writeArtifact принимает content', () => {
+  it('манифест: checkLayout/editArtifact требуют identifier без html; writeArtifact поддерживает type; renderArtifact поддерживает identifier | workspacePath | html + workspaceFiles/height/waitMs/seekSeconds', () => {
     const manifest = builtinTools.find(
       (item) => item.identifier === ArckepLayoutIdentifier,
     )!.manifest;
@@ -58,28 +58,53 @@ describe('регистрация arckep-layout', () => {
     expect(edits.maxItems).toBe(30);
     expect(edits.items.required).toEqual(['find', 'replace']);
     expect(write.parameters.required).toEqual(['identifier', 'title', 'content']);
-    expect(render.parameters.required).toEqual(['identifier']);
+    expect(Object.keys(write.parameters.properties as object).sort()).toEqual([
+      'content',
+      'identifier',
+      'title',
+      'type',
+    ]);
+    expect(render.parameters.required).toEqual([]);
     expect(Object.keys(render.parameters.properties as object).sort()).toEqual([
+      'height',
+      'html',
       'identifier',
       'lines',
+      'seekSeconds',
+      'waitMs',
       'width',
+      'workspaceFiles',
+      'workspacePath',
     ]);
     expect((render.parameters.properties as any).width).toMatchObject({
-      maximum: 1600,
+      maximum: 1920,
       minimum: 320,
     });
+    expect((render.parameters.properties as any).height).toMatchObject({
+      maximum: 1920,
+      minimum: 240,
+    });
+    expect((render.parameters.properties as any).waitMs).toMatchObject({
+      maximum: 5000,
+      minimum: 0,
+    });
+    expect((render.parameters.properties as any).seekSeconds).toMatchObject({
+      maximum: 120,
+      minimum: 0,
+    });
+    expect((render.parameters.properties as any).workspaceFiles).toMatchObject({ maxItems: 50 });
     expect((render.parameters.properties as any).lines).toMatchObject({ maxItems: 50 });
-    // ни у одного вызова нет параметра с именем `html`
-    for (const api of manifest.api) {
+    // checkLayout и editArtifact не принимают сырой html
+    for (const api of [check, edit]) {
       expect(Object.keys(api.parameters.properties as object)).not.toContain('html');
     }
-    expect(manifest.systemRole).toMatch(/never pass HTML as an argument/);
+    expect(manifest.systemRole).toMatch(/never re-pass a saved chat artifact's full HTML/);
     expect(manifest.systemRole).toMatch(/checkLayout ONCE/);
     expect(manifest.systemRole).toMatch(/<renderArtifact>/);
-    expect(manifest.systemRole).toMatch(/ONLY for complex visual HTML/);
+    expect(manifest.systemRole).toMatch(/MANDATORY visual check for graphics/);
     expect(manifest.systemRole).toMatch(/at most 1–2 times per turn/);
     expect(manifest.systemRole).toMatch(
-      /Never withhold or hide an already generated HTML artifact/,
+      /Never withhold or hide an already generated HTML\/SVG chat artifact/,
     );
     // приёмы, которые выбросит почта: письмо надо переписать обычным потоком и вызвать checkLayout ещё раз
     expect(manifest.systemRole).toMatch(/mail-breaking techniques/);
@@ -87,7 +112,7 @@ describe('регистрация arckep-layout', () => {
     expect(manifest.systemRole).toMatch(/call checkLayout again/);
     expect(check.description).toMatch(/again only after you rewrote a page/);
     expect(check.description).toMatch(/position:absolute\/fixed, flex, grid, float, <script>/);
-    expect(render.description).toMatch(/ONLY for complex visual HTML/);
+    expect(render.description).toMatch(/SVG bounding boxes and viewBox clipping/);
     expect(render.description).toMatch(/Never withhold or hide/);
   });
 });

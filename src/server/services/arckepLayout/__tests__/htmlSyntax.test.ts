@@ -117,6 +117,41 @@ describe('validateHtmlArtifactSyntax', () => {
     expect(result.checkedScripts).toBe(2);
     expect(result.issues).toEqual([]);
   });
+
+  it('валидирует image/svg+xml: баланс <svg>...</svg>, CDATA <script>, экранированные кавычки и литеральные \\n', () => {
+    const validSvg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
+  <rect x="0" y="0" width="400" height="300" fill="#0f172a" />
+  <script><![CDATA[
+    const cx = 200;
+    const cy = 150;
+  ]]></script>
+</svg>`;
+    const ok = validateHtmlArtifactSyntax(validSvg, 'image/svg+xml');
+    expect(ok.valid).toBe(true);
+    expect(ok.checkedScripts).toBe(1);
+
+    const unclosedSvg = '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" />';
+    const badBalance = validateHtmlArtifactSyntax(unclosedSvg, 'image/svg+xml');
+    expect(badBalance.valid).toBe(false);
+    expect(badBalance.issues[0].message).toContain('Unbalanced <svg>');
+
+    const escapedSvg =
+      '<svg viewBox=\\"0 0 100 100\\">\\n<circle cx=\\"50\\" cy=\\"50\\" r=\\"40\\"/></svg>';
+    const badEscapes = validateHtmlArtifactSyntax(escapedSvg, 'image/svg+xml');
+    expect(badEscapes.valid).toBe(false);
+    expect(badEscapes.issues.some((i) => i.kind === 'escaped_sequence')).toBe(true);
+
+    const brokenSvgJs = `<svg viewBox="0 0 100 100">
+  <script>
+    function brokenSvg( { return 1; }
+  </script>
+</svg>`;
+    const badScript = validateHtmlArtifactSyntax(brokenSvgJs, 'image/svg+xml');
+    expect(badScript.valid).toBe(false);
+    expect(badScript.issues[0].kind).toBe('script_syntax');
+    expect(badScript.issues[0].line).toBe(3);
+  });
 });
 
 describe('writeArtifact и editArtifact с проверкой синтаксиса', () => {
