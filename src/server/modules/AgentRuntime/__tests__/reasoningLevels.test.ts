@@ -10,6 +10,14 @@ import {
 } from '../reasoningLevels';
 
 describe('resolveReasoningProfile (arckep: ступени модели)', () => {
+  it('uses the generated GLM-5.4 levels even when the generic control offers medium', () => {
+    const id = 'z-ai/glm-5.4';
+    const profile = resolveReasoningProfile(id, 'openrouter', ['reasoningEffort'])!;
+    expect(profile).toEqual({ kind: 'reasoningEffort', levels: ['low', 'high', 'max'] });
+    expect(reasoningCallParams(profile, 'max')).toEqual({ reasoning_effort: 'max' });
+    expect(resolveReasoningAuto(id, 'openrouter', {})).toBe('max');
+  });
+
   it('Qwen4 takes native effort levels and default high from the generated passport', () => {
     const profile = resolveReasoningProfile('qwen4-max', 'qwen', ['reasoningEffort'])!;
     expect(profile).toEqual({ kind: 'reasoningEffort', levels: ['none', 'low', 'high', 'xhigh'] });

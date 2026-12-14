@@ -28,7 +28,7 @@ export interface ArckepStudioReasoningSpec {
   levels: readonly ArckepReasoningLevel[];
 }
 
-export const ARCKEP_STUDIO_MODEL_COUNT = 35;
+export const ARCKEP_STUDIO_MODEL_COUNT = 36;
 
 type StudioCard = AIChatModelCard & { abilities?: { audio?: boolean } };
 export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCard[]> = {
@@ -583,6 +583,30 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCar
         functionCall: true,
         reasoning: true,
         search: false,
+        structuredOutput: true,
+        video: false,
+        vision: true,
+      },
+      contextWindowTokens: 1_048_576,
+      description:
+        'Разбирает схемы и скриншоты, сопоставляет код с документацией. Глубину рассуждений можно менять.',
+      displayName: 'GLM-5.4',
+      enabled: true,
+      id: 'z-ai/glm-5.4',
+      maxOutput: 131_072,
+      pricing: {
+        units: [
+          { name: 'textInput', rate: 1.4, strategy: 'fixed', unit: 'millionTokens' },
+          { name: 'textOutput', rate: 4.4, strategy: 'fixed', unit: 'millionTokens' },
+        ],
+      },
+      type: 'chat',
+    },
+    {
+      abilities: {
+        functionCall: true,
+        reasoning: true,
+        search: false,
         structuredOutput: false,
         video: false,
         vision: false,
@@ -995,6 +1019,7 @@ export const ARCKEP_STUDIO_CHAT_MODEL_STRINGS: Record<ArckepStudioProviderId, re
     '+moonshotai/kimi-k3.1-pro=Kimi K3.1 Pro<1048576:fc:vision:reasoning>',
     '+moonshotai/kimi-k2.7-code=Kimi K2.7 Code<262144:fc:vision:reasoning>',
     '+mistralai/mistral-large-4-0=Mistral Large 4<1048576:fc:vision:reasoning>',
+    '+z-ai/glm-5.4=GLM-5.4<1048576:fc:vision:reasoning>',
     '+z-ai/glm-5.3=GLM-5.3<1000000:fc:reasoning>',
     '+z-ai/glm-5.3-flash=GLM-5.3 Flash<1000000:fc:vision:reasoning>',
     '+minimax/minimax-m3.1-flash=MiniMax M3.1 Flash<1000000:fc:vision:reasoning>',
@@ -1132,6 +1157,7 @@ export const ARCKEP_STUDIO_REASONING_SPECS: Record<
       kind: 'reasoningEffort',
       levels: ['low', 'medium', 'high'],
     },
+    'z-ai/glm-5.4': { auto: 'max', kind: 'reasoningEffort', levels: ['low', 'high', 'max'] },
   },
   qwen: {
     'qwen3.7-flash': { auto: 'none', kind: 'budget', levels: ['none', 'low', 'medium', 'high'] },

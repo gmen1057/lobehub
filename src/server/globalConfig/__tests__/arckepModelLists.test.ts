@@ -207,6 +207,7 @@ describe('ARCKEP_STUDIO_MODEL_LISTS', () => {
     }
 
     const visionStudioModels: ReadonlyArray<[string, string]> = [
+      ['z-ai/glm-5.4', 'openrouter'],
       ['gemini-4-carbon', 'google'],
       ['gemini-4-neon', 'google'],
       ['claude-fable-5-2', 'anthropic'],

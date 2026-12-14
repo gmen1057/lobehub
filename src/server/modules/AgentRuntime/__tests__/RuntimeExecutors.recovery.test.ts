@@ -338,6 +338,24 @@ describe('same-turn recovery through native Google SDK streams', () => {
     },
   );
 
+  it('leaves GLM-5.4 failover to OpenRouter even on an early connection reset', async () => {
+    vi.useFakeTimers();
+    const chat = vi.fn().mockRejectedValue(new TypeError('fetch failed'));
+    vi.mocked(initModelRuntimeFromDB).mockResolvedValue({ chat } as any);
+    const call = createRuntimeExecutors(ctx).call_llm!(
+      {
+        ...instruction,
+        payload: { ...instruction.payload, model: 'z-ai/glm-5.4', provider: 'openrouter' },
+      },
+      initialState(),
+    );
+
+    const failed = expect(call).rejects.toBeDefined();
+    await vi.runAllTimersAsync();
+    await failed;
+    expect(chat).toHaveBeenCalledOnce();
+  });
+
   it('recovers a transient empty native SSE attempt within the same answer and keeps completed work', async () => {
     vi.useFakeTimers();
     const fetch = vi
