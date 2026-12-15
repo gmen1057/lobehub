@@ -93,6 +93,7 @@ import {
 import { FileService } from '@/server/services/file';
 import { MessageService } from '@/server/services/message';
 import { maskUnmaskedWorkspaceHistoryForSummarizer } from '@/server/services/projectWorkspace';
+import { releaseTransition } from '@/server/services/releaseTransition';
 import { compactWriterContext } from '@/server/services/textFiles/context';
 import { stripTextFileReceiptForClient } from '@/server/services/textFiles/store';
 import {
@@ -729,9 +730,10 @@ const executeToolWithRetry = async (
   const maxAttempts = params.maxRetries + 1;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const result = await execute();
+    const { gateway, result } = await releaseTransition.attempt(execute);
 
-    if (result.success) return { attempts: attempt, result };
+    // A failed transport after dispatch is not evidence the gateway did no work.
+    if (gateway || result.success) return { attempts: attempt, result };
 
     const kind = getToolFailureKind(result);
 

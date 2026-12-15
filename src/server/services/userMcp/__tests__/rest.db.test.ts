@@ -7,6 +7,8 @@ import { getTestDB } from '@lobechat/database/test-utils';
 import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { releaseFixture } from '@/server/services/__tests__/releaseFixture';
+
 import ArckepRoutes from '../../../../../packages/openapi/src/routes/arckep.route';
 import PluginsRoutes from '../../../../../packages/openapi/src/routes/plugins.route';
 import { gatePaidToolCall, markTopicUntrusted } from '../../toolExecution/topicTrust';
@@ -404,6 +406,31 @@ describe('REST своих подключений', () => {
         arckepUserMcp: { installVersion: 3 },
       });
       expect(await (await call('GET', '/plugins')).text()).not.toContain(SEALED);
+    });
+
+    it('не захватывает попытку во время паузы и выдаёт поздний результат без повторной установки', async () => {
+      const gate = await releaseFixture();
+      await gate.close('mcp-rights');
+      expect((await save()).status).toBe(503);
+      expect(await rows()).toHaveLength(0);
+      await gate.open('mcp-rights');
+      await save();
+      await gate.close();
+      expect((await install()).status).toBe(503);
+      expect(await get()).toMatchObject({ attempt_id: null, ready: false });
+      expect(gateway).not.toHaveBeenCalled();
+      expect(await gate.uncertain('mcp-rights')).toEqual([]);
+      await gate.open();
+      action.mockRejectedValueOnce(new Error('lost'));
+      expect((await install()).status).toBe(503);
+      expect(await gate.uncertain()).toHaveLength(1);
+      await gate.close();
+      await gate.close('mcp-rights');
+      result.mockImplementation(() => Response.json({ tools: [{ name: 'late' }] }));
+      expect(await get()).toMatchObject({ attempt_id: attempt, ready: true });
+      expect((await call('DELETE', '/plugins/' + ID)).status).toBe(503);
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(await gate.uncertain()).toHaveLength(1);
     });
 
     it('поздний список после 503 фиксируется через GET один раз, после утраты VM старый кэш не оживляет его', async () => {

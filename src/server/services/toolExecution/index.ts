@@ -18,6 +18,7 @@ import {
   processContentBlocks,
   replaceMediaBlocksWithText,
 } from '@/server/services/mcp/contentProcessor';
+import { releaseTransition, TransitionClosed } from '@/server/services/releaseTransition';
 import {
   appendSandboxBridgeTrailer,
   appendTrailerAfterTruncation,
@@ -25,6 +26,7 @@ import {
   runWithSandboxBridgeScope,
   stripAndCommitMcpBlocks,
 } from '@/server/services/sandboxWorkspace/bridge';
+import { isTransitionGateway } from '@/server/services/transitionGateway';
 import {
   DEFAULT_TOOL_RESULT_MAX_LENGTH,
   truncateToolResult,
@@ -121,6 +123,36 @@ export class ToolExecutionService {
   }
 
   async executeTool(
+    payload: ChatToolPayload,
+    context: ToolExecutionContext,
+  ): Promise<ToolExecutionResultResponse> {
+    const { identifier } = payload;
+    const manifest = context.toolManifestMap?.[identifier] as
+      { mcpParams?: { url?: string } } | undefined;
+    if (
+      String(payload.type) === 'mcp' &&
+      (isArckepUserMcpId(identifier) ||
+        identifier === ARCKEP_E2B_CONNECTOR_ID ||
+        isTransitionGateway(manifest?.mcpParams?.url))
+    ) {
+      return releaseTransition.optional(
+        'sandbox-start',
+        () => this.executeAdmitted(payload, context),
+        async () => {
+          const error = new TransitionClosed();
+          return {
+            content: error.message,
+            error: normalizeExecutionError(error, error.message),
+            executionTime: 0,
+            success: false,
+          };
+        },
+      );
+    }
+    return this.executeAdmitted(payload, context);
+  }
+
+  private async executeAdmitted(
     payload: ChatToolPayload,
     context: ToolExecutionContext,
   ): Promise<ToolExecutionResultResponse> {

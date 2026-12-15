@@ -5,6 +5,7 @@ import { and, eq, isNull, like } from 'drizzle-orm';
 import type { InstalledPluginItem, NewInstalledPlugin } from '@/database/schemas';
 import { userInstalledPlugins as plugins, users } from '@/database/schemas';
 import type { LobeChatDatabase, Transaction } from '@/database/type';
+import { releaseTransition } from '@/server/services/releaseTransition';
 
 import type { UserMcpTool } from './gateway';
 import {
@@ -294,24 +295,36 @@ export const installation = async (
   const now = Date.now();
   if (stored.pendingSince && now - stored.pendingSince < BACKGROUND_MS) throw conflict();
 
-  const pending = { ...stored, attempts: [...(stored.attempts ?? []), attempt], pendingSince: now };
-  const claimed = await transition(db, row, pending);
-  if (!claimed) throw conflict();
+  return releaseTransition.optional(
+    'sandbox-start',
+    async () => {
+      const pending = {
+        ...stored,
+        attempts: [...(stored.attempts ?? []), attempt],
+        pendingSince: now,
+      };
+      const claimed = await transition(db, row, pending);
+      if (!claimed) throw conflict();
 
-  // No database transaction spans the gateway call. Only the CAS winner may dispatch.
-  let dispatched = false;
-  let tools: UserMcpTool[];
-  try {
-    await checkInstallProfile();
-    dispatched = true;
-    tools = await installationTools(input, attempt, 'install');
-    if (!tools.length) throw new UserMcpGatewayError('Нет подходящих инструментов', 422);
-  } catch (error) {
-    // Keep unknown outcomes recoverable through GET /result only.
-    if (!dispatched || (error instanceof UserMcpGatewayError && error.status < 500)) {
-      await transition(db, claimed, { ...pending, pendingSince: undefined });
-    }
-    throw error;
-  }
-  return publish(db, claimed, tools);
+      // No database transaction spans the gateway call. Only the CAS winner may dispatch.
+      let dispatched = false;
+      let tools: UserMcpTool[];
+      try {
+        await checkInstallProfile();
+        dispatched = true;
+        tools = await installationTools(input, attempt, 'install');
+        if (!tools.length) throw new UserMcpGatewayError('Нет подходящих инструментов', 422);
+      } catch (error) {
+        // Keep unknown outcomes recoverable through GET /result only.
+        if (!dispatched || (error instanceof UserMcpGatewayError && error.status < 500)) {
+          await transition(db, claimed, { ...pending, pendingSince: undefined });
+        }
+        throw error;
+      }
+      return publish(db, claimed, tools);
+    },
+    async () => {
+      throw installUnavailable();
+    },
+  );
 };

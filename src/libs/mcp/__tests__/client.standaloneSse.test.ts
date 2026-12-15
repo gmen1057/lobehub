@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { releaseFixture } from '@/server/services/__tests__/releaseFixture';
+
 import { MCPClient } from '../client';
 
 const http = { name: 'test', type: 'http', url: 'https://example.test/mcp' } as const;
@@ -57,6 +59,33 @@ describe('MCP standalone event stream', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('keeps the gateway POST active through progress and closes the cached client to new calls', async () => {
+    const gate = await releaseFixture();
+    const requests = serveMcp();
+    const client = new MCPClient({
+      ...http,
+      disableStandaloneSse: true,
+      url: 'http://127.0.0.1:8410/mcp/test',
+    });
+    try {
+      await client.initialize();
+      vi.useFakeTimers();
+      const result = client.callTool('demo', {});
+      await vi.waitFor(() => expect(requests).toContain('tools/call'));
+      await vi.advanceTimersByTimeAsync(40_000);
+      await gate.close();
+      expect(await gate.active()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(await result).toEqual({ content: [{ text: 'done', type: 'text' }] });
+      await expect(client.callTool('demo', {})).rejects.toThrow();
+      expect(requests).toEqual(['initialize', 'notifications/initialized', 'tools/call']);
+      expect(await gate.active()).toEqual([]);
+      expect(await gate.uncertain()).toEqual([]);
+    } finally {
+      await client.disconnect();
+    }
   });
 
   it('skips the idle GET while POST progress keeps a long Studio call alive', async () => {

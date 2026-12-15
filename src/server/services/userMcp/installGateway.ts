@@ -1,6 +1,8 @@
 import { v5 as uuidV5 } from 'uuid';
 
 import type { ToolCallContent } from '@/libs/mcp';
+import { releaseTransition } from '@/server/services/releaseTransition';
+import { gatewayFetch } from '@/server/services/transitionGateway';
 
 import type { UserMcpHeadersInput } from './gateway';
 import {
@@ -44,7 +46,7 @@ const readGateway = async (
   if (!key || !installEnabled()) throw installUnavailable();
   try {
     const url = new URL('/internal/user-mcp/' + path, getUserMcpGatewayUrl());
-    const response = await fetch(url, {
+    const response = await (path === 'v3' ? gatewayFetch : fetch)(url, {
       body,
       cache: 'no-store',
       headers: {
@@ -147,15 +149,17 @@ export const callInstalledTool = async (
     ]),
     uuidV5.URL,
   );
-  await checkInstallProfile();
-  const result = await runRpc(
-    'tools/call',
-    {
-      ...buildUserMcpHeaders(input),
-      'X-Arckep-Mcp-Operation': operation,
-    },
-    { arguments: call.args, name: call.name },
-  );
-  if (!Array.isArray(result.content)) throw installUnavailable();
-  return { ...result, content: result.content };
+  return releaseTransition.run('sandbox-start', async () => {
+    await checkInstallProfile();
+    const result = await runRpc(
+      'tools/call',
+      {
+        ...buildUserMcpHeaders(input),
+        'X-Arckep-Mcp-Operation': operation,
+      },
+      { arguments: call.args, name: call.name },
+    );
+    if (!Array.isArray(result.content)) throw installUnavailable();
+    return { ...result, content: result.content };
+  });
 };

@@ -1,6 +1,9 @@
 import { ARCKEP_USER_MCP_PREFIX } from '@lobechat/builtin-tools';
 import debug from 'debug';
 
+import { releaseTransition, TransitionClosed } from '@/server/services/releaseTransition';
+import { gatewayFetch } from '@/server/services/transitionGateway';
+
 const log = debug('lobe-server:user-mcp');
 
 /**
@@ -197,6 +200,16 @@ export interface ListUserMcpToolsOptions {
 export const listUserMcpTools = async (
   options: ListUserMcpToolsOptions,
 ): Promise<UserMcpTool[]> => {
+  return releaseTransition.optional(
+    'sandbox-start',
+    () => listAdmitted(options),
+    async () => {
+      throw new UserMcpGatewayError(new TransitionClosed().message, 503);
+    },
+  );
+};
+
+const listAdmitted = async (options: ListUserMcpToolsOptions): Promise<UserMcpTool[]> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const url = options.url ?? getUserMcpGatewayUrl();
   const timeoutMs = options.timeoutMs ?? USER_MCP_CREATE_TIMEOUT_MS;
@@ -214,14 +227,18 @@ export const listUserMcpTools = async (
     const headers = { ...baseHeaders, ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}) };
     let response: Response;
     try {
-      response = await fetchImpl(url, {
-        body: JSON.stringify({ id, jsonrpc: '2.0', method, ...(params ? { params } : {}) }),
-        headers,
-        method: 'POST',
-        // Переадресации шлюз не делает; следовать им значило бы отправить заголовки с номером человека дальше.
-        redirect: 'error',
-        signal,
-      });
+      response = await gatewayFetch(
+        url,
+        {
+          body: JSON.stringify({ id, jsonrpc: '2.0', method, ...(params ? { params } : {}) }),
+          headers,
+          method: 'POST',
+          // Переадресации шлюз не делает; следовать им значило бы отправить заголовки с номером человека дальше.
+          redirect: 'error',
+          signal,
+        },
+        fetchImpl,
+      );
     } catch (error) {
       if ((error as Error)?.name === 'TimeoutError' || (error as Error)?.name === 'AbortError') {
         throw new UserMcpGatewayError('Сервер не ответил за 2 минуты', 504);

@@ -13,6 +13,7 @@ import { insertAgentSchema } from '@/database/schemas';
 import { authedProcedure, router } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { AgentService } from '@/server/services/agent';
+import { releaseTransition } from '@/server/services/releaseTransition';
 
 const agentProcedure = authedProcedure.use(serverDatabase).use(async (opts) => {
   const { ctx } = opts;
@@ -211,7 +212,9 @@ export const agentRouter = router({
           const user = await UserModel.findById(ctx.serverDB, ctx.userId);
           if (!user) return DEFAULT_AGENT_CONFIG;
 
-          const res = await ctx.agentService.createInbox();
+          const res = await releaseTransition.run('mcp-rights', () =>
+            ctx.agentService.createInbox(),
+          );
           console.info('create inbox session', res);
         }
       }
@@ -350,7 +353,10 @@ export const agentRouter = router({
     )
     .mutation(async ({ input, ctx }) => {
       // Use AgentService to update and return the updated agent data
-      return ctx.agentService.updateAgentConfig(input.agentId, input.value);
+      const update = () => ctx.agentService.updateAgentConfig(input.agentId, input.value);
+      return input.value.plugins === undefined
+        ? update()
+        : releaseTransition.run('mcp-rights', update);
     }),
 
   /**

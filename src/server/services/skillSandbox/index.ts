@@ -1,6 +1,7 @@
 import type { CommandResult } from '@lobechat/builtin-tool-skills';
 import debug from 'debug';
 
+import { releaseTransition, TransitionClosed } from '@/server/services/releaseTransition';
 import type { SandboxBridgeContext } from '@/server/services/sandboxWorkspace/bridge';
 import {
   appendSandboxBridgeTrailer,
@@ -11,6 +12,7 @@ import {
 } from '@/server/services/sandboxWorkspace/bridge';
 import { extractAndStripArckepSync } from '@/server/services/sandboxWorkspace/commitSync';
 import { resolveEffectiveTopicGuardAndAgent } from '@/server/services/sandboxWorkspace/manifest';
+import { gatewayFetch } from '@/server/services/transitionGateway';
 
 const log = debug('lobe-server:skill-sandbox');
 
@@ -238,6 +240,18 @@ export class SkillSandbox {
     args: Record<string, unknown>,
     maxResponseBytes: number = GATEWAY_COMMAND_RESPONSE_LIMIT,
   ): Promise<{ ok: true; receiptFooter?: string; text: string } | { message: string; ok: false }> {
+    return releaseTransition.optional(
+      'sandbox-start',
+      () => this.admittedCall(toolName, args, maxResponseBytes),
+      async () => ({ message: new TransitionClosed().message, ok: false as const }),
+    );
+  }
+
+  private async admittedCall(
+    toolName: string,
+    args: Record<string, unknown>,
+    maxResponseBytes: number,
+  ): Promise<{ ok: true; receiptFooter?: string; text: string } | { message: string; ok: false }> {
     const cleanedArgs = sanitizeBridgeArgumentsObject(args);
     const isRemotion = cleanedArgs.template === 'remotion';
     const timeoutMs = isRemotion ? GATEWAY_REMOTION_TIMEOUT_MS : GATEWAY_TIMEOUT_MS;
@@ -290,20 +304,24 @@ export class SkillSandbox {
       headers['X-Arckep-Sandbox-Template'] = 'remotion';
     }
     try {
-      const response = await this.fetchImpl(this.gatewayUrl, {
-        body: JSON.stringify({
-          id: Date.now(),
-          jsonrpc: '2.0',
-          method: 'tools/call',
-          params: {
-            arguments: { ...outgoingArgs, session_id: this.options.topicId },
-            name: toolName,
-          },
-        }),
-        headers,
-        method: 'POST',
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      const response = await gatewayFetch(
+        this.gatewayUrl,
+        {
+          body: JSON.stringify({
+            id: Date.now(),
+            jsonrpc: '2.0',
+            method: 'tools/call',
+            params: {
+              arguments: { ...outgoingArgs, session_id: this.options.topicId },
+              name: toolName,
+            },
+          }),
+          headers,
+          method: 'POST',
+          signal: AbortSignal.timeout(timeoutMs),
+        },
+        this.fetchImpl,
+      );
 
       if (!response.ok) {
         return { message: `The sandbox is unavailable (HTTP ${response.status}).`, ok: false };

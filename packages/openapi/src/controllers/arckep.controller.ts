@@ -42,6 +42,7 @@ import {
   runDailyDigest,
 } from '@/server/services/memory/userMemory/arckepAutoExtract';
 import { isWorkspaceEnabled } from '@/server/services/projectWorkspace';
+import { releaseTransition, TransitionClosed } from '@/server/services/releaseTransition';
 import { resolveArckepUserId } from '@/server/services/toolExecution/serverRuntimes/arckepStudio';
 import { UserMcpGatewayError } from '@/server/services/userMcp/gateway';
 import type { InstallationRequest } from '@/server/services/userMcp/installation';
@@ -49,6 +50,7 @@ import { installation, saveDraft } from '@/server/services/userMcp/installation'
 import type { ProviderConfig } from '@/types/user/settings';
 
 import { BaseController } from '../common/base.controller';
+import { mcpWrite } from '../middleware/mcpWrite';
 import type { UserMcpCreateInput, UserMcpKind } from '../services/plugin.service';
 import { PluginService, summarizeConnector } from '../services/plugin.service';
 
@@ -118,6 +120,33 @@ export class ArckepController extends BaseController {
    * а для нового пользователя его ещё нет — создаём так же, как это делает веб-интерфейс.
    */
   async getInboxAgent(c: Context): Promise<Response> {
+    return mcpWrite(
+      c,
+      () => this.provisionInbox(c),
+      async () => {
+        // No first read can create a session, attach defaults or set the marker
+        // while writes are closed. Already provisioned inboxes remain usable.
+        const db = await this.getDatabase();
+        const userId = this.getUserId(c)!;
+        const existing = await new SessionModel(db, userId).findByIdOrSlug(INBOX_SESSION_ID);
+        const agent =
+          existing && (await new AgentModel(db, userId).getBuiltinAgent(INBOX_SESSION_ID));
+        if (agent && agent.plugins != null) {
+          if (!isPreE2DefaultInboxPlugins(agent.plugins))
+            return this.success(c, agent, 'inbox agent');
+          const settings = await new UserModel(db, userId).getUserSettings();
+          if (
+            (settings?.tool as Record<string, unknown> | undefined)?.inboxMcpProvisioned === true
+          ) {
+            return this.success(c, agent, 'inbox agent');
+          }
+        }
+        return this.error(c, new TransitionClosed().message, 503);
+      },
+    );
+  }
+
+  private async provisionInbox(c: Context): Promise<Response> {
     try {
       const db = await this.getDatabase();
       const userId = this.getUserId(c)!;
@@ -209,7 +238,11 @@ export class ArckepController extends BaseController {
       const db = await this.getDatabase();
       const userId = this.getUserId(c)!;
       const pluginService = new PluginService(db, userId);
-      await pluginService.ensureCatalogInstalled();
+      await releaseTransition.optional(
+        'mcp-rights',
+        () => pluginService.ensureCatalogInstalled(),
+        async () => [],
+      );
       const plugins = await pluginService.listInstalled();
       return this.success(c, { plugins, total: plugins.length }, 'installed plugins');
     } catch (error) {
@@ -223,7 +256,11 @@ export class ArckepController extends BaseController {
       const db = await this.getDatabase();
       const userId = this.getUserId(c)!;
       const pluginService = new PluginService(db, userId);
-      await pluginService.ensureCatalogInstalled();
+      await releaseTransition.optional(
+        'mcp-rights',
+        () => pluginService.ensureCatalogInstalled(),
+        async () => [],
+      );
       const plugins = await pluginService.catalog();
       return this.success(c, { plugins, total: plugins.length }, 'plugin catalog');
     } catch (error) {

@@ -6,6 +6,8 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { releaseFixture } from '@/server/services/__tests__/releaseFixture';
+
 import {
   base64DecodedSize,
   buildCommandProgram,
@@ -189,6 +191,19 @@ describe('SkillSandbox', () => {
       topicId: 'tpc_1',
       ...extra,
     });
+
+  it.each([undefined, 'remotion'] as const)(
+    'does not start a closed sandbox (%s)',
+    async (template) => {
+      const gate = await releaseFixture();
+      await gate.close();
+      const send = vi.fn();
+      const sandbox = make(send);
+      expect((await sandbox.runCommand('echo test', { template })).success).toBe(false);
+      expect((await sandbox.readFile('result.txt', { template })).ok).toBe(false);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
 
   it('шлёт execute_code с номером темы и человека', async () => {
     const fetchImpl = vi.fn(async () =>
