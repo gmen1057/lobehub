@@ -1,11 +1,16 @@
+import {
+  ARCKEP_STUDIO_CONNECTOR_PREFIX,
+  ARCKEP_USER_MCP_PREFIX,
+  isArckepUserMcpId,
+} from '@lobechat/builtin-tools';
 import { INBOX_SESSION_ID } from '@lobechat/const';
-import { and, count, desc, eq, ilike, inArray, isNull, or } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
 import { HTTPException } from 'hono/http-exception';
 
 import { AgentModel } from '@/database/models/agent';
 import type { NewAgent } from '@/database/schemas';
-import { agents, agentsToSessions } from '@/database/schemas';
-import type { LobeChatDatabase } from '@/database/type';
+import { agents, agentsToSessions, userInstalledPlugins } from '@/database/schemas';
+import type { LobeChatDatabase, Transaction } from '@/database/type';
 import { idGenerator, randomSlug } from '@/database/utils/idGenerator';
 import {
   cleanupAgentWorkspaceBeforeDelete,
@@ -14,6 +19,7 @@ import {
   resolveAgentSystemRoleFromWorkspace,
   WorkspaceError,
 } from '@/server/services/projectWorkspace';
+import { sanitizeUserMcpTools } from '@/server/services/userMcp/gateway';
 
 import { BaseService } from '../common/base.service';
 import { processPaginationConditions } from '../helpers/pagination';
@@ -22,11 +28,79 @@ import type {
   AgentDeleteRequest,
   AgentDetailResponse,
   AgentListResponse,
+  AgentPatch,
   CreateAgentRequest,
   GetAgentsRequest,
+  UpdateAgentPluginsRequest,
   UpdateAgentRequest,
 } from '../types/agent.type';
 import { mergeChatConfig, normalizeChatConfig } from './chatConfig';
+import { ARCKEP_CONNECTOR_PREFIX } from './plugin.service';
+
+const MAX_AGENT_PLUGINS = 40;
+
+const isConnection = (id: string) =>
+  isArckepUserMcpId(id) ||
+  (id.startsWith(ARCKEP_CONNECTOR_PREFIX) && !id.startsWith(ARCKEP_STUDIO_CONNECTOR_PREFIX));
+
+// The caller holds the owner's agent row lock. A skipped sync or retry needs no write.
+async function resolveAgentPlugins(
+  tx: Transaction,
+  agent: AgentDetailResponse,
+  patch: UpdateAgentPluginsRequest,
+): Promise<string[] | undefined> {
+  const current = agent.plugins ?? [];
+  if ('preserveUserMcp' in patch) {
+    return [
+      ...patch.plugins.filter((id) => !id.startsWith(ARCKEP_USER_MCP_PREFIX)),
+      ...current.filter((id) => id.startsWith(ARCKEP_USER_MCP_PREFIX)),
+    ];
+  }
+
+  const { enabled, identifier, source } = patch.userMcpChange;
+  // Removal sync runs after uninstall. All other changes require a current installation.
+  if (enabled || source !== 'sync') {
+    const { customParams, manifest } = userInstalledPlugins;
+    const [installed] = await tx
+      .select({
+        api: sql<unknown>`${manifest} -> 'api'`,
+        installVersion: sql<unknown>`${customParams} -> 'arckepUserMcp' -> 'installVersion'`,
+        kind: sql<string | null>`${customParams} -> 'arckepUserMcp' ->> 'kind'`,
+      })
+      .from(userInstalledPlugins)
+      .where(
+        and(
+          eq(userInstalledPlugins.userId, agent.userId),
+          eq(userInstalledPlugins.identifier, identifier),
+        ),
+      )
+      .for('share');
+
+    const kind = installed?.kind;
+    const allowed =
+      (kind === 'remote' && (source === 'remote' || source === 'sync')) ||
+      ((kind === 'catalog' || kind === 'github') && (source === 'isolated' || source === 'sync'));
+    // Drafts and disconnected VMs have no usable tools. They can still be removed.
+    if (!allowed || (enabled && sanitizeUserMcpTools(installed?.api).length === 0)) {
+      throw new HTTPException(404, { message: 'MCP connection not found' });
+    }
+
+    // Completing a v3 installation never grants access, even in the inbox.
+    if (source === 'sync' && installed.installVersion === 3) return;
+  }
+
+  if (current.includes(identifier) === enabled) return;
+  if (!enabled) return current.filter((id) => id !== identifier);
+  if (
+    source === 'sync' &&
+    agent.slug !== INBOX_SESSION_ID &&
+    (agent.virtual || !current.some(isConnection))
+  ) {
+    return;
+  }
+
+  return [...current, identifier];
+}
 
 /**
  * Agent service implementation class
@@ -158,33 +232,48 @@ export class AgentService extends BaseService {
    * @returns Updated Agent info
    */
   async updateAgent(request: UpdateAgentRequest): ServiceResult<AgentDetailResponse> {
+    return this.applyAgentUpdate(request);
+  }
+
+  async updateAgentPlugins(
+    id: string,
+    patch: UpdateAgentPluginsRequest,
+  ): ServiceResult<AgentDetailResponse> {
+    const fields = 'userMcpChange' in patch ? {} : patch;
+    return this.applyAgentUpdate({ ...fields, id }, patch);
+  }
+
+  private async applyAgentUpdate(
+    request: UpdateAgentRequest | (AgentPatch & { id: string }),
+    pluginPatch?: UpdateAgentPluginsRequest,
+  ): ServiceResult<AgentDetailResponse> {
     this.log('info', '更新智能体', { id: request.id, title: request.title });
 
     const workspaceEnabled = isWorkspaceEnabled();
 
     try {
-      // Permission validation
-      const permissionResult = await this.resolveOperationPermission('AGENT_UPDATE', {
-        targetAgentId: request.id,
-      });
+      // Plugin changes always target the current owner's rows, even with global update rights.
+      const permissionResult = await this.resolveOperationPermission(
+        'AGENT_UPDATE',
+        pluginPatch ? { targetUserId: this.userId } : { targetAgentId: request.id },
+      );
 
       if (!permissionResult.isPermitted) {
         throw this.createAuthorizationError(permissionResult.message || '无权更新此 Agent');
       }
 
       const { isInboxOrVirtual, updatedAgent } = await this.db.transaction(async (tx) => {
-        // Build query conditions
-        const whereConditions = [eq(agents.id, request.id)];
-        if (permissionResult.condition?.userId) {
-          whereConditions.push(eq(agents.userId, permissionResult.condition.userId));
-        }
-
-        // Check if the Agent exists
-        const existingAgent = await tx.query.agents.findFirst({
-          where: and(...whereConditions),
-        });
+        const ownerId = pluginPatch ? this.userId : permissionResult.condition?.userId;
+        const where = and(
+          eq(agents.id, request.id),
+          ownerId === undefined ? undefined : eq(agents.userId, ownerId),
+        );
+        const existingAgent = pluginPatch
+          ? (await tx.select().from(agents).where(where).for('update'))[0]
+          : await tx.query.agents.findFirst({ where });
 
         if (!existingAgent) {
+          if (pluginPatch) throw this.createNotFoundError('Agent not found');
           throw this.createBusinessError(`Agent ID "${request.id}" 不存在`);
         }
 
@@ -213,7 +302,23 @@ export class AgentService extends BaseService {
           updateData.openingMessage = request.openingMessage ?? null;
         if (request.openingQuestions !== undefined)
           updateData.openingQuestions = request.openingQuestions ?? [];
-        if (request.plugins !== undefined) updateData.plugins = request.plugins ?? [];
+        if (pluginPatch) {
+          const plugins = await resolveAgentPlugins(tx, existingAgent, pluginPatch);
+          if (!plugins) {
+            return { isInboxOrVirtual: isBuiltinInboxOrVirtual, updatedAgent: existingAgent };
+          }
+          // Older agents can exceed the limit. Let each targeted revocation reduce that list.
+          const isRevocation =
+            'userMcpChange' in pluginPatch &&
+            !pluginPatch.userMcpChange.enabled &&
+            plugins.length < (existingAgent.plugins?.length ?? 0);
+          if (plugins.length > MAX_AGENT_PLUGINS && !isRevocation) {
+            throw this.createBusinessError(
+              `An agent can have at most ${MAX_AGENT_PLUGINS} plugins`,
+            );
+          }
+          updateData.plugins = plugins;
+        } else if (request.plugins !== undefined) updateData.plugins = request.plugins ?? [];
         if (request.provider !== undefined) updateData.provider = request.provider ?? null;
         if (request.systemRole !== undefined) {
           updateData.systemRole = workspaceEnabled ? null : (request.systemRole ?? null);
@@ -238,11 +343,7 @@ export class AgentService extends BaseService {
         }
 
         // Update database
-        const [updated] = await tx
-          .update(agents)
-          .set(updateData)
-          .where(and(...whereConditions))
-          .returning();
+        const [updated] = await tx.update(agents).set(updateData).where(where).returning();
 
         this.log('info', 'Agent 更新成功', { id: updated.id, slug: updated.slug });
         return { isInboxOrVirtual: isBuiltinInboxOrVirtual, updatedAgent: updated };

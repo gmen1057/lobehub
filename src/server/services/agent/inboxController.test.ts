@@ -2,6 +2,8 @@
 import { DEFAULT_AGENT_CONFIG } from '@lobechat/const';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { agents } from '@/database/schemas';
+
 import { ArckepController } from '../../../../packages/openapi/src/controllers/arckep.controller';
 import PluginsRoutes from '../../../../packages/openapi/src/routes/plugins.route';
 import { defaultInboxPlugins } from './inboxPlugins';
@@ -11,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   ensureCatalogInstalled: vi.fn(),
   events: [] as string[],
+  getBuiltinAgent: vi.fn(),
   getInternalSettings: vi.fn(),
   listInstalled: vi.fn(),
   state: {
@@ -30,7 +33,20 @@ vi.mock('../../../../packages/openapi/src/common/base.controller', () => ({
       typeof c?.get === 'function'
         ? ((c.get('authType') as string | null) ?? null)
         : 'arckep-service';
-    getDatabase = async () => ({});
+    getDatabase = async () => ({
+      transaction: (work: (tx: unknown) => Promise<unknown>) =>
+        work({
+          select: () => ({
+            from: (table: unknown) => ({
+              where: () => ({
+                for: async () => [
+                  table === agents ? mocks.state.agent : { tool: mocks.state.tool },
+                ],
+              }),
+            }),
+          }),
+        }),
+    });
     getParams = <T>(c: { req?: { valid?: (target: string) => T } } | undefined): T =>
       (typeof c?.req?.valid === 'function' ? c.req.valid('param') : {}) as T;
     getUserId = (c: { get?: (key: string) => unknown } | undefined) =>
@@ -68,7 +84,7 @@ vi.mock('@/database/models/session', () => ({
 
 vi.mock('@/database/models/agent', () => ({
   AgentModel: class {
-    getBuiltinAgent = async () => mocks.state.agent;
+    getBuiltinAgent = mocks.getBuiltinAgent;
     update = mocks.update;
   },
 }));
@@ -104,7 +120,7 @@ vi.mock('@/database/models/userMemory', () => ({
   UserMemoryPreferenceModel: class {},
 }));
 vi.mock('@/database/repositories/aiInfra', () => ({ AiInfraRepos: class {} }));
-vi.mock('@/database/schemas', () => ({ agents: {}, knowledgeBases: {} }));
+vi.mock('@/database/schemas', () => ({ agents: {}, knowledgeBases: {}, userSettings: {} }));
 vi.mock('@/server/globalConfig', () => ({ getServerGlobalConfig: vi.fn() }));
 vi.mock('@/server/modules/AgentRuntime/arckepSearch', () => ({ modelHasBuiltinSearch: vi.fn() }));
 vi.mock('@/server/modules/AgentRuntime/reasoningLevels', () => ({
@@ -137,6 +153,7 @@ beforeEach(() => {
   mocks.state.sessionExists = false;
   mocks.state.tool = undefined;
   mocks.events.length = 0;
+  mocks.getBuiltinAgent.mockImplementation(async () => mocks.state.agent);
 
   mocks.ensureCatalogInstalled.mockImplementation(async () => {
     mocks.events.push('ensureCatalogInstalled');
@@ -202,6 +219,32 @@ describe('inbox first response & MCP auto-provisioning', () => {
       expect(mocks.updateSetting).not.toHaveBeenCalled();
     },
   );
+
+  it.each([null, DEFAULT_AGENT_CONFIG.plugins])(
+    'returns the selection committed after an initial read of %j without restoring defaults',
+    async (plugins) => {
+      mocks.state.sessionExists = true;
+      mocks.getBuiltinAgent.mockResolvedValueOnce({ id: 'inbox', plugins });
+      mocks.state.agent = { id: 'inbox', plugins: ['lobe-user-memory', 'umcp-aaaaaaaaaaaa'] };
+      const response = await new ArckepController().getInboxAgent({} as never);
+      expect((await response.json()).data.plugins).toEqual(mocks.state.agent.plugins);
+      expect(mocks.update).not.toHaveBeenCalled();
+      expect(mocks.updateSetting).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not grant personal MCP access from legacy inbox defaults', async () => {
+    mocks.state.sessionExists = true;
+    mocks.state.agent = { id: 'legacy-inbox', plugins: null };
+    vi.stubEnv('ARCKEP_DEFAULT_INBOX_PLUGINS', 'mcp-arckep-wordstat,umcp-aaaaaaaaaaaa');
+    try {
+      const response = await new ArckepController().getInboxAgent({} as never);
+      expect((await response.json()).data.plugins).toEqual(['mcp-arckep-wordstat']);
+      expect(mocks.state.agent.plugins).toEqual(['mcp-arckep-wordstat']);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it('provisions defaultInboxPlugins once when agent.plugins is null (excluding uninstalledConnectors)', async () => {
     mocks.state.sessionExists = true;

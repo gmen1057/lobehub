@@ -21,7 +21,7 @@ import {
   normalizeMemoryRuleText,
 } from '@/database/models/userMemory/preference';
 import { AiInfraRepos } from '@/database/repositories/aiInfra';
-import { agents, knowledgeBases } from '@/database/schemas';
+import { agents, knowledgeBases, userSettings } from '@/database/schemas';
 import { getServerGlobalConfig } from '@/server/globalConfig';
 import { modelHasBuiltinSearch } from '@/server/modules/AgentRuntime/arckepSearch';
 import {
@@ -136,37 +136,61 @@ export class ArckepController extends BaseController {
       const agent = await agentModel.getBuiltinAgent(INBOX_SESSION_ID);
       if (!agent) return this.error(c, 'Inbox agent not found', 404);
 
-      const isNullPlugins = agent.plugins == null;
-      const isLegacyPlugins = !isNullPlugins && isPreE2DefaultInboxPlugins(agent.plugins);
-      if (isNullPlugins || isLegacyPlugins) {
-        const userModel = new UserModel(db, userId);
-        const userSettings = await userModel.getUserSettings();
-        const prevTool =
-          userSettings?.tool &&
-          typeof userSettings.tool === 'object' &&
-          !Array.isArray(userSettings.tool)
-            ? (userSettings.tool as Record<string, unknown>)
-            : {};
-        if (isNullPlugins || prevTool.inboxMcpProvisioned !== true) {
-          const uninstalledSet = new Set(
-            Array.isArray(prevTool.uninstalledConnectors)
-              ? prevTool.uninstalledConnectors.filter(
-                  (id): id is string => typeof id === 'string' && id.length > 0,
-                )
-              : [],
-          );
-          const nextPlugins = [
-            ...new Set([...(agent.plugins ?? []), ...defaultInboxPlugins()]),
-          ].filter((id) => !uninstalledSet.has(id));
-          await agentModel.update(agent.id, { plugins: nextPlugins });
-          await userModel.updateSetting({
-            tool: { ...prevTool, inboxMcpProvisioned: true },
-          });
-          return this.success(c, { ...agent, plugins: nextPlugins }, 'inbox agent');
-        }
+      if (agent.plugins != null && !isPreE2DefaultInboxPlugins(agent.plugins)) {
+        return this.success(c, agent, 'inbox agent');
       }
 
-      return this.success(c, agent, 'inbox agent');
+      // A sibling GET or PATCH /plugins may have completed since getBuiltinAgent.
+      // Serialize first-time provisioning, including the marker, and recheck the owner's inbox.
+      const inbox = await db.transaction(async (tx) => {
+        const lockSettings = () =>
+          tx
+            .select({ tool: userSettings.tool })
+            .from(userSettings)
+            .where(eq(userSettings.id, userId))
+            .for('update');
+        let [settings] = await lockSettings();
+        if (!settings) {
+          await tx.insert(userSettings).values({ id: userId }).onConflictDoNothing();
+          [settings] = await lockSettings();
+        }
+
+        const [current] = await tx
+          .select()
+          .from(agents)
+          .where(
+            and(
+              eq(agents.id, agent.id),
+              eq(agents.userId, userId),
+              eq(agents.slug, INBOX_SESSION_ID),
+            ),
+          )
+          .for('update');
+        if (!current || (current.plugins != null && !isPreE2DefaultInboxPlugins(current.plugins))) {
+          return current;
+        }
+
+        const prevTool =
+          settings.tool && typeof settings.tool === 'object' && !Array.isArray(settings.tool)
+            ? (settings.tool as Record<string, unknown>)
+            : {};
+        if (current.plugins != null && prevTool.inboxMcpProvisioned === true) return current;
+
+        const uninstalledSet = new Set(
+          Array.isArray(prevTool.uninstalledConnectors) ? prevTool.uninstalledConnectors : [],
+        );
+        const plugins = [...new Set([...(current.plugins ?? []), ...defaultInboxPlugins()])].filter(
+          (id) => !id.startsWith(ARCKEP_USER_MCP_PREFIX) && !uninstalledSet.has(id),
+        );
+        await new AgentModel(tx, userId).update(current.id, { plugins });
+        await new UserModel(tx, userId).updateSetting({
+          tool: { ...prevTool, inboxMcpProvisioned: true },
+        });
+        return { ...current, plugins };
+      });
+
+      if (!inbox) return this.error(c, 'Inbox agent not found', 404);
+      return this.success(c, inbox, 'inbox agent');
     } catch (error) {
       return this.handleError(c, error);
     }

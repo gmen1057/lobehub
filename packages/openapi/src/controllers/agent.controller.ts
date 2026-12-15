@@ -6,6 +6,7 @@ import type {
   AgentDeleteRequest,
   CreateAgentRequest,
   GetAgentsRequest,
+  UpdateAgentPluginsRequest,
   UpdateAgentRequest,
 } from '../types/agent.type';
 
@@ -73,6 +74,23 @@ export class AgentController extends BaseController {
       const db = await this.getDatabase();
       const agentService = new AgentService(db, this.getUserId(c));
       const updatedAgent = await agentService.updateAgent(updateRequest);
+
+      return this.success(c, updatedAgent, 'Agent 更新成功');
+    } catch (error) {
+      return this.handleError(c, error);
+    }
+  }
+
+  async updateAgentPlugins(c: Context): Promise<Response> {
+    try {
+      if (this.getAuthType(c) !== 'arckep-service') {
+        return this.error(c, 'Только служебный вход студии', 403);
+      }
+
+      const { id } = this.getParams<{ id: string }>(c);
+      const body = await this.getBody<UpdateAgentPluginsRequest>(c);
+      const service = new AgentService(await this.getDatabase(), this.getUserId(c));
+      const updatedAgent = await service.updateAgentPlugins(id, body);
 
       return this.success(c, updatedAgent, 'Agent 更新成功');
     } catch (error) {
