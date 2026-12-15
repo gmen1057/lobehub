@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { agents, userInstalledPlugins } from '@/database/schemas';
 import { createTestUser } from '@/server/routers/lambda/__tests__/integration/setup';
+import { releaseFixture } from '@/server/services/__tests__/releaseFixture';
 import { getScopePermissions } from '@/utils/rbac';
 
 import agentRoutes from '../agents.route';
@@ -80,6 +81,16 @@ describe('PATCH /api/v1/agents/:id/plugins', () => {
     await install(b, 'remote');
     await install(catalog, 'catalog');
   }, 30_000);
+
+  it('pauses both plugin write paths but allows unrelated settings', async () => {
+    const gate = await releaseFixture();
+    await gate.close('mcp-rights');
+    expect((await patch(change(a))).status).toBe(503);
+    expect((await patch({ plugins: [] }, '')).status).toBe(503);
+    expect((await patch({ title: 'Updated' }, '')).status).toBe(200);
+    expect((await read())?.plugins).toEqual(['one', 'two']);
+    expect(await gate.active('mcp-rights')).toEqual([]);
+  });
 
   it('retains both concurrent additions, the old order and unrelated settings', async () => {
     const results = await Promise.all([patch(change(a)), patch(change(b))]);

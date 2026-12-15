@@ -1,16 +1,25 @@
 import { createHash } from 'node:crypto';
 
-import { and, eq, isNull, like } from 'drizzle-orm';
+import { and, eq, isNull, like, lt, sql } from 'drizzle-orm';
 
 import type { InstalledPluginItem, NewInstalledPlugin } from '@/database/schemas';
-import { userInstalledPlugins as plugins, users } from '@/database/schemas';
-import type { LobeChatDatabase, Transaction } from '@/database/type';
-
-import type { UserMcpTool } from './gateway';
 import {
+  asyncTasks,
+  MCP_LIST_RESERVATION,
+  userInstalledPlugins as plugins,
+  users,
+} from '@/database/schemas';
+import type { LobeChatDatabase, Transaction } from '@/database/type';
+import { releaseTransition, TransitionClosed } from '@/server/services/releaseTransition';
+
+import type { UserMcpHeadersInput, UserMcpTool } from './gateway';
+import {
+  buildUserMcpHeaders,
   buildUserMcpManifest,
   getUserMcpGatewayUrl,
+  listUserMcpTools,
   sanitizeUserMcpTools,
+  USER_MCP_CREATE_TIMEOUT_MS,
   UserMcpGatewayError,
 } from './gateway';
 import {
@@ -92,36 +101,122 @@ const status = (row: InstalledPluginItem) => {
   };
 };
 
-// Drafts and already listed connections compete for the same ten slots.
-// Only take the owner lock after any gateway work has finished.
-const lockConnectionSlot = async (tx: Transaction, userId: string, identifier: string) => {
+// Even a list sent at the end of the engine deadline may continue on G0.
+const RESERVATION_MS = USER_MCP_CREATE_TIMEOUT_MS + BACKGROUND_MS;
+const reservations = (userId: string) =>
+  and(eq(asyncTasks.userId, userId), eq(asyncTasks.type, MCP_LIST_RESERVATION));
+
+// Serialize only admission and publication, never gateway I/O.
+const lockConnectionSlot = async (
+  tx: Transaction,
+  userId: string,
+  identifier: string,
+  reservation?: string,
+) => {
   const [owner] = await tx
     .select({ id: users.id })
     .from(users)
     .where(eq(users.id, userId))
     .for('update');
   if (!owner) throw missing();
+  const scope = reservations(userId);
+  await tx
+    .delete(asyncTasks)
+    .where(
+      and(
+        scope,
+        lt(
+          asyncTasks.createdAt,
+          sql`clock_timestamp() - ${RESERVATION_MS}::integer * interval '1 millisecond'`,
+        ),
+      ),
+    );
+  const pendingId = sql<string>`${asyncTasks.metadata} ->> 'identifier'`;
+  if (reservation) {
+    // Consume only this attempt, atomically with saving the manifest.
+    const [claimed] = await tx
+      .delete(asyncTasks)
+      .where(and(scope, eq(asyncTasks.id, reservation), eq(pendingId, identifier)))
+      .returning({ id: asyncTasks.id });
+    if (!claimed) throw conflict();
+  }
   const own = await tx
     .select({ identifier: plugins.identifier })
     .from(plugins)
     .where(and(eq(plugins.userId, userId), like(plugins.identifier, 'umcp-%')));
   if (own.some((row) => row.identifier === identifier)) return true;
-  if (own.length >= CONNECTION_LIMIT)
+  const pending = await tx.select({ identifier: pendingId }).from(asyncTasks).where(scope);
+  if (pending.some((row) => row.identifier === identifier)) throw conflict();
+  if (own.length + pending.length >= CONNECTION_LIMIT)
     throw new UserMcpGatewayError('Достигнут предел подключений', 409);
   return false;
+};
+
+export const listForCreation = async (
+  db: LobeChatDatabase,
+  userId: string,
+  input: UserMcpHeadersInput,
+  existing: InstalledPluginItem | undefined,
+) => {
+  const { arckepUserId, identifier, sealed } = input;
+  const headers = buildUserMcpHeaders({ arckepUserId, identifier, sealed });
+  const list = async (reservation?: string, dispatchDeadline?: number) => {
+    try {
+      const tools = await listUserMcpTools({ dispatchDeadline, headers });
+      if (!tools.length)
+        throw new UserMcpGatewayError(
+          'Сервер не отдал ни одного подходящего инструмента',
+          422,
+          true,
+        );
+      return { reservation, tools };
+    } catch (error) {
+      // On disconnect, crash or unknown outcome, keep the slot until the deadline.
+      if (reservation && error instanceof UserMcpGatewayError && error.definitive)
+        await db
+          .delete(asyncTasks)
+          .where(and(reservations(userId), eq(asyncTasks.id, reservation)));
+      throw error;
+    }
+  };
+  if (existing || installEnabled()) return list();
+  return releaseTransition.optional(
+    'sandbox-start',
+    async () => {
+      const { reservation, dispatchDeadline } = await db.transaction(async (tx) => {
+        if (await lockConnectionSlot(tx, userId, identifier)) throw conflict();
+        const deadline = performance.now() + USER_MCP_CREATE_TIMEOUT_MS;
+        const [row] = await tx
+          .insert(asyncTasks)
+          .values({
+            createdAt: sql`clock_timestamp()`,
+            metadata: { identifier },
+            type: MCP_LIST_RESERVATION,
+            userId,
+          })
+          .returning({ id: asyncTasks.id });
+        return { dispatchDeadline: deadline, reservation: row.id };
+      });
+      return list(reservation, dispatchDeadline);
+    },
+    async () => {
+      throw new UserMcpGatewayError(new TransitionClosed().message, 503);
+    },
+  );
 };
 
 export const saveListedUserMcp = async (
   db: LobeChatDatabase,
   userId: string,
   previous: InstalledPluginItem | undefined,
+  reservation: string | undefined,
   params: Pick<
     NewInstalledPlugin,
     'customParams' | 'identifier' | 'manifest' | 'settings' | 'source' | 'type'
   >,
 ) =>
   db.transaction(async (tx) => {
-    const exists = await lockConnectionSlot(tx, userId, params.identifier);
+    const exists = await lockConnectionSlot(tx, userId, params.identifier, reservation);
     if (exists !== !!previous) throw conflict();
     // A delayed HTTPS response must never upsert over a newly saved draft.
     const [row] = previous
@@ -294,24 +389,36 @@ export const installation = async (
   const now = Date.now();
   if (stored.pendingSince && now - stored.pendingSince < BACKGROUND_MS) throw conflict();
 
-  const pending = { ...stored, attempts: [...(stored.attempts ?? []), attempt], pendingSince: now };
-  const claimed = await transition(db, row, pending);
-  if (!claimed) throw conflict();
+  return releaseTransition.optional(
+    'sandbox-start',
+    async () => {
+      const pending = {
+        ...stored,
+        attempts: [...(stored.attempts ?? []), attempt],
+        pendingSince: now,
+      };
+      const claimed = await transition(db, row, pending);
+      if (!claimed) throw conflict();
 
-  // No database transaction spans the gateway call. Only the CAS winner may dispatch.
-  let dispatched = false;
-  let tools: UserMcpTool[];
-  try {
-    await checkInstallProfile();
-    dispatched = true;
-    tools = await installationTools(input, attempt, 'install');
-    if (!tools.length) throw new UserMcpGatewayError('Нет подходящих инструментов', 422);
-  } catch (error) {
-    // Keep unknown outcomes recoverable through GET /result only.
-    if (!dispatched || (error instanceof UserMcpGatewayError && error.status < 500)) {
-      await transition(db, claimed, { ...pending, pendingSince: undefined });
-    }
-    throw error;
-  }
-  return publish(db, claimed, tools);
+      // No database transaction spans the gateway call. Only the CAS winner may dispatch.
+      let dispatched = false;
+      let tools: UserMcpTool[];
+      try {
+        await checkInstallProfile();
+        dispatched = true;
+        tools = await installationTools(input, attempt, 'install');
+        if (!tools.length) throw new UserMcpGatewayError('Нет подходящих инструментов', 422);
+      } catch (error) {
+        // Keep unknown outcomes recoverable through GET /result only.
+        if (!dispatched || (error instanceof UserMcpGatewayError && error.status < 500)) {
+          await transition(db, claimed, { ...pending, pendingSince: undefined });
+        }
+        throw error;
+      }
+      return publish(db, claimed, tools);
+    },
+    async () => {
+      throw installUnavailable();
+    },
+  );
 };

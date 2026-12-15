@@ -2,10 +2,19 @@
 import { createHash } from 'node:crypto';
 
 import type { LobeChatDatabase } from '@lobechat/database';
-import { agents, topics, userInstalledPlugins, users } from '@lobechat/database/schemas';
+import {
+  agents,
+  asyncTasks,
+  topics,
+  userInstalledPlugins,
+  users,
+} from '@lobechat/database/schemas';
 import { getTestDB } from '@lobechat/database/test-utils';
 import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { AsyncTaskModel } from '@/database/models/asyncTask';
+import { releaseFixture } from '@/server/services/__tests__/releaseFixture';
 
 import ArckepRoutes from '../../../../../packages/openapi/src/routes/arckep.route';
 import PluginsRoutes from '../../../../../packages/openapi/src/routes/plugins.route';
@@ -133,6 +142,7 @@ describe('REST своих подключений', () => {
 
       // шлюзу — заголовки п. 3.Б без темы
       expect(mockList).toHaveBeenCalledWith({
+        dispatchDeadline: expect.any(Number),
         headers: {
           'X-Arckep-User': '15',
           'X-Arckep-User-Mcp-Config': SEALED,
@@ -209,16 +219,19 @@ describe('REST своих подключений', () => {
     it('ошибка шлюза — его русский текст и статус, строка не пишется', async () => {
       for (const [message, status] of [
         ['Недостаточно средств на балансе', 402],
-        ['Сервер не ответил за 2 минуты', 504],
         ['Адрес внутренней сети запрещён', 400],
+        ['Сервер не ответил за 2 минуты', 504],
       ] as const) {
-        mockList.mockRejectedValueOnce(new UserMcpGatewayError(message, status));
+        mockList.mockRejectedValueOnce(new UserMcpGatewayError(message, status, status !== 504));
         const response = await call('POST', '/plugins/user-mcp', { body: body() });
         expect(response.status).toBe(status);
         const json = await response.json();
         expect(json.error).toBe(message);
         expect(json.success).toBe(false);
+        expect(await db.select().from(asyncTasks)).toHaveLength(status === 504 ? 1 : 0);
       }
+      expect((await call('POST', '/plugins/user-mcp', { body: body() })).status).toBe(409);
+      expect(mockList).toHaveBeenCalledTimes(3);
       expect(await rows()).toHaveLength(0);
     });
 
@@ -227,6 +240,86 @@ describe('REST своих подключений', () => {
       const response = await call('POST', '/plugins/user-mcp', { body: body() });
       expect(response.status).toBe(422);
       expect(await rows()).toHaveLength(0);
+      expect(await db.select().from(asyncTasks)).toHaveLength(0);
+    });
+
+    it('последнее место занято до шлюза и скрыто от пользователя, другой владелец не ждёт', async () => {
+      const gate = await releaseFixture();
+      const create = (kind: string, identifier = ID, user = 'u1') =>
+        call('POST', '/plugins/user-mcp', { body: body({ identifier, kind }), user });
+      const other = 'umcp-remote000000';
+      for (const phase of ['mcp-rights', 'sandbox-start']) {
+        await gate.close(phase);
+        expect((await create('github')).status).toBe(503);
+        expect(await db.select().from(asyncTasks)).toHaveLength(0);
+        await gate.open(phase);
+      }
+      const selected = ['umcp-000000000000'];
+      await db.insert(agents).values({ plugins: selected, userId: 'u1' });
+      await db.insert(userInstalledPlugins).values(
+        Array.from({ length: 9 }, (_, i) => ({
+          identifier: 'umcp-' + String(i).padStart(12, '0'),
+          type: 'customPlugin' as const,
+          userId: 'u1',
+        })),
+      );
+      const started = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<typeof tools>();
+      mockList.mockImplementationOnce(() => {
+        started.resolve();
+        return reply.promise;
+      });
+      const waiting = create('github');
+      await started.promise;
+      try {
+        const [marker] = await db.select().from(asyncTasks);
+        expect(marker).toMatchObject({ metadata: { identifier: ID }, status: null });
+        const tasks = new AsyncTaskModel(db, 'u1');
+        expect(await tasks.findById(marker.id)).toBeUndefined();
+        await tasks.delete(marker.id);
+        for (const path of ['/plugins', '/plugins/catalog']) {
+          const response = await call('GET', path);
+          expect(response.status).toBe(200);
+          expect(await response.text()).not.toContain(ID);
+        }
+        expect((await call('POST', '/plugins/user-mcp/' + ID + '/refresh')).status).toBe(404);
+        expect((await create('catalog', other)).status).toBe(409);
+        expect((await create('remote', other)).status).toBe(409);
+        expect((await create('github')).status).toBe(409);
+        expect((await create('remote', other, 'u2')).status).toBe(200);
+        expect(mockList).toHaveBeenCalledTimes(2);
+        await gate.close('mcp-rights');
+      } finally {
+        reply.resolve(tools);
+      }
+      expect((await waiting).status).toBe(200);
+      expect(await gate.active('mcp-rights')).toHaveLength(0);
+      await gate.open('mcp-rights');
+      expect((await create('catalog', other)).status).toBe(409);
+      expect(mockList).toHaveBeenCalledTimes(2);
+      expect(await rows()).toHaveLength(10);
+      expect(await db.select().from(asyncTasks)).toHaveLength(0);
+      expect((await create('github')).status).toBe(200);
+      expect(await rows()).toHaveLength(10);
+      expect(await db.select({ plugins: agents.plugins }).from(agents)).toEqual([
+        { plugins: selected },
+      ]);
+    });
+
+    it('истёкший резерв не позволяет позднему ответу перезаписать новое подключение', async () => {
+      const create = (sealed: string) =>
+        call('POST', '/plugins/user-mcp', { body: body({ kind: 'catalog', sealed }) });
+      mockList.mockImplementationOnce(async () => {
+        await db
+          .update(asyncTasks)
+          .set({ createdAt: new Date(0) })
+          .where(eq(asyncTasks.userId, 'u1'));
+        expect((await create(SEALED_B)).status).toBe(200);
+        return tools;
+      });
+      expect((await create(SEALED)).status).toBe(409);
+      expect((await rows())[0].customParams).toMatchObject({ arckepUserMcp: { sealed: SEALED_B } });
+      expect(mockList).toHaveBeenCalledTimes(2);
     });
 
     it('повтор с тем же идентификатором обновляет строку этого человека, чужую не трогает', async () => {
@@ -404,6 +497,31 @@ describe('REST своих подключений', () => {
         arckepUserMcp: { installVersion: 3 },
       });
       expect(await (await call('GET', '/plugins')).text()).not.toContain(SEALED);
+    });
+
+    it('не захватывает попытку во время паузы и выдаёт поздний результат без повторной установки', async () => {
+      const gate = await releaseFixture();
+      await gate.close('mcp-rights');
+      expect((await save()).status).toBe(503);
+      expect(await rows()).toHaveLength(0);
+      await gate.open('mcp-rights');
+      await save();
+      await gate.close();
+      expect((await install()).status).toBe(503);
+      expect(await get()).toMatchObject({ attempt_id: null, ready: false });
+      expect(gateway).not.toHaveBeenCalled();
+      expect(await gate.uncertain('mcp-rights')).toEqual([]);
+      await gate.open();
+      action.mockRejectedValueOnce(new Error('lost'));
+      expect((await install()).status).toBe(503);
+      expect(await gate.uncertain()).toHaveLength(1);
+      await gate.close();
+      await gate.close('mcp-rights');
+      result.mockImplementation(() => Response.json({ tools: [{ name: 'late' }] }));
+      expect(await get()).toMatchObject({ attempt_id: attempt, ready: true });
+      expect((await call('DELETE', '/plugins/' + ID)).status).toBe(503);
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(await gate.uncertain()).toHaveLength(1);
     });
 
     it('поздний список после 503 фиксируется через GET один раз, после утраты VM старый кэш не оживляет его', async () => {

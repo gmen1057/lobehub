@@ -31,6 +31,7 @@ import {
 import type { LobeChatDatabase } from '@/database/type';
 import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
 import { AgentService } from '@/server/services/agent';
+import { loadBuiltin } from '@/server/services/agent/builtinProvision';
 import { AgentDocumentsService } from '@/server/services/agentDocuments';
 import { translation } from '@/server/translation';
 
@@ -94,7 +95,12 @@ export class OnboardingService {
   getInboxAgentId = async (): Promise<string> => {
     if (this.cachedInboxAgentId) return this.cachedInboxAgentId;
 
-    const inboxAgent = await this.agentModel.getBuiltinAgent(BUILTIN_AGENT_SLUGS.inbox);
+    const inboxAgent = await loadBuiltin(
+      this.db,
+      this.userId,
+      this.agentModel,
+      BUILTIN_AGENT_SLUGS.inbox,
+    );
 
     if (!inboxAgent?.id) {
       throw new Error('Inbox agent not found');
@@ -258,7 +264,12 @@ export class OnboardingService {
     const missingFields: SaveUserQuestionField[] = [];
 
     // Agent identity fields — stored on inbox agent
-    const inboxAgent = await this.agentModel.getBuiltinAgent(BUILTIN_AGENT_SLUGS.inbox);
+    const inboxAgent = await loadBuiltin(
+      this.db,
+      this.userId,
+      this.agentModel,
+      BUILTIN_AGENT_SLUGS.inbox,
+    );
     if (!inboxAgent?.title?.trim()) missingFields.push('agentName');
     if (!inboxAgent?.avatar?.trim()) missingFields.push('agentEmoji');
 
@@ -351,8 +362,7 @@ export class OnboardingService {
     const topicId = state.activeTopicId;
     let currentUserMessageCount: number | undefined;
     let discoveryContext:
-      | { currentUserMessageCount: number; startUserMessageCount: number }
-      | undefined;
+      { currentUserMessageCount: number; startUserMessageCount: number } | undefined;
 
     // Build discovery context if we have a topic and are past agent_identity + user_identity
     if (topicId) {
@@ -486,7 +496,10 @@ export class OnboardingService {
         if (agentEmoji) agentPatch.avatar = agentEmoji;
 
         // Update both inbox and web-onboarding agents so the current conversation reflects the change
-        const webOnboardingAgent = await this.agentModel.getBuiltinAgent(
+        const webOnboardingAgent = await loadBuiltin(
+          this.db,
+          this.userId,
+          this.agentModel,
           BUILTIN_AGENT_SLUGS.webOnboarding,
         );
 

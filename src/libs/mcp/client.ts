@@ -10,6 +10,9 @@ import { type Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { type Progress } from '@modelcontextprotocol/sdk/types.js';
 import debug from 'debug';
 
+import { releaseTransition } from '@/server/services/releaseTransition';
+import { gatewayFetch, isTransitionGateway } from '@/server/services/transitionGateway';
+
 import {
   type MCPClientParams,
   type MCPError,
@@ -175,7 +178,7 @@ async function fetchWithoutStandaloneSse(url: string | URL, init?: RequestInit) 
     }
   }
 
-  return fetch(url, init);
+  return isTransitionGateway(url) ? gatewayFetch(url, init) : fetch(url, init);
 }
 
 export class MCPClient {
@@ -221,7 +224,12 @@ export class MCPClient {
 
         // Create StreamableHTTPClientTransport and pass headers
         this.transport = new StreamableHTTPClientTransport(new URL(params.url), {
-          fetch: params.disableStandaloneSse === true ? fetchWithoutStandaloneSse : undefined,
+          fetch:
+            params.disableStandaloneSse === true
+              ? fetchWithoutStandaloneSse
+              : isTransitionGateway(params.url)
+                ? (url, init) => gatewayFetch(url, init)
+                : undefined,
           requestInit: { headers },
         });
 
@@ -346,6 +354,12 @@ export class MCPClient {
     } catch (e) {
       console.error('Listed tools error: %O', e);
 
+      if (
+        this.params.type === 'http' &&
+        isTransitionGateway(this.params.url) &&
+        (await releaseTransition.installed())
+      )
+        throw e;
       if ((e as Error).message.includes('No valid session ID provided')) {
         throw new Error('NoValidSessionId', { cause: e });
       }

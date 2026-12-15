@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as ContextEngineering from '@/server/modules/Mecha/ContextEngineering';
 import { createTraceOptions, initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
+import { releaseFixture } from '@/server/services/__tests__/releaseFixture';
 
 import {
   createRuntimeExecutors,
@@ -2848,52 +2849,59 @@ describe('RuntimeExecutors', () => {
       expect(payload.parentMessageId).toBeUndefined();
     });
 
-    it('should retry tool execution when kind is retry and eventually succeed', async () => {
-      mockToolExecutionService.executeTool
-        .mockResolvedValueOnce({
+    it.each([false, true])(
+      'should retry a transient failure only outside a gateway attempt (gateway=%s)',
+      async (gateway) => {
+        const fixture = gateway ? await releaseFixture() : undefined;
+        const timeout = async () => ({
           content: 'timeout-1',
           error: { kind: 'retry', message: 'timeout' },
           executionTime: 50,
           state: {},
           success: false,
-        })
-        .mockResolvedValueOnce({
-          content: 'timeout-2',
-          error: { kind: 'retry', message: 'timeout' },
-          executionTime: 50,
-          state: {},
-          success: false,
-        })
-        .mockResolvedValueOnce({
-          content: 'Tool result success',
-          error: null,
-          executionTime: 80,
-          state: {},
-          success: true,
         });
+        mockToolExecutionService.executeTool
+          .mockImplementationOnce(() =>
+            fixture ? fixture.gate.run('sandbox-start', timeout) : timeout(),
+          )
+          .mockResolvedValueOnce({
+            content: 'timeout-2',
+            error: { kind: 'retry', message: 'timeout' },
+            executionTime: 50,
+            state: {},
+            success: false,
+          })
+          .mockResolvedValueOnce({
+            content: 'Tool result success',
+            error: null,
+            executionTime: 80,
+            state: {},
+            success: true,
+          });
 
-      const executors = createRuntimeExecutors(ctx);
-      const state = createMockState();
+        const executors = createRuntimeExecutors(ctx);
+        const state = createMockState();
 
-      const instruction = {
-        payload: {
-          parentMessageId: 'assistant-msg-123',
-          toolCalling: {
-            apiName: 'search',
-            arguments: '{}',
-            id: 'tool-call-retry-1',
-            identifier: 'web-search',
-            type: 'default' as const,
+        const instruction = {
+          payload: {
+            parentMessageId: 'assistant-msg-123',
+            toolCalling: {
+              apiName: 'search',
+              arguments: '{}',
+              id: 'tool-call-retry-1',
+              identifier: 'web-search',
+              type: 'default' as const,
+            },
           },
-        },
-        type: 'call_tool' as const,
-      };
+          type: 'call_tool' as const,
+        };
 
-      const result = await executors.call_tool!(instruction, state);
+        const result = await executors.call_tool!(instruction, state);
 
-      expect(mockToolExecutionService.executeTool).toHaveBeenCalledTimes(3);
-      expect((result.nextContext!.payload as any).isSuccess).toBe(true);
-    });
+        expect(mockToolExecutionService.executeTool).toHaveBeenCalledTimes(gateway ? 1 : 3);
+        expect((result.nextContext!.payload as any).isSuccess).toBe(!gateway);
+      },
+    );
 
     // arckep (19.10.2026): инструмент сверки с макетом находит текст хода и модель по сообщению ассистента,
     // которое вызвало инструмент, — оно приходит в контексте выполнения

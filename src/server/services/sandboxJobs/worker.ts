@@ -7,6 +7,8 @@ import type {
 } from '@/database/schemas';
 import { SandboxJobModel } from '@/database/server/models/sandboxJob';
 import type { LobeChatDatabase } from '@/database/type';
+import { releaseTransition } from '@/server/services/releaseTransition';
+import { gatewayFetch } from '@/server/services/transitionGateway';
 
 import { writeChildToolMessage } from './continuation';
 import { isEngineSlotDraining } from './slotState';
@@ -363,11 +365,15 @@ export class SandboxJobWorker {
   }
 
   async pickAndExecute(): Promise<SandboxJobSelectItem | null> {
-    const job = await this.claimNextJob();
-    if (!job) return null;
-
-    await this.executeJob(job);
-    return job;
+    return releaseTransition.optional(
+      'sandbox-start',
+      async () => {
+        const job = await this.claimNextJob();
+        if (job) await this.executeJob(job);
+        return job;
+      },
+      async () => null,
+    );
   }
 
   /**
@@ -428,7 +434,7 @@ export class SandboxJobWorker {
         job.topicId,
       );
 
-      const response = await fetch(E2B_GATEWAY_URL, {
+      const response = await gatewayFetch(E2B_GATEWAY_URL, {
         body: JSON.stringify({
           id: Date.now(),
           jsonrpc: '2.0',
@@ -554,6 +560,8 @@ export class SandboxJobWorker {
   }
 
   async recoverStaleJobsAcrossUsers(): Promise<number> {
+    // An expired heartbeat does not prove the previous call failed before sending.
+    if (await releaseTransition.installed()) return 0;
     const recovered = await this.getSystemModel().recoverStaleJobs(DEFAULT_LOCK_TTL_SEC);
 
     if (recovered.length > 0) {
@@ -594,19 +602,26 @@ export class SandboxJobWorker {
   }
 
   private async scheduleNextJob(): Promise<boolean> {
-    const job = await this.claimNextJob();
-    if (!job) return false;
+    return releaseTransition.optional(
+      'sandbox-start',
+      async () => {
+        const job = await this.claimNextJob();
+        if (!job) return false;
 
-    const execution = this.executeJob(job)
-      .catch((error) => {
-        console.error('[SandboxJobWorker] execution failed:', error);
-      })
-      .finally(() => {
-        this.inFlightExecutions.delete(execution);
-      });
+        const execution = releaseTransition
+          .run('sandbox-start', () => this.executeJob(job))
+          .catch((error) => {
+            console.error('[SandboxJobWorker] execution failed:', error);
+          })
+          .finally(() => {
+            this.inFlightExecutions.delete(execution);
+          });
 
-    this.inFlightExecutions.add(execution);
-    return true;
+        this.inFlightExecutions.add(execution);
+        return true;
+      },
+      async () => false,
+    );
   }
 }
 

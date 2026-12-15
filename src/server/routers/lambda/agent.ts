@@ -1,6 +1,7 @@
 import { DEFAULT_AGENT_CONFIG, INBOX_SESSION_ID } from '@lobechat/const';
 import { type KnowledgeItem } from '@lobechat/types';
 import { KnowledgeType } from '@lobechat/types';
+import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
 import { AgentModel } from '@/database/models/agent';
@@ -13,6 +14,14 @@ import { insertAgentSchema } from '@/database/schemas';
 import { authedProcedure, router } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { AgentService } from '@/server/services/agent';
+import { releaseTransition, TransitionClosed } from '@/server/services/releaseTransition';
+
+// Decide from the parsed input, including direct server callers of this router.
+function writeRights<T>(write: () => Promise<T>) {
+  return releaseTransition.optional('mcp-rights', write, async () => {
+    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: new TransitionClosed().message });
+  });
+}
 
 const agentProcedure = authedProcedure.use(serverDatabase).use(async (opts) => {
   const { ctx } = opts;
@@ -211,7 +220,7 @@ export const agentRouter = router({
           const user = await UserModel.findById(ctx.serverDB, ctx.userId);
           if (!user) return DEFAULT_AGENT_CONFIG;
 
-          const res = await ctx.agentService.createInbox();
+          const res = await writeRights(() => ctx.agentService.createInbox());
           console.info('create inbox session', res);
         }
       }
@@ -350,7 +359,8 @@ export const agentRouter = router({
     )
     .mutation(async ({ input, ctx }) => {
       // Use AgentService to update and return the updated agent data
-      return ctx.agentService.updateAgentConfig(input.agentId, input.value);
+      const update = () => ctx.agentService.updateAgentConfig(input.agentId, input.value);
+      return input.value.plugins === undefined ? update() : writeRights(update);
     }),
 
   /**

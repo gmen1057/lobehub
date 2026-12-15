@@ -4,8 +4,10 @@ import { AsyncTaskError, AsyncTaskErrorType, AsyncTaskStatus } from '@lobechat/t
 import { and, eq, inArray, lt, or, sql } from 'drizzle-orm';
 
 import type { AsyncTaskSelectItem, NewAsyncTaskItem } from '../schemas';
-import { asyncTasks } from '../schemas';
+import { asyncTasks, MCP_LIST_RESERVATION } from '../schemas';
 import type { LobeChatDatabase } from '../type';
+
+const visibleTask = () => sql`${asyncTasks.type} IS DISTINCT FROM ${MCP_LIST_RESERVATION}`;
 
 export class AsyncTaskModel {
   private userId: string;
@@ -30,11 +32,11 @@ export class AsyncTaskModel {
   delete = async (id: string) => {
     return this.db
       .delete(asyncTasks)
-      .where(and(eq(asyncTasks.id, id), eq(asyncTasks.userId, this.userId)));
+      .where(and(eq(asyncTasks.id, id), eq(asyncTasks.userId, this.userId), visibleTask()));
   };
 
   findById = async (id: string) => {
-    return this.db.query.asyncTasks.findFirst({ where: and(eq(asyncTasks.id, id)) });
+    return this.db.query.asyncTasks.findFirst({ where: and(eq(asyncTasks.id, id), visibleTask()) });
   };
 
   static findByInferenceId = async (db: LobeChatDatabase, inferenceId: string) => {
@@ -47,7 +49,7 @@ export class AsyncTaskModel {
     return this.db
       .update(asyncTasks)
       .set({ ...value, updatedAt: new Date() })
-      .where(and(eq(asyncTasks.id, taskId)));
+      .where(and(eq(asyncTasks.id, taskId), visibleTask()));
   }
 
   findActiveByType = async (type: AsyncTaskType) => {
@@ -91,7 +93,7 @@ export class AsyncTaskModel {
         `,
         updatedAt: new Date(),
       })
-      .where(and(eq(asyncTasks.id, taskId), eq(asyncTasks.userId, this.userId)))
+      .where(and(eq(asyncTasks.id, taskId), eq(asyncTasks.userId, this.userId), visibleTask()))
       .returning({ metadata: asyncTasks.metadata, status: asyncTasks.status });
 
     return result[0];
@@ -103,7 +105,7 @@ export class AsyncTaskModel {
     if (taskIds.length > 0) {
       await this.checkTimeoutTasks(taskIds);
       chunkTasks = await this.db.query.asyncTasks.findMany({
-        where: and(inArray(asyncTasks.id, taskIds), eq(asyncTasks.type, type)),
+        where: and(inArray(asyncTasks.id, taskIds), eq(asyncTasks.type, type), visibleTask()),
       });
     }
 

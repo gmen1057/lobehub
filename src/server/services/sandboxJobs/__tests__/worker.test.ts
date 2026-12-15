@@ -7,6 +7,7 @@ import type { NewSandboxJob } from '@/database/schemas';
 import { sandboxJobs, topics, users } from '@/database/schemas';
 import { SandboxJobModel } from '@/database/server/models/sandboxJob';
 import type { LobeChatDatabase } from '@/database/type';
+import { releaseFixture } from '@/server/services/__tests__/releaseFixture';
 
 import { getSandboxJobWorker, SandboxJobWorker } from '../worker';
 
@@ -129,6 +130,39 @@ afterEach(async () => {
 });
 
 describe('SandboxJobWorker', () => {
+  it('leaves new jobs queued during maintenance and completes a previously claimed job exactly once', async () => {
+    const gate = await releaseFixture();
+    const worker = new SandboxJobWorker(serverDB, 1);
+    const job = await createJob();
+    const deferred = Promise.withResolvers<void>();
+    const send = vi.fn(async (_: unknown, init: RequestInit) => {
+      await deferred.promise;
+      const { id } = JSON.parse(String(init.body));
+      return jsonResponse({ id, jsonrpc: '2.0', result: { content: [{ text: 'done' }] } });
+    });
+    vi.stubGlobal('fetch', send);
+    await gate.close();
+    expect(await worker.pickAndExecute()).toBeNull();
+    expect((await findJob(job.id)).state).toBe('queued');
+    await gate.open();
+    await worker.start();
+    try {
+      await waitFor(async () => expect(send).toHaveBeenCalledTimes(1));
+      await gate.close();
+      const next = await createJob();
+      expect(await gate.active()).toHaveLength(1);
+      expect(await worker.pickAndExecute()).toBeNull();
+      deferred.resolve();
+      await waitFor(async () => expect((await findJob(job.id)).state).toBe('success'));
+      await waitFor(async () => expect(await gate.active()).toEqual([]));
+      expect((await findJob(next.id)).state).toBe('queued');
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(await gate.uncertain()).toEqual([]);
+    } finally {
+      deferred.resolve();
+      await worker.stop();
+    }
+  });
   it('tickLoop picks queued jobs and processes them sequentially', async () => {
     await createJob({ toolCallId: 'tool_call_tick_loop_1' });
     await createJob({ toolCallId: 'tool_call_tick_loop_2' });

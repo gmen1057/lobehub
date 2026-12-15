@@ -6,6 +6,7 @@ import { getAllScopePermissions, getScopePermissions } from '@/utils/rbac';
 import { AgentController } from '../controllers/agent.controller';
 import { ArckepController } from '../controllers/arckep.controller';
 import { requireAuth } from '../middleware/auth';
+import { mcpWrite } from '../middleware/mcpWrite';
 import { requireAnyPermission } from '../middleware/permission-check';
 import { PaginationQuerySchema } from '../types';
 import {
@@ -52,7 +53,7 @@ AgentRoutes.post(
   zValidator('json', CreateAgentRequestSchema),
   async (c) => {
     const controller = new AgentController();
-    return await controller.createAgent(c);
+    return mcpWrite(c, () => controller.createAgent(c));
   },
 );
 
@@ -141,7 +142,7 @@ AgentRoutes.patch(
   ),
   zValidator('param', AgentIdParamSchema),
   zValidator('json', UpdateAgentPluginsRequestSchema),
-  async (c) => new AgentController().updateAgentPlugins(c),
+  async (c) => mcpWrite(c, () => new AgentController().updateAgentPlugins(c)),
 );
 
 /**
@@ -160,7 +161,9 @@ AgentRoutes.patch(
   zValidator('json', UpdateAgentRequestSchema),
   async (c) => {
     const controller = new AgentController();
-    return await controller.updateAgent(c);
+    return c.req.valid('json').plugins === undefined
+      ? controller.updateAgent(c)
+      : mcpWrite(c, () => controller.updateAgent(c));
   },
 );
 
@@ -179,7 +182,7 @@ AgentRoutes.delete(
   zValidator('param', AgentIdParamSchema),
   async (c) => {
     const controller = new AgentController();
-    return await controller.deleteAgent(c);
+    return mcpWrite(c, () => controller.deleteAgent(c));
   },
 );
 

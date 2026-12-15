@@ -5,18 +5,26 @@ import { DataImporterRepos } from '@/database/repositories/dataImporter';
 import { authedProcedure, router } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { FileService } from '@/server/services/file';
+import { releaseTransition } from '@/server/services/releaseTransition';
 import { type ImportPgDataStructure } from '@/types/export';
 import { type ImporterEntryData, type ImportResultData } from '@/types/importer';
 
 const importProcedure = authedProcedure.use(serverDatabase).use(async (opts) => {
   const { ctx } = opts;
 
-  return opts.next({
+  const result = await opts.next({
     ctx: {
       dataImporterService: new DataImporterRepos(ctx.serverDB, ctx.userId),
       fileService: new FileService(ctx.serverDB, ctx.userId),
     },
   });
+  // The repository can report a failed transaction or a partial batch as data.
+  if (result.ok) {
+    const data = result.data as ImportResultData;
+    if (!data.success || Object.values(data.results).some((table) => table?.errors > 0))
+      releaseTransition.uncertainWrite();
+  }
+  return result;
 });
 
 export const importerRouter = router({

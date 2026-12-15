@@ -8,6 +8,7 @@ import { UserModel } from '@/database/models/user';
 import type * as RedisModule from '@/libs/redis';
 import { initializeRedisWithPrefix, isRedisEnabled, RedisKeys } from '@/libs/redis';
 import { parseAgentConfig } from '@/server/globalConfig/parseDefaultAgent';
+import { releaseFixture } from '@/server/services/__tests__/releaseFixture';
 
 import { defaultInboxPlugins } from './inboxPlugins';
 import { AgentService } from './index';
@@ -126,6 +127,25 @@ describe('AgentService', () => {
   });
 
   describe('getBuiltinAgent', () => {
+    it('reads a stored builtin without triggering migration or creation while closed', async () => {
+      const gate = await releaseFixture();
+      await gate.close('mcp-rights');
+      const getBuiltinAgent = vi.fn();
+      vi.mocked(AgentModel).mockImplementation(
+        () => ({ getBuiltinAgent }) as unknown as AgentModel,
+      );
+      const findFirst = vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce({ id: 'stored', slug: 'inbox', plugins: ['one'] });
+      const reader = new AgentService({ ...mockDb, query: { agents: { findFirst } } }, mockUserId);
+      await expect(reader.getBuiltinAgent('inbox')).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
+      expect(await reader.getBuiltinAgent('inbox')).toMatchObject({ plugins: ['one'] });
+      expect(getBuiltinAgent).not.toHaveBeenCalled();
+    });
+
     it('should return null if agent does not exist', async () => {
       const mockAgentModel = {
         getBuiltinAgent: vi.fn().mockResolvedValue(null),

@@ -20,6 +20,8 @@ import {
   type StdioMCPParams,
 } from '@/libs/mcp';
 import { MCPClient } from '@/libs/mcp';
+import { releaseTransition } from '@/server/services/releaseTransition';
+import { isTransitionGateway } from '@/server/services/transitionGateway';
 
 import { type ProcessContentBlocksFn } from './contentProcessor';
 import { contentBlocksToString } from './contentProcessor';
@@ -100,10 +102,20 @@ export class MCPService {
     return safe as Omit<T, 'env'>;
   };
 
+  private withGateway<T>(params: MCPClientParams, work: () => Promise<T>) {
+    return params.type === 'http' && isTransitionGateway(params.url)
+      ? releaseTransition.run('sandbox-start', work)
+      : work();
+  }
+
   // --- MCP Interaction ---
 
   // listTools now accepts MCPClientParams
   async listTools(params: MCPClientParams): Promise<LobeChatPluginApi[]> {
+    return this.withGateway(params, () => this.listAdmitted(params));
+  }
+
+  private async listAdmitted(params: MCPClientParams): Promise<LobeChatPluginApi[]> {
     const loggableParams = this.sanitizeForLogging(params);
 
     return retry(
@@ -142,12 +154,16 @@ export class MCPService {
           throw error; // Rethrow to trigger retry
         }
       },
-      { maxRetryTime: 1000, minTimeout: 100, retries: 3 },
+      { maxRetryTime: 1000, minTimeout: 100, retries: releaseTransition.inGateway() ? 0 : 3 },
     );
   }
 
   // listTools now accepts MCPClientParams
   async listRawTools(params: MCPClientParams): Promise<McpTool[]> {
+    return this.withGateway(params, () => this.listRawAdmitted(params));
+  }
+
+  private async listRawAdmitted(params: MCPClientParams): Promise<McpTool[]> {
     const client = await this.getClient(params); // Get client using params
     const loggableParams = this.sanitizeForLogging(params);
     log(`Listing tools using client for params: %O`, loggableParams);
@@ -228,6 +244,10 @@ export class MCPService {
     processContentBlocks?: ProcessContentBlocksFn;
     toolName: string;
   }): Promise<any> {
+    return this.withGateway(options.clientParams, () => this.callAdmitted(options));
+  }
+
+  private async callAdmitted(options: Parameters<MCPService['callTool']>[0]) {
     const {
       clientParams,
       toolName,

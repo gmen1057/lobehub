@@ -20,6 +20,8 @@ import {
   contentBlocksToString,
   processContentBlocks,
 } from '@/server/services/mcp/contentProcessor';
+import { releaseTransition, TransitionClosed } from '@/server/services/releaseTransition';
+import { gatewayFetch } from '@/server/services/transitionGateway';
 
 import { scheduleToolCallReport } from './_helpers';
 
@@ -238,7 +240,7 @@ const execInSandboxHandler = async ({
     }
 
     // Use topicId as session_id so sandbox persists for file export
-    const response = await fetch(E2B_GATEWAY_URL, {
+    const response = await gatewayFetch(E2B_GATEWAY_URL, {
       body: JSON.stringify({
         id: Date.now(),
         jsonrpc: '2.0',
@@ -438,7 +440,16 @@ export const marketRouter = router({
         });
       }
 
-      const job = await ctx.sandboxJobModel.create(input);
+      const job = await releaseTransition.optional(
+        'sandbox-start',
+        () => ctx.sandboxJobModel.create(input),
+        async () => {
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: new TransitionClosed().message,
+          });
+        },
+      );
 
       return { jobId: job.id, state: job.state };
     }),
@@ -776,7 +787,7 @@ export const marketRouter = router({
 
       try {
         // Step 1: Read file from the SAME sandbox session (topicId) via read_file tool
-        const e2bResponse = await fetch(E2B_GATEWAY_URL, {
+        const e2bResponse = await gatewayFetch(E2B_GATEWAY_URL, {
           body: JSON.stringify({
             id: Date.now(),
             jsonrpc: '2.0',

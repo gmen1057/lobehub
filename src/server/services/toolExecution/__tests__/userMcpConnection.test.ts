@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { releaseFixture } from '@/server/services/__tests__/releaseFixture';
+
 import { ToolExecutionService } from '../index';
 
 /**
@@ -247,6 +249,22 @@ describe('executeTool: свои подключения и защита MCP-кл�
       );
       expect(result.success).toBe(false);
       expect(mockFindById).not.toHaveBeenCalled();
+      expect(mockMark).not.toHaveBeenCalled();
+      expect(callTool).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['bot', 'cron', 'chat'] as const)(
+    'закрывает шлюз до побочных эффектов для %s',
+    async (trigger) => {
+      const gate = await releaseFixture();
+      await gate.close();
+      const http = { type: 'http', url: GATEWAY };
+      for (const id of [UMCP, 'mcp-arckep-e2b-sandbox', 'mcp-arckep-github']) {
+        const result = await run(id, http, context({ trigger }));
+        expect(result.success).toBe(false);
+        expect(result.content).toContain('Обслуживание');
+      }
       expect(mockMark).not.toHaveBeenCalled();
       expect(callTool).not.toHaveBeenCalled();
     },

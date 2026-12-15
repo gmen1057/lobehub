@@ -16,6 +16,7 @@ import {
 import {
   draftMeta,
   isolated,
+  listForCreation,
   readyToolNames,
   saveListedUserMcp,
   storedMcp,
@@ -389,18 +390,9 @@ export class PluginService {
     ) {
       throw new UserMcpGatewayError('Состояние подключения изменилось', 409);
     }
-    const tools = await listUserMcpTools({
-      headers: buildUserMcpHeaders({
-        arckepUserId: input.arckepUserId,
-        identifier: input.identifier,
-        sealed: input.sealed,
-      }),
-    });
-    if (tools.length === 0) {
-      throw new UserMcpGatewayError('Сервер не отдал ни одного подходящего инструмента', 422);
-    }
+    const { tools, reservation } = await listForCreation(this.db, this.userId, input, existing);
     const url = getUserMcpGatewayUrl();
-    const row = await saveListedUserMcp(this.db, this.userId, existing, {
+    const row = await saveListedUserMcp(this.db, this.userId, existing, reservation, {
       customParams: {
         arckepUserMcp: { display: input.display, kind: input.kind, sealed: input.sealed },
         mcp: { type: 'http', url },

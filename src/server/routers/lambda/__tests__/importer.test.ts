@@ -1,6 +1,8 @@
 import { TRPCError } from '@trpc/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { router } from '@/libs/trpc/lambda';
+import { releaseFixture } from '@/server/services/__tests__/releaseFixture';
 import { type ImportResultData } from '@/types/importer';
 
 import { importerRouter } from '../importer';
@@ -9,6 +11,8 @@ const mockGetFileContent = vi.fn();
 const mockDeleteFile = vi.fn();
 const mockImportData = vi.fn();
 const mockImportPgData = vi.fn();
+
+vi.mock('@/database/core/db-adaptor', () => ({ getServerDB: async () => ({}) }));
 
 vi.mock('@/database/repositories/dataImporter', () => ({
   DataImporterRepos: vi.fn().mockImplementation(() => ({
@@ -64,6 +68,26 @@ describe('importerRouter', () => {
     userId: 'user-1',
     serverDB: {} as any,
   };
+
+  it('pauses all mounted imports before reading or writing and preserves a partial outcome', async () => {
+    const gate = await releaseFixture();
+    const caller = router({ importer: importerRouter }).createCaller(ctx).importer;
+    await gate.close('mcp-rights');
+    const closed = { code: 'SERVICE_UNAVAILABLE' };
+    await expect(caller.importByFile({ pathname: 'test.json' })).rejects.toMatchObject(closed);
+    await expect(caller.importByPost({ data: { version: 1 } })).rejects.toMatchObject(closed);
+    await expect(caller.importPgByPost(mockPgData)).rejects.toMatchObject(closed);
+    for (const op of [mockGetFileContent, mockDeleteFile, mockImportData, mockImportPgData])
+      expect(op).not.toHaveBeenCalled();
+    expect(await gate.uncertain('mcp-rights')).toEqual([]);
+    await gate.open('mcp-rights');
+    mockImportPgData.mockResolvedValueOnce({ success: true, results: { agents: { errors: 1 } } });
+    await caller.importPgByPost(mockPgData);
+    mockImportData.mockResolvedValueOnce(mockImportErrorResult);
+    await caller.importByPost({ data: { version: 1 } });
+    expect(await gate.active('mcp-rights')).toEqual([]);
+    expect(await gate.uncertain('mcp-rights')).toHaveLength(2);
+  });
 
   describe('importByFile', () => {
     it('should successfully import file data', async () => {

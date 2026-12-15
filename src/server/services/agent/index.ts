@@ -19,6 +19,7 @@ import {
 } from '@/libs/redis';
 import { getServerDefaultAgentConfig } from '@/server/globalConfig';
 
+import { loadBuiltin } from './builtinProvision';
 import { defaultInboxPlugins } from './inboxPlugins';
 import { type UpdateAgentResult } from './type';
 
@@ -79,7 +80,7 @@ export class AgentService {
   async getBuiltinAgent(slug: string) {
     // Fetch agent and defaultAgentConfig in parallel
     const [agent, defaultAgentConfig] = await Promise.all([
-      this.agentModel.getBuiltinAgent(slug),
+      loadBuiltin(this.db, this.userId, this.agentModel, slug),
       this.userModel.getUserSettingsDefaultAgentConfig(),
     ]);
 

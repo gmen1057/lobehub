@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { ArckepController } from '../controllers/arckep.controller';
 import { requireAuth } from '../middleware';
+import { mcpWrite } from '../middleware/mcpWrite';
 
 /**
  * arckep (план chat-next-redesign, E2): подключения пользователя (MCP-коннекторы) по REST.
@@ -76,7 +77,7 @@ PluginsRoutes.get('/catalog', requireAuth, async (c) => {
 // POST /api/v1/plugins/user-mcp — своё подключение человека (только служебный вход студии)
 PluginsRoutes.post('/user-mcp', requireAuth, zValidator('json', UserMcpCreateSchema), async (c) => {
   const controller = new ArckepController();
-  return await controller.createUserMcp(c);
+  return mcpWrite(c, () => controller.createUserMcp(c));
 });
 
 PluginsRoutes.post(
@@ -85,7 +86,7 @@ PluginsRoutes.post(
   zValidator('json', draftRequest, (result, c) => {
     if (!result.success) return c.json({ error: 'Invalid MCP draft', success: false }, 400);
   }),
-  (c) => new ArckepController().userMcpInstallation(c, 'draft'),
+  (c) => mcpWrite(c, () => new ArckepController().userMcpInstallation(c, 'draft')),
 );
 
 PluginsRoutes.get(
@@ -102,7 +103,7 @@ PluginsRoutes.post(
   zValidator('json', installationRequest, (result, c) => {
     if (!result.success) return c.json({ error: 'Invalid MCP attempt', success: false }, 400);
   }),
-  (c) => new ArckepController().userMcpInstallation(c, 'install'),
+  (c) => mcpWrite(c, () => new ArckepController().userMcpInstallation(c, 'install')),
 );
 
 // POST /api/v1/plugins/user-mcp/:identifier/refresh — перечитать tools/list своего подключения
@@ -112,7 +113,7 @@ PluginsRoutes.post(
   zValidator('param', UserMcpIdentifierSchema),
   async (c) => {
     const controller = new ArckepController();
-    return await controller.refreshUserMcp(c);
+    return mcpWrite(c, () => controller.refreshUserMcp(c));
   },
 );
 
@@ -123,7 +124,7 @@ PluginsRoutes.post(
   zValidator('param', PluginIdentifierSchema),
   async (c) => {
     const controller = new ArckepController();
-    return await controller.installPlugin(c);
+    return mcpWrite(c, () => controller.installPlugin(c));
   },
 );
 
@@ -146,7 +147,7 @@ PluginsRoutes.patch(
   zValidator('json', PluginSettingsSchema),
   async (c) => {
     const controller = new ArckepController();
-    return await controller.updatePluginSettings(c);
+    return mcpWrite(c, () => controller.updatePluginSettings(c));
   },
 );
 
@@ -157,7 +158,7 @@ PluginsRoutes.delete(
   zValidator('param', PluginIdentifierSchema),
   async (c) => {
     const controller = new ArckepController();
-    return await controller.uninstallPlugin(c);
+    return mcpWrite(c, () => controller.uninstallPlugin(c));
   },
 );
 

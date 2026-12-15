@@ -21,6 +21,9 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/opt/lobechat-next-%i/.next/cache /var/log/image-studio-lobechat-next.log
+# Optional maintenance window. The operator owns state and the parent directories.
+ReadWritePaths=-/run/arckep/transition/mcp-rights/active -/run/arckep/transition/mcp-rights/uncertain
+ReadWritePaths=-/run/arckep/transition/sandbox-start/active -/run/arckep/transition/sandbox-start/uncertain
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
