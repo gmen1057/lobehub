@@ -17,6 +17,7 @@ import {
   draftMeta,
   isolated,
   readyToolNames,
+  saveListedUserMcp,
   storedMcp,
 } from '@/server/services/userMcp/installation';
 import { installEnabled } from '@/server/services/userMcp/installGateway';
@@ -399,7 +400,7 @@ export class PluginService {
       throw new UserMcpGatewayError('Сервер не отдал ни одного подходящего инструмента', 422);
     }
     const url = getUserMcpGatewayUrl();
-    const row = await this.pluginModel.create({
+    const row = await saveListedUserMcp(this.db, this.userId, existing, {
       customParams: {
         arckepUserMcp: { display: input.display, kind: input.kind, sealed: input.sealed },
         mcp: { type: 'http', url },

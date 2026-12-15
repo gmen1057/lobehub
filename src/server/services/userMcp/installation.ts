@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 
 import { and, eq, isNull, like } from 'drizzle-orm';
 
-import type { InstalledPluginItem } from '@/database/schemas';
+import type { InstalledPluginItem, NewInstalledPlugin } from '@/database/schemas';
 import { userInstalledPlugins as plugins, users } from '@/database/schemas';
-import type { LobeChatDatabase } from '@/database/type';
+import type { LobeChatDatabase, Transaction } from '@/database/type';
 
 import type { UserMcpTool } from './gateway';
 import {
@@ -92,6 +92,59 @@ const status = (row: InstalledPluginItem) => {
   };
 };
 
+// Drafts and already listed connections compete for the same ten slots.
+// Only take the owner lock after any gateway work has finished.
+const lockConnectionSlot = async (tx: Transaction, userId: string, identifier: string) => {
+  const [owner] = await tx
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.id, userId))
+    .for('update');
+  if (!owner) throw missing();
+  const own = await tx
+    .select({ identifier: plugins.identifier })
+    .from(plugins)
+    .where(and(eq(plugins.userId, userId), like(plugins.identifier, 'umcp-%')));
+  if (own.some((row) => row.identifier === identifier)) return true;
+  if (own.length >= CONNECTION_LIMIT)
+    throw new UserMcpGatewayError('Достигнут предел подключений', 409);
+  return false;
+};
+
+export const saveListedUserMcp = async (
+  db: LobeChatDatabase,
+  userId: string,
+  previous: InstalledPluginItem | undefined,
+  params: Pick<
+    NewInstalledPlugin,
+    'customParams' | 'identifier' | 'manifest' | 'settings' | 'source' | 'type'
+  >,
+) =>
+  db.transaction(async (tx) => {
+    const exists = await lockConnectionSlot(tx, userId, params.identifier);
+    if (exists !== !!previous) throw conflict();
+    // A delayed HTTPS response must never upsert over a newly saved draft.
+    const [row] = previous
+      ? await tx
+          .update(plugins)
+          .set(params)
+          .where(
+            and(
+              eq(plugins.userId, userId),
+              eq(plugins.identifier, params.identifier),
+              eq(plugins.customParams, previous.customParams!),
+            ),
+          )
+          .returning()
+      : await tx
+          .insert(plugins)
+          .values({ ...params, userId })
+          .onConflictDoNothing()
+          .returning();
+    if (!row) throw conflict();
+    return row;
+  });
+
 export const saveDraft = async (
   db: LobeChatDatabase,
   userId: string,
@@ -110,13 +163,7 @@ export const saveDraft = async (
     title,
   };
   return db.transaction(async (tx) => {
-    // Serialize the limit and insert for this owner, without touching the agent rows.
-    await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
-    const own = await tx
-      .select({ identifier: plugins.identifier })
-      .from(plugins)
-      .where(and(eq(plugins.userId, userId), like(plugins.identifier, 'umcp-%')));
-    if (own.some((row) => row.identifier === identifier)) {
+    if (await lockConnectionSlot(tx, userId, identifier)) {
       const [existing] = await tx
         .select()
         .from(plugins)
@@ -128,8 +175,6 @@ export const saveDraft = async (
         throw conflict();
       return existing;
     }
-    if (own.length >= CONNECTION_LIMIT)
-      throw new UserMcpGatewayError('Достигнут предел подключений', 409);
     const [row] = await tx
       .insert(plugins)
       .values({

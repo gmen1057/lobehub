@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 
 import type { LobeChatDatabase } from '@lobechat/database';
-import { topics, userInstalledPlugins, users } from '@lobechat/database/schemas';
+import { agents, topics, userInstalledPlugins, users } from '@lobechat/database/schemas';
 import { getTestDB } from '@lobechat/database/test-utils';
 import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -448,6 +448,65 @@ describe('REST своих подключений', () => {
       const responses = await Promise.all([request(9), request(10)]);
       expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
       expect(await rows()).toHaveLength(10);
+      expect(gateway).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['другой идентификатор', 'umcp-remote000001', 'Достигнут предел подключений'],
+      ['тот же идентификатор', ID, 'Состояние подключения изменилось'],
+    ])('HTTPS и черновик при девяти подключениях, %s', async (_, identifier, error) => {
+      const ready = 'umcp-remote000000';
+      const remote = (id: string) =>
+        call('POST', '/plugins/user-mcp', { body: body({ identifier: id, sealed: SEALED_B }) });
+      expect((await remote(ready)).status).toBe(200);
+      await db.insert(agents).values({ plugins: [ready], userId: 'u1' });
+      for (let i = 0; i < 8; i++) {
+        expect(
+          (await save({ ...draft, identifier: 'umcp-' + String(i).padStart(12, '0') })).status,
+        ).toBe(200);
+      }
+      expect(await rows()).toHaveLength(9);
+
+      // Finish a competing draft while the HTTPS list is still in flight.
+      const started = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<typeof tools>();
+      mockList.mockImplementationOnce(() => {
+        started.resolve();
+        return reply.promise;
+      });
+      const waiting = remote(identifier);
+      await started.promise;
+      const saved = await save();
+      reply.resolve(tools);
+      const lost = await waiting;
+      expect(saved.status).toBe(200);
+      const mine = await rows();
+      expect.soft(mine.length).toBe(10);
+      expect.soft(mine.find((row) => row.identifier === ID)).toMatchObject({
+        customParams: { arckepUserMcp: { installVersion: 3, kind: 'github', sealed: SEALED } },
+        manifest: null,
+      });
+      expect(lost.status).toBe(409);
+      expect(await lost.json()).toMatchObject({ error, success: false });
+      expect((await remote(ready)).status).toBe(200);
+      expect((await call('POST', '/plugins/user-mcp/' + ready + '/refresh')).status).toBe(200);
+      expect(await rows()).toHaveLength(10);
+      expect(await db.select({ plugins: agents.plugins }).from(agents)).toEqual([
+        { plugins: [ready] },
+      ]);
+      expect(gateway).not.toHaveBeenCalled();
+    });
+
+    it('запоздалое обновление HTTPS не заменяет черновик, созданный после удаления', async () => {
+      const remote = () => call('POST', '/plugins/user-mcp', { body: body() });
+      expect((await remote()).status).toBe(200);
+      mockList.mockImplementationOnce(async () => {
+        await call('DELETE', '/plugins/' + ID);
+        await save({ ...draft, sealed: SEALED_B });
+        return tools;
+      });
+      expect((await remote()).status).toBe(409);
+      expect(await get()).toMatchObject({ attempt_id: null, kind: 'github', ready: false });
       expect(gateway).not.toHaveBeenCalled();
     });
 
