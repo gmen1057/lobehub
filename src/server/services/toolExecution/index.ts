@@ -35,7 +35,12 @@ import type { MCPService } from '../mcp';
 import { buildUserMcpHeaders, getUserMcpGatewayUrl } from '../userMcp/gateway';
 import type { BuiltinToolsExecutor } from './builtin';
 import { classifyToolError } from './errorClassification';
-import { assertMcpConnectionAllowed, getStudioMcpUrl, isInternalConnectorUrl } from './mcpPolicy';
+import {
+  assertMcpConnectionAllowed,
+  getOperationMcpManifest,
+  getStudioMcpUrl,
+  isInternalConnectorUrl,
+} from './mcpPolicy';
 import { userOwnsTopic } from './topicOwnership';
 import {
   ARCKEP_GOOGLE_SHEETS_CONNECTOR_ID,
@@ -765,7 +770,7 @@ export class ToolExecutionService {
     log('Executing MCP tool: %s:%s', identifier, apiName);
 
     // Get the manifest from context
-    const manifest = context.toolManifestMap[identifier];
+    const manifest = getOperationMcpManifest(identifier, context);
     if (!manifest) {
       log('Manifest not found for MCP tool: %s', identifier);
       return {

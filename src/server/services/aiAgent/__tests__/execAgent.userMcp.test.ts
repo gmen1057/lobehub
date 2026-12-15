@@ -2,6 +2,12 @@ import type * as ModelBankModule from 'model-bank';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createServerAgentToolsEngine } from '@/server/modules/Mecha';
+import { createServerAgentToolsEngine as createToolsEngine } from '@/server/modules/Mecha/AgentToolsEngine';
+import { seedActivatedStepToolsFromHistory } from '@/server/services/agentRuntime/activatedToolsFromHistory';
+import type { OperationToolSet } from '@/server/services/agentRuntime/types';
+import { activatorRuntime } from '@/server/services/toolExecution/serverRuntimes/activator';
+import { matchInstalledConnections } from '@/server/services/toolExecution/serverRuntimes/arckepConnectors';
+import { buildUserMcpManifest } from '@/server/services/userMcp/gateway';
 
 import { AiAgentService } from '../index';
 
@@ -39,6 +45,7 @@ vi.mock('@/libs/trusted-client', () => ({
 vi.mock('@/database/models/message', () => ({
   MessageModel: vi.fn().mockImplementation(() => ({
     create: mockMessageCreate,
+    findById: vi.fn().mockResolvedValue({ id: 'msg-1', topicId: 'topic-1' }),
     query: mockMessageQuery,
     update: vi.fn().mockResolvedValue({}),
   })),
@@ -190,12 +197,93 @@ describe('AiAgentService.execAgent — arckep: свои подключения u
     process.env = { ...env };
   });
 
+  it('два помощника одного владельца ограничивают поиск, активацию и восстановление набором хода', async () => {
+    const other = 'umcp-mnopqrstuvwx';
+    const ids = [UMCP, other];
+    const first = agentConfig([UMCP]);
+    const second = { ...agentConfig([other]), id: 'agent-2' };
+    mockGetAgentConfig.mockImplementation(async (id) => (id === first.id ? first : second));
+    mockPluginQuery.mockResolvedValue(
+      ids.map((identifier) => ({
+        identifier,
+        manifest: buildUserMcpManifest({
+          description: 'Заметки',
+          identifier,
+          title: 'Архив',
+          tools: [{ description: 'Поиск', name: 'find_notes', parameters: { type: 'object' } }],
+        }),
+        type: 'customPlugin',
+      })),
+    );
+
+    const turn = async (
+      agentId: string,
+      overrides: Partial<Parameters<AiAgentService['execAgent']>[0]> = {},
+    ) => {
+      vi.mocked(createServerAgentToolsEngine).mockImplementationOnce(createToolsEngine);
+      await service.execAgent({ agentId, prompt: 'Найди заметку', ...overrides });
+      const set: OperationToolSet = mockCreateOperation.mock.lastCall![0].toolSet;
+      const scope = { disabledToolIds: set.disabledToolIds, toolManifestMap: set.manifestMap };
+      const found = await matchInstalledConnections({} as any, 'test-user-id', 'архив', scope);
+      return { found: found.map((item) => item.id), scope, set };
+    };
+
+    const lazy = await turn(first.id);
+    expect(lazy.set.enabledToolIds).not.toContain(UMCP);
+    expect(lazy.found).toEqual([UMCP]);
+    const runtime = await activatorRuntime.factory(lazy.scope);
+    const activated = await runtime.activateTools({ identifiers: ids });
+    expect(activated.state.activatedTools).toEqual([expect.objectContaining({ identifier: UMCP })]);
+    const history = [
+      { plugin: { identifier: 'lobe-activator' }, pluginState: activated.state, role: 'tool' },
+    ];
+    expect(seedActivatedStepToolsFromHistory(history, lazy.set).map((tool) => tool.id)).toEqual([
+      UMCP,
+    ]);
+
+    const picked = await turn(second.id, { additionalPluginIds: [UMCP] });
+    expect(picked.set.enabledToolIds).toContain(UMCP);
+    expect(picked.found).toEqual(ids);
+    expect(second.plugins).toEqual([other]);
+
+    const scheduled = await turn(second.id, { cronJobId: 'cron_1', trigger: 'cron' });
+    expect(scheduled.found).toEqual([other]);
+    expect(seedActivatedStepToolsFromHistory(history, scheduled.set)).toEqual([]);
+
+    const denied = await turn(first.id, { additionalPluginIds: [UMCP], excludePluginIds: [UMCP] });
+    expect(denied.found).toEqual([]);
+    expect(denied.set.enabledToolIds).not.toContain(UMCP);
+    expect(denied.set.manifestMap[UMCP]).toBeUndefined();
+    expect(seedActivatedStepToolsFromHistory(history, denied.set)).toEqual([]);
+    expect(
+      seedActivatedStepToolsFromHistory(history, { ...lazy.set, disabledToolIds: [UMCP] }),
+    ).toEqual([]);
+
+    first.plugins = [];
+    mockMessageQuery.mockResolvedValueOnce(history);
+    const resumed = await turn(first.id, {
+      appContext: { topicId: 'topic-1' },
+      parentMessageId: 'msg-1',
+      resume: true,
+    });
+    expect(resumed.found).toEqual([]);
+    expect(seedActivatedStepToolsFromHistory(history, resumed.set)).toEqual([]);
+    const afterRemoval = await activatorRuntime.factory(resumed.scope);
+    const attempt = await afterRemoval.activateTools({ identifiers: [UMCP, 'find_notes'] });
+    expect(attempt.state.activatedTools).toEqual([]);
+  });
+
   it('своё подключение включено у помощника — по требованию: в первом шаге его схем нет', async () => {
     await service.execAgent({ agentId: 'agent-1', prompt: 'Привет' });
 
     expect(generateArgs().toolIds).not.toContain(UMCP);
     expect(generateArgs().excludeDefaultToolIds).toContain(UMCP);
-    expect(mockMarkIfUserMcp).toHaveBeenCalledWith(expect.anything(), 'test-user-id', 'topic-1', []);
+    expect(mockMarkIfUserMcp).toHaveBeenCalledWith(
+      expect.anything(),
+      'test-user-id',
+      'topic-1',
+      [],
+    );
   });
 
   it('выбрано на сообщение — включено сразу, и тема помечается до ответа модели', async () => {
@@ -211,11 +299,15 @@ describe('AiAgentService.execAgent — arckep: свои подключения u
 
     expect(generateArgs().toolIds).toContain(UMCP);
     expect(generateArgs().excludeDefaultToolIds ?? []).not.toContain(UMCP);
-    expect(mockMarkIfUserMcp).toHaveBeenCalledWith(expect.anything(), 'test-user-id', 'topic-1', [UMCP]);
+    expect(mockMarkIfUserMcp).toHaveBeenCalledWith(expect.anything(), 'test-user-id', 'topic-1', [
+      UMCP,
+    ]);
   });
 
   it('не удалось пометить тему — ответ не начинается (закрыто), а не идёт без метки', async () => {
-    mockMarkIfUserMcp.mockRejectedValueOnce(new Error('Не удалось подготовить чат к чужому инструменту, повторите.'));
+    mockMarkIfUserMcp.mockRejectedValueOnce(
+      new Error('Не удалось подготовить чат к чужому инструменту, повторите.'),
+    );
     vi.mocked(createServerAgentToolsEngine).mockReturnValueOnce({
       generateToolsDetailed: vi.fn().mockReturnValue({ enabledToolIds: [UMCP], tools: [] }),
       getEnabledPluginManifests: vi.fn().mockReturnValue(new Map()),
@@ -242,7 +334,12 @@ describe('AiAgentService.execAgent — arckep: свои подключения u
 
     vi.clearAllMocks();
     mockMessageCreate.mockResolvedValue({ id: 'msg-1' });
-    mockCreateOperation.mockResolvedValue({ autoStarted: true, messageId: 'q', operationId: 'op', success: true });
+    mockCreateOperation.mockResolvedValue({
+      autoStarted: true,
+      messageId: 'q',
+      operationId: 'op',
+      success: true,
+    });
     mockGetAgentConfig.mockResolvedValue(agentConfig([UMCP]));
     await service.execAgent({
       agentId: 'agent-1',

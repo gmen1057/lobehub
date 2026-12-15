@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { ToolExecutionContext } from '../../types';
 import {
   arckepConnectorsRuntime,
   fetchCatalogSuggestions,
@@ -29,11 +30,25 @@ const backendItem = (patch: Record<string, unknown> = {}) => ({
   ...patch,
 });
 
-const installedRow = (identifier: string, title: string, description = '', tools: string[] = []) => ({
+const installedRow = (
+  identifier: string,
+  title: string,
+  description = '',
+  tools: string[] = [],
+) => ({
   identifier,
-  manifest: { api: tools.map((name) => ({ name })), meta: { description, title } },
+  manifest: {
+    api: tools.map((name) => ({ description, name, parameters: { type: 'object' } })),
+    identifier,
+    meta: { description, title },
+  },
   type: 'customPlugin',
 });
+
+const notion = installedRow('umcp-abcdefghijkl', 'Мой Notion', 'страницы заметок', [
+  'search_pages',
+]);
+const scope = { toolManifestMap: { [notion.identifier]: notion.manifest } };
 
 describe('fetchCatalogSuggestions', () => {
   const env = { ...process.env };
@@ -83,7 +98,9 @@ describe('fetchCatalogSuggestions', () => {
     expect(items[0].title).toBe('T U');
     expect(items[0].description.length).toBeLessThanOrEqual(300);
     expect(items[0].description).not.toContain('\n');
-    expect(await fetchCatalogSuggestions('x', vi.fn().mockResolvedValue(json({ items: 'nope' })) as any)).toEqual([]);
+    expect(
+      await fetchCatalogSuggestions('x', vi.fn().mockResolvedValue(json({ items: 'nope' })) as any),
+    ).toEqual([]);
   });
 
   it('HTTP-ошибка бэкенда — исключение', async () => {
@@ -96,19 +113,24 @@ describe('fetchCatalogSuggestions', () => {
 describe('matchInstalledConnections', () => {
   it('находит установленные подключения по названию, описанию, ключу и именам инструментов; чужие записи не трогает', async () => {
     mockQuery.mockResolvedValue([
-      installedRow('umcp-abcdefghijkl', 'Мой Notion', 'страницы заметок', ['search_pages']),
+      notion,
       installedRow('mcp-arckep-figma', 'Figma', 'макеты'),
       installedRow('mcp-arckep-postgres', 'PostgreSQL', 'базы данных', ['query']),
       installedRow('lobe-user-memory', 'Память'),
     ]);
 
-    const byTitle = await matchInstalledConnections({} as any, 'u1', 'notion');
+    const byTitle = await matchInstalledConnections({} as any, 'u1', 'notion', scope);
     expect(byTitle.map((i) => i.id)).toEqual(['umcp-abcdefghijkl']);
-    expect(byTitle[0]).toMatchObject({ installed: true, needsSetup: false, paid: false, source: 'connection' });
+    expect(byTitle[0]).toMatchObject({
+      installed: true,
+      needsSetup: false,
+      paid: false,
+      source: 'connection',
+    });
 
-    expect((await matchInstalledConnections({} as any, 'u1', 'макеты фигма')).map((i) => i.id)).toEqual([
-      'mcp-arckep-figma',
-    ]);
+    expect(
+      (await matchInstalledConnections({} as any, 'u1', 'макеты фигма')).map((i) => i.id),
+    ).toEqual(['mcp-arckep-figma']);
     expect((await matchInstalledConnections({} as any, 'u1', 'query')).map((i) => i.id)).toEqual([
       'mcp-arckep-postgres',
     ]);
@@ -126,11 +148,59 @@ describe('рантайм arckep-connectors', () => {
     process.env.ARCKEP_INTERNAL_TOKEN = 'internal-secret';
   });
 
-  const run = async (query: string, fetchResult: () => Promise<Response>) => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const run = async (
+    query: string,
+    fetchResult: () => Promise<Response>,
+    operation?: Pick<ToolExecutionContext, 'disabledToolIds' | 'toolManifestMap'>,
+  ) => {
     vi.stubGlobal('fetch', vi.fn(fetchResult));
-    const runtime = arckepConnectorsRuntime.factory({ serverDB: {} as any, toolManifestMap: {}, userId: 'u1' } as any) as any;
+    const runtime = arckepConnectorsRuntime.factory({
+      serverDB: {},
+      userId: 'u1',
+      ...operation,
+    } as ToolExecutionContext);
     return runtime.searchConnectors({ query });
   };
+
+  it('ищет по именам функций из карты и требует действующую установку у владельца', async () => {
+    mockQuery.mockResolvedValueOnce([installedRow(notion.identifier, 'Новое название')]);
+    const result = await run('search_pages', async () => json({ items: [] }), scope);
+    expect(result.state.items).toEqual([
+      expect.objectContaining({ id: notion.identifier, title: notion.manifest.meta.title }),
+    ]);
+    mockQuery.mockResolvedValueOnce([]);
+    const removed = await run('search_pages', async () => json({ items: [] }), scope);
+    expect(removed.state.items).toEqual([]);
+  });
+
+  it.each([
+    ['нет карты', undefined],
+    ['пустая карта', { toolManifestMap: {} }],
+    [
+      'другой идентификатор',
+      {
+        toolManifestMap: {
+          [notion.identifier]: { ...notion.manifest, identifier: 'umcp-mnopqrstuvwx' },
+        },
+      },
+    ],
+    ['явный запрет', { ...scope, disabledToolIds: [notion.identifier] }],
+  ] as const)(
+    '%s — личные данные не попадают в текст и состояние, каталог остаётся',
+    async (_, operation) => {
+      mockQuery.mockResolvedValue([notion, installedRow('mcp-arckep-figma', 'Notion и Figma')]);
+      const result = await run('notion', async () => json({ items: [backendItem()] }), operation);
+      expect(result.state.items.map((item: { id: string }) => item.id)).toEqual([
+        'notion',
+        'mcp-arckep-figma',
+      ]);
+      expect(JSON.stringify(result)).not.toMatch(/umcp-|Мой Notion|страницы заметок/);
+    },
+  );
 
   it('каталог + установленное: один id из двух источников сливается, всего не больше 5', async () => {
     mockQuery.mockResolvedValue([installedRow('mcp-arckep-figma', 'Figma', 'макеты')]);
@@ -150,8 +220,8 @@ describe('рантайм arckep-connectors', () => {
   });
 
   it('каталог недоступен, но своё подключение подошло — отвечаем им', async () => {
-    mockQuery.mockResolvedValue([installedRow('umcp-abcdefghijkl', 'Мой Notion')]);
-    const result = await run('notion', async () => json({}, 502));
+    mockQuery.mockResolvedValue([notion]);
+    const result = await run('notion', async () => json({}, 502), scope);
     expect(result.success).toBe(true);
     expect(result.content).toContain('umcp-abcdefghijkl');
   });
@@ -164,7 +234,11 @@ describe('рантайм arckep-connectors', () => {
   });
 
   it('без базы или человека в контексте рантайм не создаётся', () => {
-    expect(() => arckepConnectorsRuntime.factory({ toolManifestMap: {}, userId: 'u1' } as any)).toThrow('serverDB');
-    expect(() => arckepConnectorsRuntime.factory({ serverDB: {}, toolManifestMap: {} } as any)).toThrow('userId');
+    expect(() =>
+      arckepConnectorsRuntime.factory({ toolManifestMap: {}, userId: 'u1' } as any),
+    ).toThrow('serverDB');
+    expect(() =>
+      arckepConnectorsRuntime.factory({ serverDB: {}, toolManifestMap: {} } as any),
+    ).toThrow('userId');
   });
 });

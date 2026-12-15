@@ -4,6 +4,23 @@ import {
   isArckepUserMcpId,
 } from '@lobechat/builtin-tools';
 
+import type { ToolExecutionContext } from './types';
+
+/** В карте операции есть и отложенные подключения. Явный запрет сильнее оставшегося манифеста. */
+export const getOperationMcpManifest = (
+  identifier: string,
+  scope?: Pick<ToolExecutionContext, 'disabledToolIds' | 'toolManifestMap'>,
+) => {
+  const manifest = scope?.toolManifestMap?.[identifier];
+  if (
+    identifier.startsWith(ARCKEP_USER_MCP_PREFIX) &&
+    (manifest?.identifier !== identifier || scope?.disabledToolIds?.includes(identifier))
+  ) {
+    return undefined;
+  }
+  return manifest;
+};
+
 /**
  * arckep (19.10.2026, этап 3 «свои инструменты», п. 3.Е): защита MCP-клиента движка.
  *
@@ -48,7 +65,9 @@ export const isInternalConnectorUrl = (url: unknown): boolean => {
   if (
     gateway &&
     parsed.origin === gateway.origin &&
-    parsed.pathname.startsWith(gateway.pathname.endsWith('/') ? gateway.pathname : `${gateway.pathname}/`)
+    parsed.pathname.startsWith(
+      gateway.pathname.endsWith('/') ? gateway.pathname : `${gateway.pathname}/`,
+    )
   ) {
     return true;
   }

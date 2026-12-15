@@ -13,6 +13,8 @@ import debug from 'debug';
 import { PluginModel } from '@/database/models/plugin';
 import { type LobeChatDatabase } from '@/database/type';
 
+import { getOperationMcpManifest } from '../mcpPolicy';
+import type { ToolExecutionContext } from '../types';
 import { type ServerRuntimeRegistration } from './types';
 
 const log = debug('lobe-server:arckep-connectors');
@@ -68,11 +70,12 @@ export const fetchCatalogSuggestions = async (
   return items;
 };
 
-/** Установленные подключения человека, подходящие под запрос: по названию, описанию, ключу и именам инструментов. */
+/** Среди установок владельца видны mcp-* и разрешённые на этот ход umcp-*, в том числе до activateTools. */
 export const matchInstalledConnections = async (
   db: LobeChatDatabase,
   userId: string,
   query: string,
+  scope?: Pick<ToolExecutionContext, 'disabledToolIds' | 'toolManifestMap'>,
 ): Promise<ConnectorSuggestion[]> => {
   const words = query
     .toLowerCase()
@@ -83,14 +86,15 @@ export const matchInstalledConnections = async (
   const rows = await new PluginModel(db, userId).query();
   const found: ConnectorSuggestion[] = [];
   for (const row of rows) {
-    const manifest = (row.manifest ?? {}) as {
+    // Установка подтверждает принадлежность. Личные описания берём только из набора этой операции.
+    const personal = row.identifier.startsWith(ARCKEP_USER_MCP_PREFIX);
+    if (!personal && !row.identifier.startsWith('mcp-')) continue;
+    const selected = personal ? getOperationMcpManifest(row.identifier, scope) : row.manifest;
+    if (personal && !selected) continue;
+    const manifest = (selected ?? {}) as {
       api?: Array<{ name?: unknown }>;
       meta?: { description?: unknown; title?: unknown };
     };
-    // подключения человека — это `mcp-*` (студия, шлюз) и свои `umcp-*`; прочие записи таблицы не предлагаем
-    if (!row.identifier.startsWith('mcp-') && !row.identifier.startsWith(ARCKEP_USER_MCP_PREFIX)) {
-      continue;
-    }
     const title = oneLine(manifest.meta?.title, TITLE_LIMIT) || row.identifier;
     const description = oneLine(manifest.meta?.description, DESCRIPTION_LIMIT);
     const toolNames = (manifest.api ?? []).map((api) => String(api?.name ?? '')).join(' ');
@@ -133,7 +137,7 @@ export const arckepConnectorsRuntime: ServerRuntimeRegistration = {
 
         let installed: ConnectorSuggestion[] = [];
         try {
-          installed = await matchInstalledConnections(serverDB, userId, query);
+          installed = await matchInstalledConnections(serverDB, userId, query, context);
         } catch (error) {
           log('installed connections lookup failed: %O', error);
         }

@@ -1,6 +1,10 @@
 import { LobeActivatorIdentifier } from '@lobechat/builtin-tool-activator';
 import { TopicReferenceIdentifier } from '@lobechat/builtin-tool-topic-reference';
-import { PROJECT_WORKSPACE_TOOL, TEXT_FILE_TOOL } from '@lobechat/builtin-tools';
+import {
+  ARCKEP_USER_MCP_PREFIX,
+  PROJECT_WORKSPACE_TOOL,
+  TEXT_FILE_TOOL,
+} from '@lobechat/builtin-tools';
 import type { ActivatedStepTool, LobeToolManifest } from '@lobechat/context-engine';
 
 /**
@@ -57,6 +61,7 @@ interface HistoryMessageLike {
 
 /** Набор инструментов операции в той части, что нужна восстановлению (подходит и серверному типу). */
 interface SeedToolSetLike {
+  disabledToolIds?: readonly string[];
   enabledToolIds?: string[];
   manifestMap?: Record<string, LobeToolManifest>;
 }
@@ -249,6 +254,7 @@ export const seedActivatedStepToolsFromHistory = (
 
   const trySeed = (id: string) => {
     if (alreadyEnabled.has(id) || seededIds.has(id)) return;
+    if (id.startsWith(ARCKEP_USER_MCP_PREFIX) && toolSet.disabledToolIds?.includes(id)) return;
     const manifest = toolSet.manifestMap![id];
     if (!manifest) return;
 

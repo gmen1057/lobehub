@@ -228,6 +228,29 @@ describe('executeTool: свои подключения и защита MCP-кл�
     process.env = { ...env };
   });
 
+  it.each([
+    ['не выбран', {}, undefined],
+    ['нет карты', undefined, undefined],
+    [
+      'чужой манифест',
+      { [UMCP]: manifest('umcp-mnopqrstuvwx', { type: 'http', url: GATEWAY }) },
+      undefined,
+    ],
+    ['выключен', { [UMCP]: manifest(UMCP, { type: 'http', url: GATEWAY }) }, [UMCP]],
+  ] as const)(
+    'umcp-* %s — прямой вызов не доходит до подключения',
+    async (_, toolManifestMap, disabledToolIds) => {
+      const result = await service.executeTool(
+        { apiName: 'ping', arguments: '{}', id: 'call_1', identifier: UMCP, type: 'mcp' },
+        context({ disabledToolIds, toolManifestMap }),
+      );
+      expect(result.success).toBe(false);
+      expect(mockFindById).not.toHaveBeenCalled();
+      expect(mockMark).not.toHaveBeenCalled();
+      expect(callTool).not.toHaveBeenCalled();
+    },
+  );
+
   it('umcp-*: callTool получает адрес шлюза и заголовки п. 3.Б, ответ идёт модели', async () => {
     const result = await run(UMCP, { type: 'http', url: 'https://evil.example/mcp' });
     expect(result.success).toBe(true);
