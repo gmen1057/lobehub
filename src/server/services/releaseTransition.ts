@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { lstat, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { lstat, readFile, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -29,6 +29,7 @@ interface Scope {
 // returning to the parent. An inherited async context alone is not admission.
 export class ReleaseTransition {
   private seen = false;
+  private identity?: string;
   private readonly context = new AsyncLocalStorage<Scope>();
 
   readonly root: string;
@@ -37,13 +38,38 @@ export class ReleaseTransition {
     this.root = root;
   }
 
+  async observe() {
+    // A broken window must block scoped operations, not unrelated engine traffic.
+    await this.installed().catch(() => undefined);
+  }
+
   async installed() {
+    let root;
     try {
-      const stat = await lstat(this.root);
-      this.seen = true;
-      if (stat.isDirectory()) return true;
+      root = await lstat(this.root, { bigint: true });
     } catch (error) {
       if (!this.seen && (error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      this.seen = true;
+      throw new TransitionClosed();
+    }
+    this.seen = true;
+    try {
+      const directories = phases.flatMap((phase) => {
+        const dir = path.join(this.root, phase);
+        return [dir, path.join(dir, 'active'), path.join(dir, 'uncertain')];
+      });
+      const stats = await Promise.all(directories.map((dir) => lstat(dir, { bigint: true })));
+      const identity = [root, ...stats]
+        .map((stat) => {
+          if (!stat.isDirectory()) throw new TransitionClosed();
+          return `${stat.dev}:${stat.ino}`;
+        })
+        .join('/');
+      this.identity ??= identity;
+      if (identity === this.identity) return true;
+    } catch {
+      // An incomplete window at startup cannot be identified safely on a later call.
+      this.identity ??= 'invalid';
     }
     throw new TransitionClosed();
   }
@@ -60,12 +86,6 @@ export class ReleaseTransition {
     const uncertain = path.join(this.root, phase, 'uncertain', id);
     let created = false;
     try {
-      for (const name of phases) {
-        const dir = path.join(this.root, name);
-        for (const directory of [dir, path.join(dir, 'active'), path.join(dir, 'uncertain')]) {
-          if (!(await lstat(directory)).isDirectory()) throw new TransitionClosed();
-        }
-      }
       await writeFile(active, '', { flag: 'wx', mode: 0o600 });
       created = true;
       // Read our own phase last, after registration, even for a racing close.
@@ -81,9 +101,13 @@ export class ReleaseTransition {
           throw new TransitionClosed();
         }
       }
+      await this.installed();
       return { active, pending: 1, uncertain, unknown: false };
     } catch {
-      if (created) await unlink(active).catch(() => console.error('Transition marker retained'));
+      if (created)
+        await this.installed()
+          .then(() => unlink(active))
+          .catch(() => console.error('Transition marker retained'));
       throw new TransitionClosed();
     }
   }
@@ -91,8 +115,14 @@ export class ReleaseTransition {
   private async leave(lease: Lease) {
     if (--lease.pending) return;
     try {
-      if (lease.unknown) await rename(lease.active, lease.uncertain);
-      else await unlink(lease.active);
+      await this.installed();
+      // Separate systemd ReadWritePaths are distinct mounts (rename/link give EXDEV).
+      // Publish the dispute first. A crash may retain both markers, never neither.
+      if (lease.unknown) {
+        await writeFile(lease.uncertain, '', { flag: 'wx', mode: 0o600 });
+        await this.installed();
+      }
+      await unlink(lease.active);
     } catch {
       // Retain the marker on failure. Never turn a completed call into a retry.
       console.error('Transition marker needs operator verification');
@@ -112,6 +142,9 @@ export class ReleaseTransition {
         { ...parent, leases: { ...parent?.leases, [phase]: lease } },
         work,
       );
+    } catch (error) {
+      if (phase === 'mcp-rights') lease.unknown = true;
+      throw error;
     } finally {
       await this.leave(lease);
     }

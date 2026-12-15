@@ -1,9 +1,16 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME === 'nodejs') {
-    const [{ ensureServerUndiciDispatcher }, { initEngineSlotStateFromDisk }] = await Promise.all([
+    const [
+      { ensureServerUndiciDispatcher },
+      { initEngineSlotStateFromDisk },
+      { releaseTransition },
+    ] = await Promise.all([
       import('./server/modules/ModelRuntime/undiciDispatcher'),
       import('./server/services/sandboxJobs/slotState'),
+      import('./server/services/releaseTransition'),
     ]);
+    // Standby workers may never tick before this process receives its first request.
+    await releaseTransition.observe();
     ensureServerUndiciDispatcher();
     initEngineSlotStateFromDisk();
   }

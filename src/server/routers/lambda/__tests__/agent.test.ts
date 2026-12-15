@@ -8,10 +8,14 @@ import { FileModel } from '@/database/models/file';
 import { KnowledgeBaseModel } from '@/database/models/knowledgeBase';
 import { SessionModel } from '@/database/models/session';
 import { UserModel } from '@/database/models/user';
+import { router } from '@/libs/trpc/lambda';
+import { releaseFixture } from '@/server/services/__tests__/releaseFixture';
 import { AgentService } from '@/server/services/agent';
 import { KnowledgeType } from '@/types/knowledgeBase';
 
 import { agentRouter } from '../agent';
+
+vi.mock('@/database/core/db-adaptor', () => ({ getServerDB: async () => ({}) }));
 
 vi.mock('@/database/models/user', () => ({
   UserModel: {
@@ -95,6 +99,36 @@ describe('agentRouter', () => {
   });
 
   describe('getAgentConfig', () => {
+    it('rejects provisioning and plugin edits with 503, keeps ordinary edits, and retains lost writes', async () => {
+      const gate = await releaseFixture();
+      const { agent } = router({ agent: agentRouter }).createCaller(mockCtx);
+      const unavailable = { code: 'SERVICE_UNAVAILABLE' };
+      agentServiceMock.updateAgentConfig = vi.fn().mockResolvedValue({});
+      vi.mocked(UserModel.findById).mockResolvedValue({ id: userId } as never);
+      await gate.close('mcp-rights');
+      const create = () => agent.getAgentConfig({ sessionId: INBOX_SESSION_ID });
+      const plugins = () => agent.updateAgentConfig({ agentId: 'a', value: { plugins: [] } });
+      await expect(create()).rejects.toMatchObject(unavailable);
+      await expect(plugins()).rejects.toMatchObject(unavailable);
+      await expect(
+        agentRouter
+          .createCaller(mockCtx)
+          .updateAgentConfig({ agentId: 'a', value: { plugins: [] } }),
+      ).rejects.toMatchObject(unavailable);
+      expect(agentServiceMock.createInbox).not.toHaveBeenCalled();
+      expect(agentServiceMock.updateAgentConfig).not.toHaveBeenCalled();
+      await agent.updateAgentConfig({ agentId: 'a', value: { title: 'new' } });
+      expect(agentServiceMock.updateAgentConfig).toHaveBeenCalledTimes(1);
+      expect(await gate.uncertain('mcp-rights')).toEqual([]);
+      await gate.open('mcp-rights');
+      agentServiceMock.createInbox.mockRejectedValueOnce(new Error('disconnected'));
+      agentServiceMock.updateAgentConfig.mockRejectedValueOnce(new Error('disconnected'));
+      await expect(create()).rejects.toThrow('disconnected');
+      await expect(plugins()).rejects.toThrow('disconnected');
+      expect(await gate.active('mcp-rights')).toEqual([]);
+      expect(await gate.uncertain('mcp-rights')).toHaveLength(2);
+    });
+
     it('should return default config if user not found when getting inbox config', async () => {
       vi.mocked(UserModel.findById).mockResolvedValue(undefined);
       sessionModelMock.findByIdOrSlug.mockResolvedValue(undefined);

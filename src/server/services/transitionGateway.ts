@@ -23,6 +23,45 @@ function parse(raw: string) {
   }
 }
 
+// The shared gateway's user-mcp-errors contract pairs a code with a status.
+// A definitive rejection ends observation, but never authorizes a replay.
+function definitiveError(code: number, status: unknown, method: string) {
+  switch (code) {
+    case -32_700:
+    case -32_600:
+    case -32_601:
+    case -32_602: {
+      return status === undefined || status === 400;
+    }
+    case -32_010: // configuration
+    case -32_012: {
+      // forbidden address
+      return status === 400;
+    }
+    case -32_011: {
+      // balance
+      return status === 402;
+    }
+    case -32_017: {
+      // busy
+      return status === 429;
+    }
+    case -32_019: {
+      // completed list, no tools
+      return status === 422 && method === 'tools/list';
+    }
+    case -32_020: {
+      // missing VM before the call
+      return status === 409 && method === 'tools/call';
+    }
+    default: {
+      // Includes -32603 (internal exception even without data), timeouts,
+      // a startup still running in the background and unknown error codes.
+      return false;
+    }
+  }
+}
+
 // Observe the same bytes as the caller without cloning or eagerly draining a
 // response. The SDK can resolve on a complete SSE event before the stream ends.
 function observe(
@@ -41,14 +80,14 @@ function observe(
       reply?.jsonrpc !== '2.0' ||
       reply.id !== request.id ||
       reply.method ||
-      (reply.error && reply.result)
+      ('error' in reply && 'result' in reply)
     )
       return;
     const error = reply.error;
     if (error && Number.isInteger(error.code) && typeof error.message === 'string') {
       terminal = true;
       const status = error.data?.status ?? error.data?.httpStatus;
-      await finish(!(status >= 500 || status === 408 || error.code === -32_001));
+      await finish(definitiveError(error.code, status, request.method));
     } else if (
       reply.result &&
       typeof reply.result === 'object' &&
@@ -129,8 +168,22 @@ export const gatewayFetch = (
         await response.body?.cancel();
         throw new Error('Шлюз не подтвердил завершение операции. Не повторяйте вызов.');
       }
-      if (!response.ok || !response.body || request?.id == null) {
-        await finish(response.ok && request?.method?.startsWith('notifications/') === true);
+      if (!response.ok) {
+        // Both gateway versions send these HTTP statuses only before handleMCP.
+        // Tool failures use JSON-RPC over 200. Other 4xx, notably 408, are ambiguous.
+        await finish(
+          !response.redirected &&
+            isTransitionGateway(url) &&
+            [400, 403, 404, 413].includes(response.status),
+        );
+        return response;
+      }
+      if (response.status !== 200 || !response.body || request?.id == null) {
+        await finish(
+          response.status === 202 &&
+            request?.id === undefined &&
+            request?.method === 'notifications/initialized',
+        );
         return response;
       }
       return observe(response, request, finish);

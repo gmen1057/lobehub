@@ -35,6 +35,7 @@ vi.mock('../../../../packages/openapi/src/common/base.controller', () => ({
         ? ((c.get('authType') as string | null) ?? null)
         : 'arckep-service';
     getDatabase = async () => ({
+      query: { agents: { findFirst: async () => mocks.state.agent } },
       transaction: (work: (tx: unknown) => Promise<unknown>) =>
         work({
           select: () => ({
@@ -194,6 +195,7 @@ describe('inbox first response & MCP auto-provisioning', () => {
     const read = () => new ArckepController().getInboxAgent({} as never);
     expect((await read()).status).toBe(503);
     mocks.state.sessionExists = true;
+    expect((await read()).status).toBe(503);
     mocks.state.agent = { id: 'saved', plugins: null };
     expect((await read()).status).toBe(503);
     mocks.state.agent.plugins = [...DEFAULT_AGENT_CONFIG.plugins!];
@@ -203,7 +205,16 @@ describe('inbox first response & MCP auto-provisioning', () => {
     mocks.state.agent.plugins = ['custom'];
     expect((await read()).status).toBe(200);
     expect((await callPluginsRoute('/catalog')).status).toBe(200);
+    expect(mocks.getBuiltinAgent).not.toHaveBeenCalled();
     expect(mocks.events).toEqual(['catalog']);
+  });
+
+  it.each(['/', '/catalog'])('retains a disputed catalog write on GET %s', async (path) => {
+    const gate = await releaseFixture();
+    mocks.ensureCatalogInstalled.mockRejectedValueOnce(new Error('commit response lost'));
+    expect((await callPluginsRoute(path)).status).toBe(500);
+    expect(await gate.active('mcp-rights')).toEqual([]);
+    expect(await gate.uncertain('mcp-rights')).toHaveLength(1);
   });
   it('installs manifests before creation and returns the newly persisted plugin config immediately', async () => {
     const response = await new ArckepController().getInboxAgent({} as never);

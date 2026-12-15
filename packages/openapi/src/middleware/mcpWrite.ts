@@ -12,16 +12,11 @@ export function mcpWrite(
   return releaseTransition.optional(
     'mcp-rights',
     async () => {
-      try {
-        const response = await write();
-        // Gateway rejection/timeout is tracked by its own phase. A closed
-        // sandbox may reject an installation before even claiming an attempt.
-        if (response.status === 500) releaseTransition.uncertainWrite();
-        return response;
-      } catch (error) {
-        releaseTransition.uncertainWrite();
-        throw error;
-      }
+      const response = await write();
+      // Transport errors are tracked by the gateway phase. A closed sandbox
+      // may return 503 before even claiming an installation attempt.
+      if (response.status === 500 || response.status === 408) releaseTransition.uncertainWrite();
+      return response;
     },
     readOnly ??
       (async () => c.json({ error: new TransitionClosed().message, success: false }, 503)),

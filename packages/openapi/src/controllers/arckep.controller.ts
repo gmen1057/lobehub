@@ -35,6 +35,7 @@ import {
   resolveServerModelParams,
 } from '@/server/modules/AgentRuntime/serverModelParams';
 import { AgentService as ServerAgentService } from '@/server/services/agent';
+import { findStoredBuiltin } from '@/server/services/agent/builtinProvision';
 import { defaultInboxPlugins } from '@/server/services/agent/inboxPlugins';
 import { withMemoryBillingRun } from '@/server/services/memory/userMemory/arckepAttemptReceipt';
 import {
@@ -129,8 +130,7 @@ export class ArckepController extends BaseController {
         const db = await this.getDatabase();
         const userId = this.getUserId(c)!;
         const existing = await new SessionModel(db, userId).findByIdOrSlug(INBOX_SESSION_ID);
-        const agent =
-          existing && (await new AgentModel(db, userId).getBuiltinAgent(INBOX_SESSION_ID));
+        const agent = existing && (await findStoredBuiltin(db, userId, INBOX_SESSION_ID));
         if (agent && agent.plugins != null) {
           if (!isPreE2DefaultInboxPlugins(agent.plugins))
             return this.success(c, agent, 'inbox agent');

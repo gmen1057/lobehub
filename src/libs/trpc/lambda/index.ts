@@ -45,7 +45,10 @@ export const authedProcedure = baseProcedure
       'mcp-rights',
       async () => {
         const result = await opts.next();
-        if (!result.ok && result.error.code === 'INTERNAL_SERVER_ERROR')
+        if (
+          !result.ok &&
+          ['INTERNAL_SERVER_ERROR', 'TIMEOUT', 'CLIENT_CLOSED_REQUEST'].includes(result.error.code)
+        )
           releaseTransition.uncertainWrite();
         return result;
       },
