@@ -25,7 +25,7 @@ function parse(raw: string) {
 
 // The shared gateway's user-mcp-errors contract pairs a code with a status.
 // A definitive rejection ends observation, but never authorizes a replay.
-function definitiveError(code: number, status: unknown, method: string) {
+export function definitiveError(code: number, status: unknown, method: string) {
   switch (code) {
     case -32_700:
     case -32_600:
@@ -147,6 +147,13 @@ function observe(
   });
 }
 
+// Both gateway versions send these HTTP statuses only before handleMCP.
+// Tool failures use JSON-RPC over 200. Other 4xx, notably 408, are ambiguous.
+export const rejectedBeforeDispatch = (url: string | URL, response: Response) =>
+  !response.redirected &&
+  isTransitionGateway(url) &&
+  [400, 403, 404, 413].includes(response.status);
+
 export const gatewayFetch = (
   url: string | URL,
   init: RequestInit = {},
@@ -169,13 +176,7 @@ export const gatewayFetch = (
         throw new Error('Шлюз не подтвердил завершение операции. Не повторяйте вызов.');
       }
       if (!response.ok) {
-        // Both gateway versions send these HTTP statuses only before handleMCP.
-        // Tool failures use JSON-RPC over 200. Other 4xx, notably 408, are ambiguous.
-        await finish(
-          !response.redirected &&
-            isTransitionGateway(url) &&
-            [400, 403, 404, 413].includes(response.status),
-        );
+        await finish(rejectedBeforeDispatch(url, response));
         return response;
       }
       if (response.status !== 200 || !response.body || request?.id == null) {

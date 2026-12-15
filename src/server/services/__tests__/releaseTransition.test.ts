@@ -47,6 +47,14 @@ describe('release transition', () => {
     expect(await gate.uncertain()).toEqual([]);
   });
 
+  it('does not dispatch a creation after the reserved deadline', async () => {
+    const send = vi.fn();
+    await expect(
+      listUserMcpTools({ dispatchDeadline: 0, fetchImpl: send as typeof fetch, headers: {}, url }),
+    ).rejects.toMatchObject({ definitive: true, status: 504 });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('keeps the legacy transport and does not pause Studio-only tools', async () => {
     const { root } = await releaseFixture();
     const gate = new ReleaseTransition(path.join(root, 'not-installed'));
@@ -166,6 +174,8 @@ describe('release transition', () => {
   it.each([
     [-32600, undefined, true],
     [-32603, 400, false],
+    [-32603, 402, false],
+    [-32603, undefined, false],
     [-32602, 408, false],
     [-32011, 402, true],
     [-32017, 429, true],
@@ -188,6 +198,21 @@ describe('release transition', () => {
     expect((await response.json()).error.code).toBe(code);
     expect(await f.uncertain()).toHaveLength(known ? 0 : 1);
     expect(send).toHaveBeenCalledTimes(1);
+
+    if (method === 'tools/list') {
+      const list = vi.fn(async (_url: unknown, init?: RequestInit) => {
+        const request = JSON.parse(String(init?.body));
+        if (request.method === 'initialize')
+          return Response.json({ id: request.id, jsonrpc: '2.0', result: {} });
+        if (request.method === 'notifications/initialized')
+          return new Response(null, { status: 202 });
+        return Response.json({ ...body, id: request.id });
+      });
+      await expect(
+        listUserMcpTools({ fetchImpl: list as typeof fetch, headers: {}, url }),
+      ).rejects.toMatchObject({ definitive: known });
+      expect(list).toHaveBeenCalledTimes(3);
+    }
   });
 
   it.each([

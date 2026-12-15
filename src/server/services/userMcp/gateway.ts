@@ -2,7 +2,11 @@ import { ARCKEP_USER_MCP_PREFIX } from '@lobechat/builtin-tools';
 import debug from 'debug';
 
 import { releaseTransition, TransitionClosed } from '@/server/services/releaseTransition';
-import { gatewayFetch } from '@/server/services/transitionGateway';
+import {
+  definitiveError,
+  gatewayFetch,
+  rejectedBeforeDispatch,
+} from '@/server/services/transitionGateway';
 
 const log = debug('lobe-server:user-mcp');
 
@@ -33,6 +37,7 @@ export class UserMcpGatewayError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly definitive = false,
   ) {
     super(message);
     this.name = 'UserMcpGatewayError';
@@ -184,6 +189,8 @@ export const sanitizeUserMcpTools = (rawTools: unknown): UserMcpTool[] => {
 };
 
 export interface ListUserMcpToolsOptions {
+  /** Monotonic deadline for a reserved creation, including waiting for the DB commit. */
+  dispatchDeadline?: number;
   /** Чем ходить в сеть (по умолчанию fetch); подменяется в тестах */
   fetchImpl?: typeof fetch;
   headers: Record<string, string>;
@@ -223,6 +230,8 @@ const listAdmitted = async (options: ListUserMcpToolsOptions): Promise<UserMcpTo
   let nextId = 0;
 
   const send = async (method: string, params?: unknown, notification = false): Promise<any> => {
+    if (options.dispatchDeadline !== undefined && performance.now() >= options.dispatchDeadline)
+      throw new UserMcpGatewayError('Срок ожидания подключения истёк', 504, true);
     const id = notification ? undefined : ++nextId;
     const headers = { ...baseHeaders, ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}) };
     let response: Response;
@@ -280,25 +289,48 @@ const listAdmitted = async (options: ListUserMcpToolsOptions): Promise<UserMcpTo
       } catch {
         message = text.slice(0, 300);
       }
-      throw new UserMcpGatewayError(message || 'Шлюз подключений отклонил запрос', status);
+      throw new UserMcpGatewayError(
+        message || 'Шлюз подключений отклонил запрос',
+        status,
+        rejectedBeforeDispatch(url, response),
+      );
     }
 
     const body = parseRpcBody(text, contentType, id!);
+    const matched = body?.jsonrpc === '2.0' && body.id === id && !body.method;
     if (body?.error) {
+      const { code, data, message } = body.error;
       throw new UserMcpGatewayError(
         errorText(body.error, 'Шлюз подключений вернул ошибку'),
         statusForRpcError(body.error),
+        matched &&
+          !('result' in body) &&
+          typeof message === 'string' &&
+          definitiveError(code, data?.status ?? data?.httpStatus, method),
       );
     }
+    if (
+      options.dispatchDeadline !== undefined &&
+      method === 'tools/list' &&
+      (!matched || !Array.isArray(body.result?.tools))
+    )
+      throw new UserMcpGatewayError('Шлюз подключений вернул непонятный ответ', 502);
     return body?.result;
   };
 
-  await send('initialize', {
-    capabilities: {},
-    clientInfo: { name: 'arckep-engine', version: '1.0.0' },
-    protocolVersion: '2024-11-05',
-  });
-  await send('notifications/initialized', undefined, true);
+  try {
+    await send('initialize', {
+      capabilities: {},
+      clientInfo: { name: 'arckep-engine', version: '1.0.0' },
+      protocolVersion: '2024-11-05',
+    });
+    await send('notifications/initialized', undefined, true);
+  } catch (error) {
+    // G0 does not start a sandbox until tools/list.
+    if (error instanceof UserMcpGatewayError)
+      throw new UserMcpGatewayError(error.message, error.status, true);
+    throw error;
+  }
 
   const raw: unknown[] = [];
   let cursor: string | undefined;
