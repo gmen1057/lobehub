@@ -13,6 +13,13 @@ import {
   listUserMcpTools,
   UserMcpGatewayError,
 } from '@/server/services/userMcp/gateway';
+import {
+  draftMeta,
+  isolated,
+  readyToolNames,
+  storedMcp,
+} from '@/server/services/userMcp/installation';
+import { installEnabled } from '@/server/services/userMcp/installGateway';
 
 /**
  * arckep (план chat-next-redesign, E2): подключения (MCP-коннекторы `mcp-arckep-*`) по REST.
@@ -81,10 +88,10 @@ const pickUserMcp = (customParams: unknown): ConnectorSummary['userMcp'] | undef
     ?.arckepUserMcp;
   if (!stored || typeof stored !== 'object') return undefined;
   const display: Record<string, string> = {};
+  const key = stored.kind === 'github' ? 'repo' : stored.kind === 'catalog' ? 'server' : 'host';
   if (stored.display && typeof stored.display === 'object') {
-    for (const [key, value] of Object.entries(stored.display as Record<string, unknown>)) {
-      if (typeof value === 'string') display[key] = value;
-    }
+    const value = (stored.display as Record<string, unknown>)[key];
+    if (typeof value === 'string' && !value.includes('enc:v1:')) display[key] = value;
   }
   return { display, kind: typeof stored.kind === 'string' ? stored.kind : '' };
 };
@@ -124,7 +131,8 @@ const hasSecretFilled = (settings: Record<string, unknown>): boolean => {
 
 export const summarizeConnector = (row: ConnectorRow, installed: boolean): ConnectorSummary => {
   const manifest = (row.manifest ?? {}) as { api?: unknown; meta?: Record<string, unknown> };
-  const meta = manifest.meta ?? {};
+  const personal = isolated(storedMcp(row.customParams)?.kind) && isArckepUserMcpId(row.identifier);
+  const meta = manifest.meta ?? (personal ? draftMeta(row.customParams) : {});
   const api = Array.isArray(manifest.api) ? manifest.api : [];
   const isUserMcp =
     isArckepUserMcpId(row.identifier) || row.identifier.startsWith(ARCKEP_USER_MCP_PREFIX);
@@ -135,17 +143,20 @@ export const summarizeConnector = (row: ConnectorRow, installed: boolean): Conne
       ? (row.settings as Record<string, unknown>)
       : {};
   const userMcp = isUserMcp ? pickUserMcp(row.customParams) : undefined;
+  const names = personal ? readyToolNames(row.identifier, manifest) : undefined;
   return {
     description: typeof meta.description === 'string' ? meta.description : '',
     identifier: row.identifier,
-    installed,
+    installed: installed && (!names || names.length > 0),
     publicSettings: pickPublicSettings(settings),
     secretFilled: hasSecretFilled(settings),
     settingsFilled: Object.keys(settings).length > 0,
     title: typeof meta.title === 'string' && meta.title ? meta.title : row.identifier,
-    tools: api
-      .map((item) => (item && typeof item === 'object' ? (item as { name?: unknown }).name : ''))
-      .filter((name): name is string => typeof name === 'string' && name.length > 0),
+    tools:
+      names ??
+      api
+        .map((item) => (item && typeof item === 'object' ? (item as { name?: unknown }).name : ''))
+        .filter((name): name is string => typeof name === 'string' && name.length > 0),
     type: row.type ?? 'customPlugin',
     ...(userMcp ? { userMcp } : {}),
   };
@@ -182,7 +193,9 @@ export class PluginService {
 
   async listInstalled(): Promise<ConnectorSummary[]> {
     const rows = await this.pluginModel.query();
-    return rows.map((row) => summarizeConnector(row as ConnectorRow, true));
+    return rows
+      .map((row) => summarizeConnector(row as ConnectorRow, true))
+      .filter((row) => row.installed);
   }
 
   async catalog(): Promise<ConnectorSummary[]> {
@@ -191,7 +204,7 @@ export class PluginService {
       this.pluginModel.query(),
     ]);
     const installedById = new Map(installed.map((row) => [row.identifier, row]));
-    // arckep (19.10.2026, этап 3): в каталог входят и СВОИ подключения `umcp-*` этого человека (installed: true,
+    // В каталог входят свои подключения, в том числе черновики (installed: false,
     // с `userMcp`): по этому ответу экран «Подключения» студии строит список и считает предел «10 своих».
     // Строки читаются через PluginModel человека, чужих здесь не бывает; в общем каталоге (`latestCatalogRows`)
     // их тоже нет — он собирается только по префиксу `mcp-arckep-`.
@@ -211,6 +224,7 @@ export class PluginService {
   }
 
   async install(identifier: string): Promise<ConnectorSummary | null> {
+    if (identifier.startsWith(ARCKEP_USER_MCP_PREFIX)) return null;
     const row = (await this.latestCatalogRows()).find((item) => item.identifier === identifier);
     if (!row) return null;
     const existing = await this.pluginModel.findById(identifier);
@@ -362,6 +376,18 @@ export class PluginService {
    * строка не пишется. Строка: `customParams = {mcp: {type: 'http', url}, arckepUserMcp: {kind, sealed, display}}`.
    */
   async createUserMcp(input: UserMcpCreateInput): Promise<ConnectorSummary> {
+    if (isolated(input.kind) && installEnabled()) {
+      throw new UserMcpGatewayError('Нужно подтверждение установки', 409);
+    }
+    const existing = await this.pluginModel.findById(input.identifier);
+    const previous = storedMcp(existing?.customParams);
+    if (
+      previous?.installVersion === 3 ||
+      previous?.attempts ||
+      (existing && previous?.kind !== input.kind)
+    ) {
+      throw new UserMcpGatewayError('Состояние подключения изменилось', 409);
+    }
     const tools = await listUserMcpTools({
       headers: buildUserMcpHeaders({
         arckepUserId: input.arckepUserId,
@@ -398,8 +424,15 @@ export class PluginService {
     if (!isArckepUserMcpId(identifier)) return null;
     const existing = await this.pluginModel.findById(identifier);
     if (!existing) return null;
-    const sealed = (existing.customParams as { arckepUserMcp?: { sealed?: unknown } } | null)
-      ?.arckepUserMcp?.sealed;
+    const stored = storedMcp(existing.customParams);
+    if (
+      stored?.installVersion === 3 ||
+      stored?.attempts ||
+      (installEnabled() && stored?.kind !== 'remote')
+    ) {
+      throw new UserMcpGatewayError('Нужно подтверждение установки', 409);
+    }
+    const sealed = stored?.sealed;
     if (typeof sealed !== 'string' || !sealed.startsWith('enc:v1:')) {
       throw new UserMcpGatewayError('Подключение повреждено: удалите его и добавьте заново', 409);
     }

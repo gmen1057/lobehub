@@ -1,6 +1,7 @@
 import type * as ModelBankModule from 'model-bank';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { LobeChatDatabase } from '@/database/type';
 import { createServerAgentToolsEngine } from '@/server/modules/Mecha';
 import { createServerAgentToolsEngine as createToolsEngine } from '@/server/modules/Mecha/AgentToolsEngine';
 import { seedActivatedStepToolsFromHistory } from '@/server/services/agentRuntime/activatedToolsFromHistory';
@@ -249,6 +250,25 @@ describe('AiAgentService.execAgent — arckep: свои подключения u
     const scheduled = await turn(second.id, { cronJobId: 'cron_1', trigger: 'cron' });
     expect(scheduled.found).toEqual([other]);
     expect(seedActivatedStepToolsFromHistory(history, scheduled.set)).toEqual([]);
+
+    // Existing choices are preserved, but neither a resumed turn nor a cron job
+    // may discover or reactivate a connection that now needs a fresh installation.
+    process.env.MCP_INSTALL_V3_ENABLED = 'true';
+    const draft = { identifier: UMCP, manifest: null, type: 'customPlugin' };
+    mockPluginQuery.mockResolvedValueOnce([draft]);
+    const staleScope = { ...lazy.scope, serverDB: {} as LobeChatDatabase, userId: 'test-user-id' };
+    const stale = await activatorRuntime.factory(staleScope);
+    expect((await stale.activateTools({ identifiers: [UMCP] })).state.activatedTools).toEqual([]);
+    mockPluginQuery.mockResolvedValueOnce([draft]);
+    expect(
+      await matchInstalledConnections(staleScope.serverDB, 'test-user-id', 'архив', lazy.scope),
+    ).toEqual([]);
+    mockPluginQuery.mockResolvedValueOnce([draft]).mockResolvedValueOnce([draft]);
+    const afterLoss = await turn(first.id, { cronJobId: 'cron_1', trigger: 'cron' });
+    expect(afterLoss.set.manifestMap[UMCP]).toBeUndefined();
+    expect(afterLoss.found).toEqual([]);
+    expect(first.plugins).toEqual([UMCP]);
+    delete process.env.MCP_INSTALL_V3_ENABLED;
 
     const denied = await turn(first.id, { additionalPluginIds: [UMCP], excludePluginIds: [UMCP] });
     expect(denied.found).toEqual([]);

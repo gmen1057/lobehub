@@ -44,10 +44,13 @@ import {
 import { isWorkspaceEnabled } from '@/server/services/projectWorkspace';
 import { resolveArckepUserId } from '@/server/services/toolExecution/serverRuntimes/arckepStudio';
 import { UserMcpGatewayError } from '@/server/services/userMcp/gateway';
+import type { InstallationRequest } from '@/server/services/userMcp/installation';
+import { installation, saveDraft } from '@/server/services/userMcp/installation';
 import type { ProviderConfig } from '@/types/user/settings';
 
 import { BaseController } from '../common/base.controller';
-import { PluginService, type UserMcpKind } from '../services/plugin.service';
+import type { UserMcpCreateInput, UserMcpKind } from '../services/plugin.service';
+import { PluginService, summarizeConnector } from '../services/plugin.service';
 
 /**
  * arckep: маршруты REST, которых не хватает студийному экрану
@@ -281,6 +284,31 @@ export class ArckepController extends BaseController {
     } catch (error) {
       if (error instanceof UserMcpGatewayError) return this.error(c, error.message, error.status);
       return this.handleError(c, error);
+    }
+  }
+
+  async userMcpInstallation(c: Context, mode: 'draft' | 'install' | 'status'): Promise<Response> {
+    c.header('Cache-Control', 'no-store');
+    const userId = this.getUserId(c);
+    if (!userId || this.getAuthType(c) !== 'arckep-service') {
+      return this.error(c, 'Только служебный вход студии', 403);
+    }
+    try {
+      const db = await this.getDatabase();
+      const arckepUserId = await resolveArckepUserId(db, userId);
+      if (mode === 'draft') {
+        const input = await this.getBody<Omit<UserMcpCreateInput, 'arckepUserId'>>(c);
+        const row = await saveDraft(db, userId, input);
+        return this.success(c, summarizeConnector(row, true), 'user mcp draft');
+      }
+      const { identifier } = this.getParams<{ identifier: string }>(c);
+      const request = mode === 'install' ? await this.getBody<InstallationRequest>(c) : undefined;
+      const state = await installation(db, userId, arckepUserId, identifier, request);
+      return this.success(c, state, 'user mcp installation');
+    } catch (error) {
+      if (error instanceof UserMcpGatewayError) return this.error(c, error.message, error.status);
+      // Database errors may include bound JSON values. Never echo or log them here.
+      return this.error(c, 'Не удалось получить состояние подключения', 500);
     }
   }
 

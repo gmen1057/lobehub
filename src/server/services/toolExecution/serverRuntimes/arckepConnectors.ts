@@ -90,7 +90,7 @@ export const matchInstalledConnections = async (
     const personal = row.identifier.startsWith(ARCKEP_USER_MCP_PREFIX);
     if (!personal && !row.identifier.startsWith('mcp-')) continue;
     const selected = personal ? getOperationMcpManifest(row.identifier, scope) : row.manifest;
-    if (personal && !selected) continue;
+    if (personal && (!row.manifest || !selected)) continue;
     const manifest = (selected ?? {}) as {
       api?: Array<{ name?: unknown }>;
       meta?: { description?: unknown; title?: unknown };

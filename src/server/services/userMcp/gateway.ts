@@ -86,7 +86,7 @@ const hintedStatus = (error: RpcError): number | undefined => {
   return Number.isInteger(hinted) && HINTED_STATUSES.has(hinted) ? hinted : undefined;
 };
 
-const statusForRpcError = (error: RpcError): number => {
+export const statusForRpcError = (error: RpcError): number => {
   const hinted = hintedStatus(error);
   if (hinted) return hinted;
   // Параметры вызова не те — человек может исправить; всё остальное — сбой шлюза.
@@ -124,7 +124,7 @@ const parseRpcBody = (text: string, contentType: string, id: number): any => {
  * Тело ответа не больше MAX_RESPONSE_BYTES: читается потоком и обрывается, как только предел пройден (а не
  * целиком в память и потом проверка длины); заявленный `Content-Length` сверх предела отклоняется сразу.
  */
-const readLimited = async (response: Response): Promise<string> => {
+export const readLimited = async (response: Response): Promise<string> => {
   const tooBig = () => new UserMcpGatewayError('Ответ сервера слишком большой', 502);
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
@@ -169,7 +169,10 @@ export const sanitizeUserMcpTools = (rawTools: unknown): UserMcpTool[] => {
       }
     }
     tools.push({
-      description: typeof item.description === 'string' ? item.description.slice(0, TOOL_DESCRIPTION_LIMIT) : '',
+      description:
+        typeof item.description === 'string'
+          ? item.description.slice(0, TOOL_DESCRIPTION_LIMIT)
+          : '',
       name,
       parameters,
     });
@@ -191,7 +194,9 @@ export interface ListUserMcpToolsOptions {
  * («недостаточно средств», «адрес внутренней сети запрещён») нужен человеку дословно; и он кеширует клиентов
  * в памяти навсегда — для разового вызова это утечка. Ошибка шлюза — `UserMcpGatewayError`, строка не пишется.
  */
-export const listUserMcpTools = async (options: ListUserMcpToolsOptions): Promise<UserMcpTool[]> => {
+export const listUserMcpTools = async (
+  options: ListUserMcpToolsOptions,
+): Promise<UserMcpTool[]> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const url = options.url ?? getUserMcpGatewayUrl();
   const timeoutMs = options.timeoutMs ?? USER_MCP_CREATE_TIMEOUT_MS;
@@ -283,7 +288,8 @@ export const listUserMcpTools = async (options: ListUserMcpToolsOptions): Promis
   for (let page = 0; page < MAX_TOOL_PAGES; page++) {
     const result = await send('tools/list', cursor ? { cursor } : undefined);
     if (Array.isArray(result?.tools)) raw.push(...result.tools);
-    cursor = typeof result?.nextCursor === 'string' && result.nextCursor ? result.nextCursor : undefined;
+    cursor =
+      typeof result?.nextCursor === 'string' && result.nextCursor ? result.nextCursor : undefined;
     if (!cursor) break;
   }
 

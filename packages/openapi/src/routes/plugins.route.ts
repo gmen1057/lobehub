@@ -44,6 +44,23 @@ export const UserMcpCreateSchema = z
   })
   .strict();
 
+const installationRequest = z
+  .object({
+    attempt_id: z
+      .string()
+      .uuid()
+      .transform((id) => id.toLowerCase()),
+    config_version: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
+
+const draftRequest = UserMcpCreateSchema.extend({ kind: z.enum(['catalog', 'github']) }).refine(
+  ({ display, kind }) => {
+    const key = kind === 'catalog' ? 'server' : 'repo';
+    return Object.keys(display).length === 1 && !!display[key] && !display[key].includes('enc:v1:');
+  },
+);
+
 // GET /api/v1/plugins — установленные подключения
 PluginsRoutes.get('/', requireAuth, async (c) => {
   const controller = new ArckepController();
@@ -61,6 +78,32 @@ PluginsRoutes.post('/user-mcp', requireAuth, zValidator('json', UserMcpCreateSch
   const controller = new ArckepController();
   return await controller.createUserMcp(c);
 });
+
+PluginsRoutes.post(
+  '/user-mcp/draft',
+  requireAuth,
+  zValidator('json', draftRequest, (result, c) => {
+    if (!result.success) return c.json({ error: 'Invalid MCP draft', success: false }, 400);
+  }),
+  (c) => new ArckepController().userMcpInstallation(c, 'draft'),
+);
+
+PluginsRoutes.get(
+  '/user-mcp/:identifier/installation',
+  requireAuth,
+  zValidator('param', UserMcpIdentifierSchema),
+  (c) => new ArckepController().userMcpInstallation(c, 'status'),
+);
+
+PluginsRoutes.post(
+  '/user-mcp/:identifier/installation',
+  requireAuth,
+  zValidator('param', UserMcpIdentifierSchema),
+  zValidator('json', installationRequest, (result, c) => {
+    if (!result.success) return c.json({ error: 'Invalid MCP attempt', success: false }, 400);
+  }),
+  (c) => new ArckepController().userMcpInstallation(c, 'install'),
+);
 
 // POST /api/v1/plugins/user-mcp/:identifier/refresh — перечитать tools/list своего подключения
 PluginsRoutes.post(
