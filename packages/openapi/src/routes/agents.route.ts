@@ -11,6 +11,7 @@ import { PaginationQuerySchema } from '../types';
 import {
   AgentIdParamSchema,
   CreateAgentRequestSchema,
+  UpdateAgentPluginsRequestSchema,
   UpdateAgentRequestSchema,
 } from '../types/agent.type';
 
@@ -130,9 +131,22 @@ AgentRoutes.get(
   },
 );
 
+// Keep this route separate. Older engines would strip preserveUserMcp from a regular PATCH.
+AgentRoutes.patch(
+  '/:id/plugins',
+  requireAuth,
+  requireAnyPermission(
+    getAllScopePermissions('AGENT_UPDATE'),
+    'You do not have permission to update Agent',
+  ),
+  zValidator('param', AgentIdParamSchema),
+  zValidator('json', UpdateAgentPluginsRequestSchema),
+  async (c) => new AgentController().updateAgentPlugins(c),
+);
+
 /**
  * Update an Agent
- * PUT /api/v1/agents/:id
+ * PATCH /api/v1/agents/:id
  * Requires Agent update permission
  */
 AgentRoutes.patch(

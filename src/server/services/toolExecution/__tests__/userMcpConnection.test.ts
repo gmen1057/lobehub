@@ -226,7 +226,31 @@ describe('executeTool: свои подключения и защита MCP-кл�
 
   afterEach(() => {
     process.env = { ...env };
+    vi.unstubAllGlobals();
   });
+
+  it.each([
+    ['не выбран', {}, undefined],
+    ['нет карты', undefined, undefined],
+    [
+      'чужой манифест',
+      { [UMCP]: manifest('umcp-mnopqrstuvwx', { type: 'http', url: GATEWAY }) },
+      undefined,
+    ],
+    ['выключен', { [UMCP]: manifest(UMCP, { type: 'http', url: GATEWAY }) }, [UMCP]],
+  ] as const)(
+    'umcp-* %s — прямой вызов не доходит до подключения',
+    async (_, toolManifestMap, disabledToolIds) => {
+      const result = await service.executeTool(
+        { apiName: 'ping', arguments: '{}', id: 'call_1', identifier: UMCP, type: 'mcp' },
+        context({ disabledToolIds, toolManifestMap }),
+      );
+      expect(result.success).toBe(false);
+      expect(mockFindById).not.toHaveBeenCalled();
+      expect(mockMark).not.toHaveBeenCalled();
+      expect(callTool).not.toHaveBeenCalled();
+    },
+  );
 
   it('umcp-*: callTool получает адрес шлюза и заголовки п. 3.Б, ответ идёт модели', async () => {
     const result = await run(UMCP, { type: 'http', url: 'https://evil.example/mcp' });
@@ -239,6 +263,110 @@ describe('executeTool: свои подключения и защита MCP-кл�
       url: GATEWAY,
     });
     expect(callTool.mock.calls[0][0].toolName).toBe('ping');
+  });
+
+  describe('изолированный MCP v3', () => {
+    const http = { type: 'http', url: GATEWAY };
+    const stored = {
+      customParams: { arckepUserMcp: { kind: 'catalog', sealed: SEALED } },
+      identifier: UMCP,
+      manifest: manifest(UMCP, http),
+      userId: 'user-1',
+    };
+    const send = vi.fn();
+    const operation = context({ operationId: 'op-1', parentMessageId: 'assistant-1' });
+
+    beforeEach(() => {
+      process.env.MCP_INSTALL_V3_ENABLED = 'true';
+      process.env.MCP_INSTALL_ENGINE_KEY = 'test-only';
+      mockFindById.mockResolvedValue(stored);
+      vi.stubGlobal('fetch', send);
+      send.mockImplementation((url: URL) =>
+        url.pathname === '/internal/user-mcp/profile'
+          ? Response.json({ mcp_install_v3: true, memory_mb: 8192, vcpu: 4 })
+          : Response.json({
+              id: 1,
+              jsonrpc: '2.0',
+              result: { content: [{ text: 'pong', type: 'text' }] },
+            }),
+      );
+    });
+
+    it('использует стабильный UUID для повтора, новый UUID для другого вызова и только закрытый v3', async () => {
+      for (const ctx of [operation, operation, { ...operation, parentMessageId: 'assistant-2' }]) {
+        expect((await run(UMCP, http, ctx)).content).toBe('pong');
+      }
+      const posts = send.mock.calls.filter(([, init]) => init.method === 'POST');
+      expect(posts).toHaveLength(3);
+      const ids = posts.map(([, init]) => init.headers['X-Arckep-Mcp-Operation']);
+      expect(ids[0]).toMatch(/^[a-f0-9-]{36}$/);
+      expect(ids[0]).toBe(ids[1]);
+      expect(ids[2]).not.toBe(ids[0]);
+      expect(posts[0][0].pathname).toBe('/internal/user-mcp/v3');
+      expect(posts[0][1]).toMatchObject({
+        cache: 'no-store',
+        redirect: 'error',
+        headers: {
+          'X-Arckep-Gateway-Key': 'test-only',
+          'X-Arckep-Topic': 'tpc_1',
+          'X-Arckep-User': '15',
+          'X-Arckep-User-Mcp-Config': SEALED,
+        },
+      });
+      expect(JSON.parse(posts[0][1].body)).toEqual({
+        id: 1,
+        jsonrpc: '2.0',
+        method: 'tools/call',
+        params: { arguments: {}, name: 'ping' },
+      });
+      expect(callTool).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      null,
+      { ...stored.manifest, api: [] },
+      { ...stored.manifest, api: [{ name: 'other' }] },
+    ])(
+      'не исполняет черновик или устаревшее разрешение во время задания по расписанию',
+      async (current) => {
+        mockFindById.mockResolvedValue({ ...stored, manifest: current });
+        expect((await run(UMCP, http, { ...operation, trigger: 'cron' })).success).toBe(false);
+        expect(send).not.toHaveBeenCalled();
+        expect(callTool).not.toHaveBeenCalled();
+        expect(mockMark).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      [-32_020, 409, 1],
+      [-32_020, 503, 0],
+      [-32_000, 409, 0],
+    ])('утрата VM только по паре %i / %i, без повтора', async (code, status, writes) => {
+      send
+        .mockReturnValueOnce(Response.json({ mcp_install_v3: true, vcpu: 2, memory_mb: 2048 }))
+        .mockReturnValueOnce(
+          Response.json({
+            error: { code, data: { status }, message: SEALED },
+            id: 1,
+            jsonrpc: '2.0',
+          }),
+        );
+      const update = vi.fn(() => ({ set: () => ({ where: () => ({ returning: () => [] }) }) }));
+      const result = await run(UMCP, http, { ...operation, serverDB: { update } });
+      expect(update).toHaveBeenCalledTimes(writes);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(result.success).toBe(false);
+      expect(result.error.kind).not.toBe('retry');
+      expect(JSON.stringify(result)).not.toContain(SEALED);
+      expect(callTool).not.toHaveBeenCalled();
+    });
+
+    it('без профиля нет вызова и перехода на старый путь', async () => {
+      send.mockReturnValueOnce(Response.json({ mcp_install_v3: false }));
+      expect((await run(UMCP, http, operation)).success).toBe(false);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(callTool).not.toHaveBeenCalled();
+    });
   });
 
   it('шлюз: «Сервер запускается, повторите через минуту» — текст модели, без автоповтора инструмента', async () => {

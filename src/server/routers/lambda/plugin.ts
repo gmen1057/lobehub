@@ -1,10 +1,15 @@
-import { type LobeTool } from '@lobechat/types';
+import { ARCKEP_USER_MCP_PREFIX } from '@lobechat/builtin-tools';
+import type { LobeTool } from '@lobechat/types';
 import { z } from 'zod';
 
 import { PluginModel } from '@/database/models/plugin';
 import { getServerDB } from '@/database/server';
 import { authedProcedure, publicProcedure, router } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
+
+// Personal connections belong to the Studio service routes. A generic plugin must
+// not overwrite an installation, inject a manifest, or expose customParams.sealed.
+const pluginId = z.string().refine((id) => !id.startsWith(ARCKEP_USER_MCP_PREFIX));
 
 const pluginProcedure = authedProcedure.use(serverDatabase).use(async (opts) => {
   const { ctx } = opts;
@@ -19,7 +24,7 @@ export const pluginRouter = router({
     .input(
       z.object({
         customParams: z.any(),
-        identifier: z.string(),
+        identifier: pluginId,
         manifest: z.any(),
         settings: z.any(),
         type: z.enum(['plugin', 'customPlugin']),
@@ -49,7 +54,7 @@ export const pluginRouter = router({
     .input(
       z.object({
         customParams: z.any(),
-        identifier: z.string(),
+        identifier: pluginId,
         manifest: z.any(),
         type: z.enum(['plugin', 'customPlugin']),
       }),
@@ -72,7 +77,9 @@ export const pluginRouter = router({
     const serverDB = await getServerDB();
     const pluginModel = new PluginModel(serverDB, ctx.userId);
 
-    return pluginModel.query();
+    return (await pluginModel.query()).filter(
+      (row) => !row.identifier.startsWith(ARCKEP_USER_MCP_PREFIX),
+    );
   }),
 
   removeAllPlugins: pluginProcedure.mutation(async ({ ctx }) => {
@@ -89,7 +96,7 @@ export const pluginRouter = router({
     .input(
       z.object({
         customParams: z.any().optional(),
-        id: z.string(),
+        id: pluginId,
         manifest: z.any().optional(),
         settings: z.any().optional(),
       }),

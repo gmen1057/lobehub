@@ -1,14 +1,17 @@
 // @vitest-environment node
+import { createHash } from 'node:crypto';
+
 import type { LobeChatDatabase } from '@lobechat/database';
-import { topics, userInstalledPlugins, users } from '@lobechat/database/schemas';
+import { agents, topics, userInstalledPlugins, users } from '@lobechat/database/schemas';
 import { getTestDB } from '@lobechat/database/test-utils';
 import { and, eq } from 'drizzle-orm';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ArckepRoutes from '../../../../../packages/openapi/src/routes/arckep.route';
 import PluginsRoutes from '../../../../../packages/openapi/src/routes/plugins.route';
 import { gatePaidToolCall, markTopicUntrusted } from '../../toolExecution/topicTrust';
 import { UserMcpGatewayError } from '../gateway';
+import { markInstanceLost } from '../installation';
 
 /**
  * arckep (19.10.2026, этап 3, п. 3.В и 3.Д): REST своих подключений (`/api/v1/plugins/user-mcp`) и решений по
@@ -20,6 +23,22 @@ const state = vi.hoisted(() => ({ db: undefined as any }));
 const mockList = vi.hoisted(() => vi.fn());
 
 vi.mock('@/database/core/db-adaptor', () => ({ getServerDB: async () => state.db }));
+// Keep these REST tests independent of the job worker, model registry and cron runtime.
+vi.mock('../../../../../packages/openapi/src/routes/arckep-engine-slot.route', () => ({
+  default: { routes: [] },
+}));
+vi.mock('../../../../../packages/openapi/src/controllers/arckep-cron.controller', () => ({}));
+vi.mock('@/server/globalConfig', () => ({}));
+vi.mock('@/database/repositories/aiInfra', () => ({}));
+vi.mock('@/database/models/agent', () => ({}));
+vi.mock('@/database/models/userMemory', () => ({}));
+vi.mock('@/database/models/userMemory/preference', () => ({}));
+vi.mock('@/server/services/agent', () => ({}));
+vi.mock('@/server/services/memory/userMemory/arckepAutoExtract', () => ({}));
+vi.mock('@/server/services/projectWorkspace', () => ({}));
+vi.mock('@/server/modules/AgentRuntime/arckepSearch', () => ({}));
+vi.mock('@/server/modules/AgentRuntime/reasoningLevels', () => ({}));
+vi.mock('@/server/modules/AgentRuntime/serverModelParams', () => ({}));
 vi.mock('../../toolExecution/serverRuntimes/arckepStudio', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   resolveArckepUserId: async () => 15,
@@ -66,7 +85,11 @@ const call = (
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
     headers: {
       'Content-Type': 'application/json',
-      ...(options.auth === undefined ? { 'x-test-auth': 'arckep-service' } : options.auth ? { 'x-test-auth': options.auth } : {}),
+      ...(options.auth === undefined
+        ? { 'x-test-auth': 'arckep-service' }
+        : options.auth
+          ? { 'x-test-auth': options.auth }
+          : {}),
       ...(options.user ? { 'x-test-user': options.user } : {}),
     },
     method,
@@ -130,13 +153,20 @@ describe('REST своих подключений', () => {
         meta: { description: 'Мои заметки', title: 'Мой Notion' },
         type: 'mcp',
       });
-      expect((row.manifest as any).api.map((api: any) => api.name)).toEqual(['search', 'read_page']);
+      expect((row.manifest as any).api.map((api: any) => api.name)).toEqual([
+        'search',
+        'read_page',
+      ]);
       expect(row.settings).toEqual({});
     });
 
     it('только служебный вход студии: ключ API и вход без прав не создают, шлюз не зовётся', async () => {
-      expect((await call('POST', '/plugins/user-mcp', { auth: 'apikey', body: body() })).status).toBe(403);
-      expect((await call('POST', '/plugins/user-mcp', { auth: '', body: body() })).status).toBe(401);
+      expect(
+        (await call('POST', '/plugins/user-mcp', { auth: 'apikey', body: body() })).status,
+      ).toBe(403);
+      expect((await call('POST', '/plugins/user-mcp', { auth: '', body: body() })).status).toBe(
+        401,
+      );
       expect(mockList).not.toHaveBeenCalled();
       expect(await rows()).toHaveLength(0);
     });
@@ -156,7 +186,10 @@ describe('REST своих подключений', () => {
       ['описание длиннее 300', { description: 'x'.repeat(301) }],
       ['display — не строки', { display: { host: 5 } }],
       ['значение display длиннее 200', { display: { host: 'x'.repeat(201) } }],
-      ['display больше 10 полей', { display: Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`k${i}`, 'v'])) }],
+      [
+        'display больше 10 полей',
+        { display: Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`k${i}`, 'v'])) },
+      ],
       ['лишнее поле token', { token: 'plain-secret' }],
       ['лишнее поле url', { url: 'https://example.com/mcp' }],
     ])('поля: %s → 400, ничего не записано', async (_name, patch) => {
@@ -210,6 +243,325 @@ describe('REST своих подключений', () => {
     });
   });
 
+  describe('MCP v3', () => {
+    const endpoint = '/plugins/user-mcp/' + ID + '/installation';
+    const draft = body({ display: { repo: 'demo/project' }, kind: 'github' });
+    const save = (data: unknown = draft) => call('POST', '/plugins/user-mcp/draft', { body: data });
+    const version = createHash('sha256').update(SEALED, 'utf8').digest('hex');
+    const attempt = '156267de-4cf7-4691-85d5-863b41545770';
+    const second = '156267de-4cf7-4691-85d5-863b41545771';
+    const install = (id = attempt, hash = version) =>
+      call('POST', endpoint, { body: { attempt_id: id, config_version: hash } });
+    const get = async () => (await (await call('GET', endpoint)).json()).data;
+    const rpc = (items = [{ name: 'ping' }]) =>
+      Response.json({ id: 1, jsonrpc: '2.0', result: { tools: items } });
+    const gateway = vi.fn();
+    const action = vi.fn();
+    const result = vi.fn();
+
+    beforeEach(() => {
+      vi.stubEnv('MCP_INSTALL_V3_ENABLED', 'true');
+      vi.stubEnv('MCP_INSTALL_ENGINE_KEY', 'mock-key');
+      vi.stubGlobal('fetch', gateway);
+      action.mockImplementation(() => rpc());
+      result.mockImplementation(() => new Response(null, { status: 404 }));
+      gateway.mockImplementation((url: URL, init: RequestInit) => {
+        switch (url.pathname) {
+          case '/internal/user-mcp/profile': {
+            return Response.json({ mcp_install_v3: true, memory_mb: 2048, vcpu: 2 });
+          }
+          case '/internal/user-mcp/result': {
+            return result(init);
+          }
+          case '/internal/user-mcp/v3': {
+            return action(init);
+          }
+          default: {
+            throw new Error('Unexpected gateway URL');
+          }
+        }
+      });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    });
+
+    it('черновик виден только владельцу в каталоге, запуск и обновление закрыты даже при откате', async () => {
+      const response = await save();
+      const text = await response.text();
+      expect(text).not.toMatch(/enc:v1:|installVersion|attempts/);
+      const summary = JSON.parse(text).data;
+      expect(summary).toMatchObject({
+        identifier: ID,
+        installed: false,
+        title: draft.title,
+        tools: [],
+        userMcp: { display: draft.display, kind: draft.kind },
+      });
+      const [row] = await rows();
+      expect(row.manifest).toBeNull();
+      expect(row.customParams).toMatchObject({
+        arckepUserMcp: { installVersion: 3, sealed: SEALED },
+      });
+      expect((await save()).status).toBe(200);
+      expect((await save({ ...draft, sealed: SEALED_B })).status).toBe(409);
+      expect(await get()).toEqual({
+        attempt_id: null,
+        config_version: version,
+        connection_id: ID,
+        kind: 'github',
+        ready: false,
+        tool_count: 0,
+      });
+      expect((await (await call('GET', '/plugins/catalog')).json()).data.plugins).toContainEqual(
+        summary,
+      );
+      expect(await (await call('GET', '/plugins')).text()).not.toContain(ID);
+      expect(await (await call('GET', '/plugins/catalog', { user: 'u2' })).text()).not.toContain(
+        ID,
+      );
+      expect((await call('GET', endpoint, { user: 'u2' })).status).toBe(404);
+      expect((await call('GET', endpoint, { auth: 'apikey' })).status).toBe(403);
+      expect(
+        (await call('POST', '/plugins/user-mcp/draft', { auth: 'apikey', body: draft })).status,
+      ).toBe(403);
+      expect(
+        (
+          await call('POST', endpoint, {
+            auth: 'apikey',
+            body: { attempt_id: attempt, config_version: version },
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await call('POST', endpoint, {
+            body: { attempt_id: attempt, config_version: version, ready: true },
+          })
+        ).status,
+      ).toBe(400);
+      expect((await install(attempt, 'f'.repeat(64))).status).toBe(409);
+      expect((await call('POST', '/plugins/' + ID + '/install')).status).toBe(404);
+      for (const enabled of ['true', 'false']) {
+        vi.stubEnv('MCP_INSTALL_V3_ENABLED', enabled);
+        expect((await call('POST', '/plugins/user-mcp', { body: draft })).status).toBe(409);
+        expect((await call('POST', '/plugins/user-mcp/' + ID + '/refresh')).status).toBe(409);
+      }
+      expect((await install()).status).toBe(503);
+      expect((await save()).status).toBe(503);
+      expect(mockList).not.toHaveBeenCalled();
+      expect(gateway).not.toHaveBeenCalled();
+    });
+
+    it('конкурирующие подтверждения и потеря ответа после записи дают ровно один список', async () => {
+      await save();
+      const started = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<Response>();
+      action.mockImplementationOnce(() => {
+        started.resolve();
+        return reply.promise;
+      });
+      const first = install();
+      await started.promise;
+      expect(await get()).toMatchObject({ attempt_id: attempt, ready: false });
+      expect((await install(second)).status).toBe(409);
+      expect((await install()).status).toBe(409);
+      reply.resolve(rpc());
+      expect((await first).status).toBe(200);
+      const status = await get();
+      expect(status).toEqual({
+        attempt_id: attempt,
+        config_version: version,
+        connection_id: ID,
+        kind: 'github',
+        ready: true,
+        tool_count: 1,
+      });
+      expect((await (await install()).json()).data).toEqual(status);
+      expect((await install(second)).status).toBe(409);
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(action.mock.calls[0][0]).toMatchObject({
+        cache: 'no-store',
+        redirect: 'error',
+        method: 'POST',
+        headers: {
+          'X-Arckep-User': '15',
+          'X-Arckep-Gateway-Key': 'mock-key',
+          'X-Arckep-Mcp-Attempt': attempt,
+          'X-Arckep-User-Mcp-Config': SEALED,
+          'X-Arckep-User-Mcp-Id': ID,
+        },
+      });
+      expect(JSON.parse(action.mock.calls[0][0].body)).toEqual({
+        id: 1,
+        jsonrpc: '2.0',
+        method: 'tools/list',
+        params: {},
+      });
+      expect((await rows())[0].customParams).toMatchObject({
+        arckepUserMcp: { installVersion: 3 },
+      });
+      expect(await (await call('GET', '/plugins')).text()).not.toContain(SEALED);
+    });
+
+    it('поздний список после 503 фиксируется через GET один раз, после утраты VM старый кэш не оживляет его', async () => {
+      await save();
+      action.mockReturnValueOnce(
+        Response.json({ id: 1, jsonrpc: '2.0', error: { data: { status: 503 }, message: SEALED } }),
+      );
+      const failure = await install();
+      expect(failure.status).toBe(503);
+      expect(await failure.text()).not.toContain(SEALED);
+      expect(await get()).toMatchObject({ ready: false });
+      result.mockImplementation(() => Response.json({ tools: [{ name: 'find' }] }));
+      expect(await get()).toMatchObject({ attempt_id: attempt, ready: true });
+      expect(result.mock.calls[1][0]).toMatchObject({
+        method: 'GET',
+        headers: { 'X-Arckep-Mcp-Attempt': attempt },
+      });
+      const [ready] = await rows();
+      await markInstanceLost(db, ready);
+      expect(await get()).toMatchObject({ attempt_id: attempt, ready: false, tool_count: 0 });
+      expect((await install()).status).toBe(409);
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(result).toHaveBeenCalledTimes(2);
+      expect((await install(second)).status).toBe(200);
+      await markInstanceLost(db, ready);
+      expect(await get()).toMatchObject({ attempt_id: second, ready: true });
+      expect((await rows())[0].customParams).toMatchObject({
+        arckepUserMcp: { installVersion: 3, sealed: SEALED },
+      });
+    });
+
+    it('два черновика конкурируют за последнее место, без раскрытия лишних полей', async () => {
+      const bad = await save({
+        ...draft,
+        display: { ...draft.display, token: 'must-stay-private' },
+      });
+      expect(bad.status).toBe(400);
+      expect(await bad.text()).not.toContain('must-stay-private');
+      const request = (i: number) =>
+        save({ ...draft, identifier: 'umcp-' + String(i).padStart(12, '0') });
+      for (let i = 0; i < 9; i++) expect((await request(i)).status).toBe(200);
+      const responses = await Promise.all([request(9), request(10)]);
+      expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
+      expect(await rows()).toHaveLength(10);
+      expect(gateway).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['другой идентификатор', 'umcp-remote000001', 'Достигнут предел подключений'],
+      ['тот же идентификатор', ID, 'Состояние подключения изменилось'],
+    ])('HTTPS и черновик при девяти подключениях, %s', async (_, identifier, error) => {
+      const ready = 'umcp-remote000000';
+      const remote = (id: string) =>
+        call('POST', '/plugins/user-mcp', { body: body({ identifier: id, sealed: SEALED_B }) });
+      expect((await remote(ready)).status).toBe(200);
+      await db.insert(agents).values({ plugins: [ready], userId: 'u1' });
+      for (let i = 0; i < 8; i++) {
+        expect(
+          (await save({ ...draft, identifier: 'umcp-' + String(i).padStart(12, '0') })).status,
+        ).toBe(200);
+      }
+      expect(await rows()).toHaveLength(9);
+
+      // Finish a competing draft while the HTTPS list is still in flight.
+      const started = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<typeof tools>();
+      mockList.mockImplementationOnce(() => {
+        started.resolve();
+        return reply.promise;
+      });
+      const waiting = remote(identifier);
+      await started.promise;
+      const saved = await save();
+      reply.resolve(tools);
+      const lost = await waiting;
+      expect(saved.status).toBe(200);
+      const mine = await rows();
+      expect.soft(mine.length).toBe(10);
+      expect.soft(mine.find((row) => row.identifier === ID)).toMatchObject({
+        customParams: { arckepUserMcp: { installVersion: 3, kind: 'github', sealed: SEALED } },
+        manifest: null,
+      });
+      expect(lost.status).toBe(409);
+      expect(await lost.json()).toMatchObject({ error, success: false });
+      expect((await remote(ready)).status).toBe(200);
+      expect((await call('POST', '/plugins/user-mcp/' + ready + '/refresh')).status).toBe(200);
+      expect(await rows()).toHaveLength(10);
+      expect(await db.select({ plugins: agents.plugins }).from(agents)).toEqual([
+        { plugins: [ready] },
+      ]);
+      expect(gateway).not.toHaveBeenCalled();
+    });
+
+    it('запоздалое обновление HTTPS не заменяет черновик, созданный после удаления', async () => {
+      const remote = () => call('POST', '/plugins/user-mcp', { body: body() });
+      expect((await remote()).status).toBe(200);
+      mockList.mockImplementationOnce(async () => {
+        await call('DELETE', '/plugins/' + ID);
+        await save({ ...draft, sealed: SEALED_B });
+        return tools;
+      });
+      expect((await remote()).status).toBe(409);
+      expect(await get()).toMatchObject({ attempt_id: null, kind: 'github', ready: false });
+      expect(gateway).not.toHaveBeenCalled();
+    });
+
+    it('удаление и замена во время запроса не позволяют вернуть прежний список', async () => {
+      await save();
+      action.mockImplementationOnce(async () => {
+        await call('DELETE', '/plugins/' + ID);
+        await save({ ...draft, sealed: SEALED_B });
+        return rpc();
+      });
+      expect((await install()).status).toBe(409);
+      expect(await get()).toMatchObject({ attempt_id: null, ready: false });
+      expect((await rows())[0].manifest).toBeNull();
+    });
+
+    it('непригодный список, несогласованный профиль и пустой ключ не открывают инструменты', async () => {
+      await save();
+      action.mockReturnValueOnce(rpc([{ name: 'invalid name' }]));
+      expect((await install()).status).toBe(422);
+      gateway.mockReturnValueOnce(Response.json({ mcp_install_v3: false }));
+      expect((await install(second)).status).toBe(503);
+      expect((await install()).status).toBe(409);
+      vi.stubEnv('MCP_INSTALL_ENGINE_KEY', '');
+      expect((await install('156267de-4cf7-4691-85d5-863b41545772')).status).toBe(503);
+      expect(await get()).toMatchObject({ ready: false });
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(mockList).not.toHaveBeenCalled();
+    });
+
+    it('старый готовый каталог не запускается повторно, HTTPS остаётся на прежнем пути', async () => {
+      vi.stubEnv('MCP_INSTALL_V3_ENABLED', 'false');
+      await call('POST', '/plugins/user-mcp', { body: body({ kind: 'catalog' }) });
+      vi.stubEnv('MCP_INSTALL_V3_ENABLED', 'true');
+      expect(await get()).toMatchObject({
+        attempt_id: null,
+        kind: 'catalog',
+        ready: true,
+        tool_count: 2,
+      });
+      expect((await install()).status).toBe(409);
+      expect((await call('POST', '/plugins/user-mcp/' + ID + '/refresh')).status).toBe(409);
+      await markInstanceLost(db, (await rows())[0]);
+      expect(await get()).toMatchObject({ attempt_id: null, ready: false });
+      expect((await save(body())).status).toBe(400);
+      expect((await call('POST', '/plugins/user-mcp', { body: body(), user: 'u2' })).status).toBe(
+        200,
+      );
+      expect((await call('GET', endpoint, { user: 'u2' })).status).toBe(400);
+      expect(
+        (await call('POST', '/plugins/user-mcp/' + ID + '/refresh', { user: 'u2' })).status,
+      ).toBe(200);
+      expect(gateway).not.toHaveBeenCalled();
+    });
+  });
+
   describe('список, настройки, удаление, обновление', () => {
     beforeEach(async () => {
       await call('POST', '/plugins/user-mcp', { body: body() });
@@ -222,15 +574,31 @@ describe('REST своих подключений', () => {
       const mine = JSON.parse(text).data.plugins.find((p: any) => p.identifier === ID);
       expect(mine.userMcp).toEqual({ display: { host: 'notion.example' }, kind: 'remote' });
       expect(Object.keys(mine).sort()).toEqual(
-        ['description', 'identifier', 'installed', 'settingsFilled', 'title', 'tools', 'type', 'userMcp'].sort(),
+        [
+          'description',
+          'identifier',
+          'installed',
+          'publicSettings',
+          'secretFilled',
+          'settingsFilled',
+          'title',
+          'tools',
+          'type',
+          'userMcp',
+        ].sort(),
       );
+      expect(mine).toMatchObject({ publicSettings: {}, secretFilled: false });
     });
 
     it('каталог: свои umcp-* этого человека (installed: true, с userMcp), чужих нет; установить из каталога нельзя', async () => {
       // у человека B (u2) своё подключение с другим идентификатором
       const other = 'umcp-zzzzzzzzzzzz';
       await call('POST', '/plugins/user-mcp', {
-        body: body({ display: { host: 'other.example' }, identifier: other, title: 'Чужой сервер' }),
+        body: body({
+          display: { host: 'other.example' },
+          identifier: other,
+          title: 'Чужой сервер',
+        }),
         user: 'u2',
       });
 
@@ -265,7 +633,9 @@ describe('REST своих подключений', () => {
     });
 
     it('PATCH настроек для umcp-* отклоняется: ключи зашифрованы целиком', async () => {
-      const response = await call('PATCH', `/plugins/${ID}`, { body: { settings: { 'X-MCP-Host': 'x' } } });
+      const response = await call('PATCH', `/plugins/${ID}`, {
+        body: { settings: { 'X-MCP-Host': 'x' } },
+      });
       expect(response.status).toBe(400);
       expect((await response.json()).error).toContain('нет настроек');
       expect((await rows())[0].settings).toEqual({});
@@ -279,7 +649,9 @@ describe('REST своих подключений', () => {
     });
 
     it('refresh: перечитывает инструменты, название и описание остаются; ответ без шифротекста', async () => {
-      mockList.mockResolvedValueOnce([{ description: 'Новый', name: 'create_page', parameters: { type: 'object' } }]);
+      mockList.mockResolvedValueOnce([
+        { description: 'Новый', name: 'create_page', parameters: { type: 'object' } },
+      ]);
       const response = await call('POST', `/plugins/user-mcp/${ID}/refresh`);
       expect(response.status).toBe(200);
       const text = await response.text();
@@ -297,14 +669,20 @@ describe('REST своих подключений', () => {
           'X-Arckep-User-Mcp-Refresh': '1',
         }),
       });
-      expect(((await rows())[0].manifest as any).api.map((api: any) => api.name)).toEqual(['create_page']);
+      expect(((await rows())[0].manifest as any).api.map((api: any) => api.name)).toEqual([
+        'create_page',
+      ]);
       expect((await rows())[0].customParams).toMatchObject({ arckepUserMcp: { sealed: SEALED } });
     });
 
     it('refresh: чужое и несуществующее подключение — 404, обычный ключ API — 403, ошибка шлюза — её текст', async () => {
-      expect((await call('POST', `/plugins/user-mcp/${ID}/refresh`, { user: 'u2' })).status).toBe(404);
+      expect((await call('POST', `/plugins/user-mcp/${ID}/refresh`, { user: 'u2' })).status).toBe(
+        404,
+      );
       expect((await call('POST', '/plugins/user-mcp/umcp-zzzzzzzzzzzz/refresh')).status).toBe(404);
-      expect((await call('POST', `/plugins/user-mcp/${ID}/refresh`, { auth: 'apikey' })).status).toBe(403);
+      expect(
+        (await call('POST', `/plugins/user-mcp/${ID}/refresh`, { auth: 'apikey' })).status,
+      ).toBe(403);
       // не по формату — 400 до базы
       expect((await call('POST', '/plugins/user-mcp/mcp-arckep-figma/refresh')).status).toBe(400);
 
@@ -330,14 +708,27 @@ describe('REST своих подключений', () => {
 describe('REST подтверждений платных запусков', () => {
   let db: LobeChatDatabase;
   const topicId = 'tpc_rest';
-  const toolCall = { apiName: 'create_image', arguments: '{"prompt":"кот"}', identifier: 'mcp-arckep-studio-images' };
+  const toolCall = {
+    apiName: 'create_image',
+    arguments: '{"prompt":"кот"}',
+    identifier: 'mcp-arckep-studio-images',
+  };
 
   const ask = async () => {
     const held = await gatePaidToolCall(db, 'u1', topicId, toolCall);
     if (held.action !== 'blocked') throw new Error('unreachable');
-    return JSON.parse(held.content.split('\n').find((l) => l.startsWith('ARCKEP_CONFIRM '))!.slice(15)).id as string;
+    return JSON.parse(
+      held.content
+        .split('\n')
+        .find((l) => l.startsWith('ARCKEP_CONFIRM '))!
+        .slice(15),
+    ).id as string;
   };
-  const decide = (id: string, action: unknown, options: { auth?: string; topic?: string; user?: string } = {}) =>
+  const decide = (
+    id: string,
+    action: unknown,
+    options: { auth?: string; topic?: string; user?: string } = {},
+  ) =>
     call('POST', `/arckep/topics/${options.topic ?? topicId}/confirmations/${id}`, {
       auth: options.auth,
       body: { action },
@@ -372,7 +763,9 @@ describe('REST подтверждений платных запусков', () =
     const id = await ask();
     expect((await (await decide(id, 'reject')).json()).data).toEqual({ status: 'rejected' });
     expect((await decide(id, 'approve')).status).toBe(409);
-    expect(await gatePaidToolCall(db, 'u1', topicId, toolCall)).toMatchObject({ code: 'ARCKEP_CONFIRMATION_REJECTED' });
+    expect(await gatePaidToolCall(db, 'u1', topicId, toolCall)).toMatchObject({
+      code: 'ARCKEP_CONFIRMATION_REJECTED',
+    });
   });
 
   it('просроченный запрос — 410', async () => {
@@ -394,7 +787,9 @@ describe('REST подтверждений платных запусков', () =
     expect((await decide(id, 'approve', { user: 'u2' })).status).toBe(404);
     expect((await decide(id, 'approve', { topic: 'tpc_u2' })).status).toBe(404);
     expect((await decide('cfm_00000000000000000000', 'approve')).status).toBe(404);
-    expect(await gatePaidToolCall(db, 'u1', topicId, toolCall)).toMatchObject({ code: 'ARCKEP_CONFIRMATION_REQUIRED' });
+    expect(await gatePaidToolCall(db, 'u1', topicId, toolCall)).toMatchObject({
+      code: 'ARCKEP_CONFIRMATION_REQUIRED',
+    });
   });
 
   it('только служебный вход студии; поля проверяются', async () => {

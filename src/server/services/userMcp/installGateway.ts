@@ -1,0 +1,161 @@
+import { v5 as uuidV5 } from 'uuid';
+
+import type { ToolCallContent } from '@/libs/mcp';
+
+import type { UserMcpHeadersInput } from './gateway';
+import {
+  buildUserMcpHeaders,
+  getUserMcpGatewayUrl,
+  readLimited,
+  sanitizeUserMcpTools,
+  statusForRpcError,
+  USER_MCP_CREATE_TIMEOUT_MS,
+  UserMcpGatewayError,
+} from './gateway';
+
+export const installEnabled = () => /^(?:1|true)$/i.test(process.env.MCP_INSTALL_V3_ENABLED ?? '');
+export const installUnavailable = () => new UserMcpGatewayError('Установка сейчас недоступна', 503);
+
+// Only a response to tools/call with this exact pair proves loss before dispatch.
+export class UserMcpInstanceLost extends UserMcpGatewayError {
+  constructor() {
+    super('Подключение нужно установить заново на экране «Подключения».', 409);
+  }
+}
+
+interface GatewayResponse {
+  error?: { code?: number; data?: { status?: unknown } };
+  id?: unknown;
+  jsonrpc?: unknown;
+  mcp_install_v3?: unknown;
+  memory_mb?: unknown;
+  result?: { content?: ToolCallContent[]; isError?: boolean; tools?: unknown };
+  tools?: unknown;
+  vcpu?: unknown;
+}
+
+const readGateway = async (
+  path: 'profile' | 'result' | 'v3',
+  headers: Record<string, string>,
+  timeout: number,
+  body?: string,
+): Promise<GatewayResponse> => {
+  const key = process.env.MCP_INSTALL_ENGINE_KEY?.trim();
+  if (!key || !installEnabled()) throw installUnavailable();
+  try {
+    const url = new URL('/internal/user-mcp/' + path, getUserMcpGatewayUrl());
+    const response = await fetch(url, {
+      body,
+      cache: 'no-store',
+      headers: {
+        ...headers,
+        'Cache-Control': 'no-store',
+        'Content-Type': 'application/json',
+        'X-Arckep-Gateway-Key': key,
+      },
+      method: body ? 'POST' : 'GET',
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeout),
+    });
+    if (path === 'result' && response.status === 404) {
+      await response.body?.cancel();
+      return {};
+    }
+    const raw = await readLimited(response);
+    if (response.status !== 200) {
+      if (path !== 'v3' || response.status === 503) throw installUnavailable();
+      throw new UserMcpGatewayError('Шлюз отклонил запрос', 502);
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') throw installUnavailable();
+    return parsed;
+  } catch (error) {
+    if (error instanceof UserMcpGatewayError) throw error;
+    // Never forward response bodies or transport errors (headers and configuration).
+    throw installUnavailable();
+  }
+};
+
+export const checkInstallProfile = async () => {
+  const profile = await readGateway('profile', {}, 5000);
+  if (
+    profile.mcp_install_v3 !== true ||
+    !(
+      (profile.vcpu === 2 && profile.memory_mb === 2048) ||
+      (profile.vcpu === 4 && profile.memory_mb === 8192)
+    )
+  ) {
+    throw installUnavailable();
+  }
+};
+
+const runRpc = async (
+  method: 'tools/call' | 'tools/list',
+  headers: Record<string, string>,
+  params: Record<string, unknown>,
+) => {
+  const response = await readGateway(
+    'v3',
+    headers,
+    method === 'tools/list' ? USER_MCP_CREATE_TIMEOUT_MS : 60_000,
+    JSON.stringify({ id: 1, jsonrpc: '2.0', method, params }),
+  );
+  if (response.jsonrpc !== '2.0' || response.id !== 1) throw installUnavailable();
+  if (response.error) {
+    if (
+      method === 'tools/call' &&
+      response.error.code === -32_020 &&
+      response.error.data?.status === 409
+    ) {
+      throw new UserMcpInstanceLost();
+    }
+    throw new UserMcpGatewayError('Шлюз отклонил запрос', statusForRpcError(response.error));
+  }
+  if (!response.result) throw installUnavailable();
+  return response.result;
+};
+
+export const installationTools = async (
+  input: UserMcpHeadersInput,
+  attemptId: string,
+  source: 'install' | 'result',
+) => {
+  const headers = { ...buildUserMcpHeaders(input), 'X-Arckep-Mcp-Attempt': attemptId };
+  const response =
+    source === 'result'
+      ? await readGateway('result', headers, 5000)
+      : await runRpc('tools/list', headers, {});
+  return sanitizeUserMcpTools(response.tools);
+};
+
+export const callInstalledTool = async (
+  input: UserMcpHeadersInput,
+  call: { args: unknown; id: string; name: string; operationId?: string; parentMessageId?: string },
+) => {
+  if (!call.operationId || !call.id) throw installUnavailable();
+  // A runtime retry reuses the assistant message and call id. Different calls within
+  // the same operation must never share a claim, including parallel invocations.
+  const operation = uuidV5(
+    JSON.stringify([
+      'arckep:user-mcp',
+      input.arckepUserId,
+      input.identifier,
+      input.topicId,
+      call.operationId,
+      call.parentMessageId,
+      call.id,
+    ]),
+    uuidV5.URL,
+  );
+  await checkInstallProfile();
+  const result = await runRpc(
+    'tools/call',
+    {
+      ...buildUserMcpHeaders(input),
+      'X-Arckep-Mcp-Operation': operation,
+    },
+    { arguments: call.args, name: call.name },
+  );
+  if (!Array.isArray(result.content)) throw installUnavailable();
+  return { ...result, content: result.content };
+};

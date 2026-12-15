@@ -9,10 +9,12 @@ import { ArckepLayoutIdentifier } from '@lobechat/builtin-tool-arckep-layout';
 import { SkillsIdentifier } from '@lobechat/builtin-tool-skills';
 import { SkillsExecutionRuntime } from '@lobechat/builtin-tool-skills/executionRuntime';
 import { TopicReferenceIdentifier } from '@lobechat/builtin-tool-topic-reference';
-import { TEXT_FILE_TOOL } from '@lobechat/builtin-tools';
+import { isArckepUserMcpId, TEXT_FILE_TOOL } from '@lobechat/builtin-tools';
 
 import { AgentSkillModel } from '@/database/models/agentSkill';
+import { PluginModel } from '@/database/models/plugin';
 import { filterBuiltinSkills, filterUserSkills, isHeadlessSkillMode } from '@/helpers/skillFilters';
+import { installEnabled } from '@/server/services/userMcp/installGateway';
 
 import { markTopicIfUserMcp } from '../topicTrust';
 import { withSkillTools } from './skillTools';
@@ -36,6 +38,14 @@ const NON_DISCOVERABLE_TOOL_IDS = new Set<string>([
 export const activatorRuntime: ServerRuntimeRegistration = {
   factory: async (context) => {
     const activatedIds: string[] = [];
+    // A resumed turn can still have a manifest after a confirmed VM loss.
+    // The current installation can only narrow the operation's existing scope.
+    const activeConnections = async (ids: string[]) => {
+      if (!installEnabled() || !ids.some(isArckepUserMcpId)) return;
+      if (!context.serverDB || !context.userId) return new Set<string>();
+      const rows = await new PluginModel(context.serverDB, context.userId).query();
+      return new Set(rows.filter((row) => row.manifest?.api?.length).map((row) => row.identifier));
+    };
 
     // Create SkillsExecutionRuntime for activateSkill delegation
     let skillsRuntime: SkillsExecutionRuntime | undefined;
@@ -71,9 +81,11 @@ export const activatorRuntime: ServerRuntimeRegistration = {
       getAvailableToolManifests: async (): Promise<ToolManifestInfo[]> => {
         const disabledSet = new Set(context.disabledToolIds ?? []);
         const available: ToolManifestInfo[] = [];
+        const active = await activeConnections(Object.keys(context.toolManifestMap));
 
         for (const [id, manifest] of Object.entries(context.toolManifestMap)) {
           if (!manifest || NON_DISCOVERABLE_TOOL_IDS.has(id) || disabledSet.has(id)) continue;
+          if (active && isArckepUserMcpId(id) && !active.has(id)) continue;
 
           available.push({
             apiDescriptions: (manifest.api ?? []).map((a) => ({
@@ -107,10 +119,12 @@ export const activatorRuntime: ServerRuntimeRegistration = {
         }
 
         const results: ToolManifestInfo[] = [];
+        const active = await activeConnections(requestedIds);
 
         for (const id of requestedIds) {
           const manifest = context.toolManifestMap[id];
           if (!manifest) continue;
+          if (active && isArckepUserMcpId(id) && !active.has(id)) continue;
 
           results.push({
             apiDescriptions: manifest.api.map((a) => ({

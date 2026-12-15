@@ -31,11 +31,18 @@ import {
 } from '@/server/utils/truncateToolResult';
 
 import { DiscoverService } from '../discover';
-import type { MCPService } from '../mcp';
+import { MCPService } from '../mcp';
 import { buildUserMcpHeaders, getUserMcpGatewayUrl } from '../userMcp/gateway';
+import { isolated, markInstanceLost, readyToolNames, storedMcp } from '../userMcp/installation';
+import { callInstalledTool, installEnabled, UserMcpInstanceLost } from '../userMcp/installGateway';
 import type { BuiltinToolsExecutor } from './builtin';
 import { classifyToolError } from './errorClassification';
-import { assertMcpConnectionAllowed, getStudioMcpUrl, isInternalConnectorUrl } from './mcpPolicy';
+import {
+  assertMcpConnectionAllowed,
+  getOperationMcpManifest,
+  getStudioMcpUrl,
+  isInternalConnectorUrl,
+} from './mcpPolicy';
 import { userOwnsTopic } from './topicOwnership';
 import {
   ARCKEP_GOOGLE_SHEETS_CONNECTOR_ID,
@@ -510,10 +517,12 @@ export class ToolExecutionService {
     identifier: string,
     mcpParams: any,
     context: ToolExecutionContext,
+    apiName?: string,
   ): Promise<any> {
     // arckep (19.10.2026, этап 3): свои подключения людей `umcp-*` — до всех прочих проверок и без возврата
     // манифеста: ни адрес, ни заголовки из строки базы не используются ни при каких условиях.
-    if (isArckepUserMcpId(identifier)) return this.userMcpConnectionParams(identifier, context);
+    if (isArckepUserMcpId(identifier))
+      return this.userMcpConnectionParams(identifier, context, apiName);
     if (!context.serverDB || !context.userId) return mcpParams;
     // Только сетевые подключения: для stdio настройки человека стали бы окружением подпроцесса на
     // сервере (LD_PRELOAD, NODE_OPTIONS, PATH…) — этого не делаем, у студии все подключения по http.
@@ -651,7 +660,11 @@ export class ToolExecutionService {
    * «чужой инструмент» (п. 3.Д) — тема помечается здесь, до самого вызова, чтобы платные запуски студии с этого
    * момента ждали подтверждения. Любая ошибка — текст модели (executeMCPTool), вызов на шлюз не уходит.
    */
-  private async userMcpConnectionParams(identifier: string, context: ToolExecutionContext) {
+  private async userMcpConnectionParams(
+    identifier: string,
+    context: ToolExecutionContext,
+    apiName?: string,
+  ) {
     if (!context.serverDB || !context.userId) {
       throw new Error('Свой инструмент доступен только в аккаунте студии Arckep.');
     }
@@ -669,21 +682,38 @@ export class ToolExecutionService {
       throw new Error('Свой инструмент работает только в своём чате аккаунта студии Arckep.');
     }
 
-    let sealed = '';
-    try {
-      const plugin = await new PluginModel(context.serverDB, context.userId).findById(identifier);
-      const stored = (plugin?.customParams as { arckepUserMcp?: { sealed?: unknown } } | null)
-        ?.arckepUserMcp?.sealed;
-      sealed = typeof stored === 'string' ? stored : '';
-    } catch (error) {
-      log('user MCP lookup failed for %s: %O', identifier, error);
-    }
-    if (!sealed.startsWith('enc:v1:') || sealed.length > 8000) {
+    const db = context.serverDB;
+    const plugin = await new PluginModel(db, context.userId).findById(identifier).catch(() => {
+      log('user MCP lookup failed for %s', identifier);
+      return undefined;
+    });
+    const stored = storedMcp(plugin?.customParams);
+    const sealed = stored?.sealed;
+    if (
+      !plugin ||
+      typeof sealed !== 'string' ||
+      !/^enc:v1:[\w-]+$/.test(sealed) ||
+      sealed.length > 8000
+    ) {
       throw new Error(
         'Подключение не найдено или повреждено: добавьте его заново на экране «Подключения».',
       );
     }
 
+    // Re-read the live manifest even for resumed/scheduled operations with a stale map.
+    const useV3 = installEnabled() && stored?.kind !== 'remote';
+    if (useV3 || stored?.installVersion === 3 || stored?.attempts || isolated(stored?.kind)) {
+      const selected = getOperationMcpManifest(identifier, context);
+      if (
+        !isolated(stored?.kind) ||
+        !apiName ||
+        !selected?.api?.some((tool) => tool.name === apiName) ||
+        !readyToolNames(identifier, plugin.manifest).includes(apiName) ||
+        (!useV3 && (stored?.installVersion === 3 || stored?.attempts))
+      ) {
+        throw new Error('Инструмент недоступен. Проверьте установку в «Подключениях».');
+      }
+    }
     try {
       const marked = await markTopicUntrusted(
         context.serverDB,
@@ -702,6 +732,31 @@ export class ToolExecutionService {
       );
     }
 
+    if (useV3) {
+      const input = { arckepUserId, identifier, sealed, topicId: context.topicId };
+      return {
+        callInstalled: async (payload: ChatToolPayload) => {
+          try {
+            return await callInstalledTool(input, {
+              args: safeParseJSON(payload.arguments) ?? {},
+              id: payload.id,
+              name: payload.apiName,
+              operationId: context.operationId,
+              parentMessageId: context.parentMessageId,
+            });
+          } catch (error) {
+            if (error instanceof UserMcpInstanceLost) {
+              try {
+                await markInstanceLost(db, plugin);
+              } catch {
+                throw new Error('Не удалось обновить состояние подключения.');
+              }
+            }
+            throw error;
+          }
+        },
+      };
+    }
     log('MCP connection %s: user MCP, arckep user %s', identifier, arckepUserId);
     return {
       headers: buildUserMcpHeaders({
@@ -765,7 +820,7 @@ export class ToolExecutionService {
     log('Executing MCP tool: %s:%s', identifier, apiName);
 
     // Get the manifest from context
-    const manifest = context.toolManifestMap[identifier];
+    const manifest = getOperationMcpManifest(identifier, context);
     if (!manifest) {
       log('Manifest not found for MCP tool: %s', identifier);
       return {
@@ -820,7 +875,12 @@ export class ToolExecutionService {
       }
 
       // For stdio/http/sse types, use standard MCP service
-      const rawClientParams = await this.withUserConnectionParams(identifier, mcpParams, context);
+      const rawClientParams = await this.withUserConnectionParams(
+        identifier,
+        mcpParams,
+        context,
+        apiName,
+      );
       const isE2bSandbox = identifier === ARCKEP_E2B_CONNECTOR_ID;
       let effectiveArgsStr = args;
       let clientParams = rawClientParams;
@@ -885,12 +945,17 @@ export class ToolExecutionService {
         );
       }
 
-      const result = await this.mcpService.callTool({
-        argsStr: effectiveArgsStr,
-        clientParams,
-        processContentBlocks: mediaProcessor,
-        toolName: apiName,
-      });
+      const result = rawClientParams.callInstalled
+        ? await MCPService.processToolCallResult(
+            await rawClientParams.callInstalled(payload),
+            mediaProcessor,
+          )
+        : await this.mcpService.callTool({
+            argsStr: effectiveArgsStr,
+            clientParams,
+            processContentBlocks: mediaProcessor,
+            toolName: apiName,
+          });
 
       log('MCP tool execution successful for: %s:%s', identifier, apiName);
 

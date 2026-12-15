@@ -85,7 +85,14 @@ describe('ResponsesService — ответ в реестре и переподк�
   it('отправка: события из реестра, обрыв чтения ответ не останавливает, второй клиент дочитывает', async () => {
     const sender = new ResponsesService({} as any, 'u1');
     const abort = new AbortController();
-    const gen = sender.createStreamingResponse(params, abort.signal);
+    const gen = sender.createStreamingResponse(
+      {
+        ...params,
+        disabled_tools: ['umcp-mnopqrstuvwx'],
+        tools: [{ type: 'umcp-abcdefghijkl' }],
+      },
+      abort.signal,
+    );
 
     const head = await take(gen, 2);
     expect(head.map((e) => e.type)).toEqual(['response.created', 'response.in_progress']);
@@ -134,6 +141,14 @@ describe('ResponsesService — ответ в реестре и переподк�
     ]);
     expect(replay[0].response.id).toBe('tpc_1');
     expect(text(replay)).toBe('Привет');
+    expect(mockExecAgent).toHaveBeenCalledOnce();
+    expect(mockExecAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        additionalPluginIds: ['umcp-abcdefghijkl'],
+        agentId: 'agt_1',
+        excludePluginIds: ['umcp-mnopqrstuvwx'],
+      }),
+    );
 
     const tail = drain(resumed);
     await responsesStreamHub.publishStreamChunk(OP, 0, { chunkType: 'text', content: '!' });

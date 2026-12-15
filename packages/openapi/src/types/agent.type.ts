@@ -1,3 +1,4 @@
+import { isArckepUserMcpId } from '@lobechat/builtin-tools';
 import type { LobeAgentChatConfig } from '@lobechat/types';
 import { z } from 'zod';
 
@@ -78,6 +79,27 @@ export type UpdateAgentRequest = CreateAgentRequest & {
 };
 
 export const UpdateAgentRequestSchema = CreateAgentRequestSchema.partial();
+export type AgentPatch = z.infer<typeof UpdateAgentRequestSchema>;
+
+// Studio sends either one access change or the regular settings with protected MCP selection.
+export const UpdateAgentPluginsRequestSchema = z.union([
+  z
+    .object({
+      userMcpChange: z
+        .object({
+          enabled: z.boolean(),
+          identifier: z.string().refine(isArckepUserMcpId),
+          source: z.enum(['remote', 'isolated', 'sync']),
+        })
+        .strict(),
+    })
+    .strict(),
+  UpdateAgentRequestSchema.extend({
+    plugins: z.array(z.string()),
+    preserveUserMcp: z.literal(true),
+  }).strict(),
+]);
+export type UpdateAgentPluginsRequest = z.infer<typeof UpdateAgentPluginsRequestSchema>;
 
 /**
  * Delete Agent request parameters
