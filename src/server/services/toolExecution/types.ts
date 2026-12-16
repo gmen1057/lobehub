@@ -7,6 +7,8 @@ export interface ToolExecutionContext {
   activeDeviceId?: string;
   /** Agent ID executing the tool call */
   agentId?: string;
+  /** Forbid another isolated dispatch after a failure in the same operation. */
+  blockedMcpTools?: Set<string>;
   dataGuardProtected?: boolean;
   /** Tool identifiers explicitly disabled/hidden for this operation */
   disabledToolIds?: readonly string[];
@@ -44,8 +46,6 @@ export interface ToolExecutionContext {
   topicId?: string;
   /** Execution trigger source (e.g. 'cron' | 'bot' | 'chat' | 'api' | 'task') */
   trigger?: string;
-  /** Isolated actions with no definitive reply in this turn. Shared by parallel executors. */
-  unknownMcpTools?: Set<string>;
   userId?: string;
   workspaceDataGuardReady?: boolean;
 }

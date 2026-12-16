@@ -140,7 +140,7 @@ export class ToolExecutionService {
         identifier === ARCKEP_E2B_CONNECTOR_ID ||
         isTransitionGateway(manifest?.mcpParams?.url))
     ) {
-      return releaseTransition.optional(
+      const result = await releaseTransition.optional(
         'sandbox-start',
         () => this.executeAdmitted(payload, context),
         async () => {
@@ -153,6 +153,12 @@ export class ToolExecutionService {
           };
         },
       );
+      // Recovered steps can fail before claim, before we can observe the prior UUID.
+      // A new model id must not bypass that uncertainty. Only installed tools use this guard.
+      if (!result.success && isArckepUserMcpId(identifier)) {
+        context.blockedMcpTools?.add(identifier + '/' + payload.apiName);
+      }
+      return result;
     }
     return this.executeAdmitted(payload, context);
   }
@@ -789,7 +795,7 @@ export class ToolExecutionService {
             return await callInstalledTool(input, {
               args,
               signal: context.signal,
-              unknownMcpTools: context.unknownMcpTools,
+              blockedMcpTools: context.blockedMcpTools,
               id: payload.id,
               name: payload.apiName,
               operationId: context.operationId,

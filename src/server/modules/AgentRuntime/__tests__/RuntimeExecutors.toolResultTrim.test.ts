@@ -119,7 +119,7 @@ describe('RuntimeExecutors - toolResultTrim & assistantGroup preservation', () =
     const execute = vi.mocked(ctx.toolExecutionService!.executeTool);
     execute.mockImplementation(async (_, context) => {
       signals.push(context.signal);
-      const blocked = context?.unknownMcpTools;
+      const blocked = context?.blockedMcpTools;
       known.push(Boolean(blocked?.has(key)));
       blocked?.add(key);
       return {
@@ -135,7 +135,7 @@ describe('RuntimeExecutors - toolResultTrim & assistantGroup preservation', () =
       { payload: { parentMessageId: 'a', toolsCalling: [tool] }, type: 'call_tools_batch' },
       state,
     );
-    expect(batch.newState.metadata?.unknownMcpTools).toEqual([key]);
+    expect(batch.newState.metadata?.blockedMcpTools).toEqual([key]);
     const persisted = JSON.stringify(batch.newState);
     const single = await executors.call_tool!(
       {
@@ -144,7 +144,7 @@ describe('RuntimeExecutors - toolResultTrim & assistantGroup preservation', () =
       },
       JSON.parse(persisted),
     );
-    expect(single.newState.metadata?.unknownMcpTools).toEqual([key]);
+    expect(single.newState.metadata?.blockedMcpTools).toEqual([key]);
     expect(single.newState.messages.at(-1)).toMatchObject({ metadata: { toolStatus: 'unknown' } });
     expect(signals).toEqual([abort.signal, abort.signal]);
     expect(known).toEqual([false, true]);
@@ -152,6 +152,36 @@ describe('RuntimeExecutors - toolResultTrim & assistantGroup preservation', () =
       'unknown',
       'unknown',
     ]);
+  });
+
+  it('keeps an MCP error in the final batch output when resuming a text checkpoint', async () => {
+    const state = AgentRuntime.createInitialState({
+      messages: [],
+      metadata: { agentId: 'a', studioTextFileCheckpoint: {}, topicId: 'topic-1' },
+      operationId: 'op-trim-1',
+      status: 'running',
+    });
+    vi.mocked(ctx.toolExecutionService.executeTool).mockResolvedValueOnce({
+      content: 'no result',
+      executionTime: 10,
+      state: { isError: true },
+      success: true,
+    });
+    const tool = {
+      apiName: 'validate_sqf',
+      arguments: '{}',
+      id: 'call-batch',
+      identifier: 'umcp-installed',
+      type: 'mcp' as const,
+    };
+    const batch = await createRuntimeExecutors(ctx).call_tools_batch!(
+      { payload: { parentMessageId: 'b', toolsCalling: [tool] }, type: 'call_tools_batch' },
+      state,
+    );
+    expect(batch.newState.messages.at(-1)).toMatchObject({
+      metadata: { toolStatus: 'failed' },
+      tool_call_id: 'call-batch',
+    });
   });
 
   it('call_tools_batch assigns parse(latestMessages).flatList to newState.messages with intact assistantGroup and old tool outputs', async () => {

@@ -461,10 +461,27 @@ describe('executeTool: свои подключения и защита MCP-кл�
       expect(send).toHaveBeenCalledTimes(2);
     });
 
+    it.each(['check', 'profile'])('отказ %s на восстановленном шаге блокирует новый UUID', async (stage) => {
+      const ctx = { ...operation, blockedMcpTools: new Set<string>() };
+      if (stage === 'profile') send.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      else {
+        send.mockResolvedValueOnce(Response.json({ mcp_install_v3: true, memory_mb: 2048, vcpu: 2 }));
+        send.mockResolvedValueOnce(Response.json({
+          error: { code: -32013, data: { outcome: 'not_sent', stage, status: 503 } },
+          id: 1,
+          jsonrpc: '2.0',
+        }));
+      }
+      expect((await validate('{"code":"a"}', 'retry', ctx)).success).toBe(false);
+      const next = await validate('{"code":"a","game":"test"}', 'new-id', ctx);
+      expect(next.error.code).toBe('MCP_OUTCOME_UNKNOWN');
+      expect(send).toHaveBeenCalledTimes(stage === 'profile' ? 1 : 2);
+    });
+
     it.each(['lost', 'schema', 'unknown', 'lostStep'])(
       'после %s повтор модели с другим id не уходит на шлюз',
       async (mode) => {
-        const unknownMcpTools = new Set<string>();
+        const blockedMcpTools = new Set<string>();
         send.mockImplementation((url: URL, init) => {
           if (init.method === 'GET')
             return Response.json({ mcp_install_v3: true, memory_mb: 2048, vcpu: 2 });
@@ -490,7 +507,7 @@ describe('executeTool: свои подключения и защита MCP-кл�
           const result = await validate('{"code":"x"}', id, {
             ...operation,
             parentMessageId: id,
-            unknownMcpTools,
+            blockedMcpTools,
           });
           expect(result.success).toBe(false);
           expect(result.error).toMatchObject({ code: 'MCP_OUTCOME_UNKNOWN', kind: 'stop' });

@@ -180,7 +180,7 @@ export const callInstalledTool = async (
     operationId?: string;
     parentMessageId?: string;
     signal?: AbortSignal;
-    unknownMcpTools?: Set<string>;
+    blockedMcpTools?: Set<string>;
   },
 ) => {
   if (!call.operationId || !call.id) throw installUnavailable();
@@ -200,10 +200,10 @@ export const callInstalledTool = async (
   );
   return releaseTransition.run('sandbox-start', async () => {
     const tool = input.identifier + '/' + call.name;
-    if (call.unknownMcpTools?.has(tool)) throw new UserMcpOutcomeUnknown();
+    if (call.blockedMcpTools?.has(tool)) throw new UserMcpOutcomeUnknown();
     await checkInstallProfile(call.signal);
     if (call.signal?.aborted) throw installUnavailable();
-    if (call.unknownMcpTools?.has(tool)) throw new UserMcpOutcomeUnknown();
+    if (call.blockedMcpTools?.has(tool)) throw new UserMcpOutcomeUnknown();
     try {
       const result = await runRpc(
         'tools/call',
@@ -230,8 +230,6 @@ export const callInstalledTool = async (
         (error instanceof UserMcpGatewayError && error.definitive)
       )
         throw error;
-      // A different model call id must not turn an uncertain execution into a second action.
-      call.unknownMcpTools?.add(tool);
       throw new UserMcpOutcomeUnknown();
     }
   });

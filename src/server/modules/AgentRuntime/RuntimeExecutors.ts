@@ -3842,7 +3842,7 @@ export const createRuntimeExecutors = (
       toolCalling: diagnosticToolCall(payload.toolCalling),
     });
 
-    const unknownMcpTools = new Set<string>(state.metadata?.unknownMcpTools);
+    const blockedMcpTools = new Set<string>(state.metadata?.blockedMcpTools);
     const isSyntheticUnresolved = payload.toolCalling?.identifier === UNRESOLVED_TOOL_IDENTIFIER;
 
     // Publish tool execution start event (skip internal synthetic unresolved tool)
@@ -3996,7 +3996,7 @@ export const createRuntimeExecutors = (
           throwIfAborted(ctx.signal);
           return toolExecutionService.executeTool(chatToolPayload, {
             signal: ctx.signal,
-            unknownMcpTools,
+            blockedMcpTools,
             activeDeviceId: state.metadata?.activeDeviceId,
             agentId: state.metadata?.agentId,
             memoryToolPermission: agentConfig?.chatConfig?.memory?.toolPermission,
@@ -4105,8 +4105,8 @@ export const createRuntimeExecutors = (
       }
 
       const newState = structuredClone(state);
-      if (unknownMcpTools.size)
-        newState.metadata = { ...newState.metadata, unknownMcpTools: [...unknownMcpTools] };
+      if (blockedMcpTools.size)
+        newState.metadata = { ...newState.metadata, blockedMcpTools: [...blockedMcpTools] };
 
       if (
         chatToolPayload.identifier === 'arckep-text-file' &&
@@ -4334,7 +4334,7 @@ export const createRuntimeExecutors = (
 
     // Execute server tools concurrently (skip client tools in mixed batch)
     // Preserve deterministic toolsToExecute order regardless of promise settlement timing.
-    const unknownMcpTools = new Set<string>(state.metadata?.unknownMcpTools);
+    const blockedMcpTools = new Set<string>(state.metadata?.blockedMcpTools);
     const toolsToExecute = serverTools.length > 0 ? serverTools : toolsCalling;
     const toolMessageIdsByIndex: Array<string | undefined> = Array.from({
       length: toolsToExecute.length,
@@ -4408,7 +4408,7 @@ export const createRuntimeExecutors = (
               throwIfAborted(ctx.signal);
               return toolExecutionService.executeTool(chatToolPayload, {
                 signal: ctx.signal,
-                unknownMcpTools,
+                blockedMcpTools,
                 activeDeviceId: state.metadata?.activeDeviceId,
                 agentId: state.metadata?.agentId,
                 memoryToolPermission: batchAgentConfig?.chatConfig?.memory?.toolPermission,
@@ -4568,8 +4568,8 @@ export const createRuntimeExecutors = (
 
     // Accumulate tool usage sequentially after all tools have finished
     const newState = structuredClone(state);
-    if (unknownMcpTools.size)
-      newState.metadata = { ...newState.metadata, unknownMcpTools: [...unknownMcpTools] };
+    if (blockedMcpTools.size)
+      newState.metadata = { ...newState.metadata, blockedMcpTools: [...blockedMcpTools] };
     if (consumedUnresolvedIds.length > 0) {
       const remaining = { ...newState.metadata?.pendingUnresolvedToolErrors };
       for (const id of consumedUnresolvedIds) {
@@ -4676,6 +4676,9 @@ export const createRuntimeExecutors = (
           role: 'tool',
           tool_call_id: toolCallId,
           content: data.content,
+          ...(plugin?.identifier.startsWith('umcp-') && {
+            metadata: { toolStatus: toolOutcome(data.success, data) },
+          }),
           ...(plugin ? { plugin } : {}),
           ...(Object.keys(pluginState).length > 0 ? { pluginState } : {}),
         });
