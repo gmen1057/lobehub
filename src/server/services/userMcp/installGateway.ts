@@ -25,13 +25,27 @@ export class UserMcpInstanceLost extends UserMcpGatewayError {
   }
 }
 
+export class UserMcpOutcomeUnknown extends UserMcpGatewayError {
+  constructor() {
+    super(
+      'Неизвестно, выполнил ли инструмент действие. Проверьте результат на сервере. Не повторяйте вызов.',
+      502,
+    );
+  }
+}
+
 interface GatewayResponse {
-  error?: { code?: number; data?: { status?: unknown } };
+  error?: { code?: number; data?: { outcome?: unknown; stage?: unknown; status?: unknown } };
   id?: unknown;
   jsonrpc?: unknown;
   mcp_install_v3?: unknown;
   memory_mb?: unknown;
-  result?: { content?: ToolCallContent[]; isError?: boolean; tools?: unknown };
+  result?: {
+    content?: ToolCallContent[];
+    isError?: boolean;
+    structuredContent?: Record<string, unknown>;
+    tools?: unknown;
+  };
   tools?: unknown;
   vcpu?: unknown;
 }
@@ -41,6 +55,7 @@ const readGateway = async (
   headers: Record<string, string>,
   timeout: number,
   body?: string,
+  signal?: AbortSignal,
 ): Promise<GatewayResponse> => {
   const key = process.env.MCP_INSTALL_ENGINE_KEY?.trim();
   if (!key || !installEnabled()) throw installUnavailable();
@@ -57,7 +72,9 @@ const readGateway = async (
       },
       method: body ? 'POST' : 'GET',
       redirect: 'error',
-      signal: AbortSignal.timeout(timeout),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(timeout)])
+        : AbortSignal.timeout(timeout),
     });
     if (path === 'result' && response.status === 404) {
       await response.body?.cancel();
@@ -78,8 +95,8 @@ const readGateway = async (
   }
 };
 
-export const checkInstallProfile = async () => {
-  const profile = await readGateway('profile', {}, 5000);
+export const checkInstallProfile = async (signal?: AbortSignal) => {
+  const profile = await readGateway('profile', {}, 5000, undefined, signal);
   if (
     profile.mcp_install_v3 !== true ||
     !(
@@ -95,12 +112,14 @@ const runRpc = async (
   method: 'tools/call' | 'tools/list',
   headers: Record<string, string>,
   params: Record<string, unknown>,
+  signal?: AbortSignal,
 ) => {
   const response = await readGateway(
     'v3',
     headers,
     method === 'tools/list' ? USER_MCP_CREATE_TIMEOUT_MS : 60_000,
     JSON.stringify({ id: 1, jsonrpc: '2.0', method, params }),
+    signal,
   );
   if (response.jsonrpc !== '2.0' || response.id !== 1) throw installUnavailable();
   if (response.error) {
@@ -110,6 +129,28 @@ const runRpc = async (
       response.error.data?.status === 409
     ) {
       throw new UserMcpInstanceLost();
+    }
+    if (method === 'tools/call') {
+      const { outcome, stage } = response.error.data ?? {};
+      if (outcome === 'rejected') {
+        throw new UserMcpGatewayError(
+          'Сервер отклонил параметры действия. Проверьте их по описанию инструмента.',
+          400,
+          true,
+        );
+      }
+      const status = statusForRpcError(response.error);
+      // A losing claim proves only that this attempt was denied. A prior owner of
+      // the same UUID may have dispatched the action before the last checkpoint.
+      if (outcome !== 'not_sent' || (stage === 'claim' && status !== 402))
+        throw new UserMcpOutcomeUnknown();
+      let message = 'Не удалось подготовить инструмент. Действие не отправлено.';
+      if (status === 402)
+        message = 'Недостаточно средств для вызова инструмента. Действие не отправлено.';
+      else if (stage === 'check') message = 'Не удалось проверить баланс. Действие не отправлено.';
+      else if (stage === 'initialize')
+        message = 'Не удалось подключиться к серверу инструмента. Действие не отправлено.';
+      throw new UserMcpGatewayError(message, status, true);
     }
     throw new UserMcpGatewayError('Шлюз отклонил запрос', statusForRpcError(response.error));
   }
@@ -132,7 +173,15 @@ export const installationTools = async (
 
 export const callInstalledTool = async (
   input: UserMcpHeadersInput,
-  call: { args: unknown; id: string; name: string; operationId?: string; parentMessageId?: string },
+  call: {
+    args: unknown;
+    id: string;
+    name: string;
+    operationId?: string;
+    parentMessageId?: string;
+    signal?: AbortSignal;
+    blockedMcpTools?: Set<string>;
+  },
 ) => {
   if (!call.operationId || !call.id) throw installUnavailable();
   // A runtime retry reuses the assistant message and call id. Different calls within
@@ -150,16 +199,38 @@ export const callInstalledTool = async (
     uuidV5.URL,
   );
   return releaseTransition.run('sandbox-start', async () => {
-    await checkInstallProfile();
-    const result = await runRpc(
-      'tools/call',
-      {
-        ...buildUserMcpHeaders(input),
-        'X-Arckep-Mcp-Operation': operation,
-      },
-      { arguments: call.args, name: call.name },
-    );
-    if (!Array.isArray(result.content)) throw installUnavailable();
-    return { ...result, content: result.content };
+    const tool = input.identifier + '/' + call.name;
+    if (call.blockedMcpTools?.has(tool)) throw new UserMcpOutcomeUnknown();
+    await checkInstallProfile(call.signal);
+    if (call.signal?.aborted) throw installUnavailable();
+    if (call.blockedMcpTools?.has(tool)) throw new UserMcpOutcomeUnknown();
+    try {
+      const result = await runRpc(
+        'tools/call',
+        {
+          ...buildUserMcpHeaders(input),
+          'X-Arckep-Mcp-Operation': operation,
+        },
+        { arguments: call.args, name: call.name },
+        call.signal,
+      );
+      if (
+        !Array.isArray(result.content) ||
+        (result.isError !== undefined && typeof result.isError !== 'boolean')
+      )
+        throw new UserMcpOutcomeUnknown();
+      const content =
+        result.content.length === 0 && result.structuredContent
+          ? [{ text: JSON.stringify(result.structuredContent), type: 'text' as const }]
+          : result.content;
+      return { ...result, content };
+    } catch (error) {
+      if (
+        error instanceof UserMcpInstanceLost ||
+        (error instanceof UserMcpGatewayError && error.definitive)
+      )
+        throw error;
+      throw new UserMcpOutcomeUnknown();
+    }
   });
 };

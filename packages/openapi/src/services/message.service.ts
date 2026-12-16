@@ -1,6 +1,6 @@
-import { and, asc, count, desc, eq, ilike, inArray, isNull } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, isNull, sql } from 'drizzle-orm';
 
-import { messages, messagesFiles } from '@/database/schemas';
+import { messagePlugins, messages, messagesFiles } from '@/database/schemas';
 import type { LobeChatDatabase } from '@/database/type';
 import { idGenerator } from '@/database/utils/idGenerator';
 import { AgentRuntimeService } from '@/server/services/agentRuntime';
@@ -333,6 +333,33 @@ export class MessageService extends BaseService {
       const messageListWithFiles = await this.formatMessages(
         messageList as MessageResponseFromDatabase[],
       );
+
+      // Fetch only call ids and outcome flags for this authorized page. Never expose plugin payloads.
+      const toolIds = messageListWithFiles.filter((row) => row.role === 'tool').map((row) => row.id);
+      if (toolIds.length && this.userId) {
+        const results = await this.db
+          .select({
+            id: messagePlugins.id,
+            toolCallId: messagePlugins.toolCallId,
+            // Old tool messages did not persist execution errors on creation. No state means unknown.
+            toolStatus: sql<string | null>`CASE
+              WHEN ${messagePlugins.error} IS NOT NULL OR ${messagePlugins.state}->'isError' = 'true'::jsonb THEN 'failed'
+              WHEN jsonb_typeof(${messagePlugins.state}->'content') = 'array' THEN 'completed'
+              ELSE NULL END`,
+          })
+          .from(messagePlugins)
+          .where(and(eq(messagePlugins.userId, this.userId), inArray(messagePlugins.id, toolIds)));
+        const byId = new Map(results.map((result) => [result.id, result]));
+        for (const row of messageListWithFiles) {
+          const result = byId.get(row.id);
+          if (!result || row.role !== 'tool') continue;
+          const metadata = row.metadata as { toolStatus?: string } | null;
+          Object.assign(row, {
+            toolCallId: result.toolCallId,
+            toolStatus: metadata?.toolStatus ?? result.toolStatus,
+          });
+        }
+      }
 
       // Reap stale (> 2 min) orphaned LOADING_FLAT placeholders only when no slot owns a live turn
       if (request.topicId && this.userId && messageListWithFiles.length > 0) {

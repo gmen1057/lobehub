@@ -36,7 +36,12 @@ import { DiscoverService } from '../discover';
 import { MCPService } from '../mcp';
 import { buildUserMcpHeaders, getUserMcpGatewayUrl } from '../userMcp/gateway';
 import { isolated, markInstanceLost, readyToolNames, storedMcp } from '../userMcp/installation';
-import { callInstalledTool, installEnabled, UserMcpInstanceLost } from '../userMcp/installGateway';
+import {
+  callInstalledTool,
+  installEnabled,
+  UserMcpInstanceLost,
+  UserMcpOutcomeUnknown,
+} from '../userMcp/installGateway';
 import type { BuiltinToolsExecutor } from './builtin';
 import { classifyToolError } from './errorClassification';
 import {
@@ -135,7 +140,7 @@ export class ToolExecutionService {
         identifier === ARCKEP_E2B_CONNECTOR_ID ||
         isTransitionGateway(manifest?.mcpParams?.url))
     ) {
-      return releaseTransition.optional(
+      const result = await releaseTransition.optional(
         'sandbox-start',
         () => this.executeAdmitted(payload, context),
         async () => {
@@ -148,6 +153,12 @@ export class ToolExecutionService {
           };
         },
       );
+      // Recovered steps can fail before claim, before we can observe the prior UUID.
+      // A new model id must not bypass that uncertainty. Only installed tools use this guard.
+      if (!result.success && isArckepUserMcpId(identifier)) {
+        context.blockedMcpTools?.add(identifier + '/' + payload.apiName);
+      }
+      return result;
     }
     return this.executeAdmitted(payload, context);
   }
@@ -768,9 +779,23 @@ export class ToolExecutionService {
       const input = { arckepUserId, identifier, sealed, topicId: context.topicId };
       return {
         callInstalled: async (payload: ChatToolPayload) => {
+          const args = safeParseJSON(payload.arguments);
+          const api = plugin.manifest?.api?.find((tool) => tool.name === payload.apiName);
+          const required = api?.parameters?.required;
+          if (
+            !args ||
+            typeof args !== 'object' ||
+            Array.isArray(args) ||
+            (Array.isArray(required) &&
+              required.some((key) => typeof key === 'string' && !Object.hasOwn(args, key)))
+          ) {
+            throw new Error('Проверьте параметры инструмента. Действие не отправлено.');
+          }
           try {
             return await callInstalledTool(input, {
-              args: safeParseJSON(payload.arguments) ?? {},
+              args,
+              signal: context.signal,
+              blockedMcpTools: context.blockedMcpTools,
               id: payload.id,
               name: payload.apiName,
               operationId: context.operationId,
@@ -1009,7 +1034,7 @@ export class ToolExecutionService {
       return {
         content: (error as Error).message,
         error: {
-          code: 'MCP_EXECUTION_ERROR',
+          code: error instanceof UserMcpOutcomeUnknown ? 'MCP_OUTCOME_UNKNOWN' : 'MCP_EXECUTION_ERROR',
           message: (error as Error).message,
         },
         success: false,

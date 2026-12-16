@@ -7,6 +7,8 @@ export interface ToolExecutionContext {
   activeDeviceId?: string;
   /** Agent ID executing the tool call */
   agentId?: string;
+  /** Forbid another isolated dispatch after a failure in the same operation. */
+  blockedMcpTools?: Set<string>;
   dataGuardProtected?: boolean;
   /** Tool identifiers explicitly disabled/hidden for this operation */
   disabledToolIds?: readonly string[];
@@ -26,6 +28,7 @@ export interface ToolExecutionContext {
   sandboxAllowInternet?: boolean;
   /** Server database for LobeHub Skills execution */
   serverDB?: LobeChatDatabase;
+  signal?: AbortSignal;
   studioTextFileContinueId?: string;
   studioTextFileEnabled?: boolean;
   studioTextFileRequestId?: string;
