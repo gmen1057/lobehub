@@ -112,9 +112,13 @@ describe('RuntimeExecutors - toolResultTrim & assistantGroup preservation', () =
       type: 'mcp' as const,
     };
     const key = tool.identifier + '/' + tool.apiName;
+    const abort = new AbortController();
+    ctx.signal = abort.signal;
+    const signals: (AbortSignal | undefined)[] = [];
     const known: boolean[] = [];
     const execute = vi.mocked(ctx.toolExecutionService!.executeTool);
     execute.mockImplementation(async (_, context) => {
+      signals.push(context.signal);
       const blocked = context?.unknownMcpTools;
       known.push(Boolean(blocked?.has(key)));
       blocked?.add(key);
@@ -141,6 +145,8 @@ describe('RuntimeExecutors - toolResultTrim & assistantGroup preservation', () =
       JSON.parse(persisted),
     );
     expect(single.newState.metadata?.unknownMcpTools).toEqual([key]);
+    expect(single.newState.messages.at(-1)).toMatchObject({ metadata: { toolStatus: 'unknown' } });
+    expect(signals).toEqual([abort.signal, abort.signal]);
     expect(known).toEqual([false, true]);
     expect(mockMessageModel.create.mock.calls.map(([row]) => row.metadata.toolStatus)).toEqual([
       'unknown',

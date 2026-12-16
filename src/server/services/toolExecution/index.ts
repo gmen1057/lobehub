@@ -788,6 +788,7 @@ export class ToolExecutionService {
           try {
             return await callInstalledTool(input, {
               args,
+              signal: context.signal,
               unknownMcpTools: context.unknownMcpTools,
               id: payload.id,
               name: payload.apiName,

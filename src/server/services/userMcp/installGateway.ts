@@ -55,6 +55,7 @@ const readGateway = async (
   headers: Record<string, string>,
   timeout: number,
   body?: string,
+  signal?: AbortSignal,
 ): Promise<GatewayResponse> => {
   const key = process.env.MCP_INSTALL_ENGINE_KEY?.trim();
   if (!key || !installEnabled()) throw installUnavailable();
@@ -71,7 +72,9 @@ const readGateway = async (
       },
       method: body ? 'POST' : 'GET',
       redirect: 'error',
-      signal: AbortSignal.timeout(timeout),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(timeout)])
+        : AbortSignal.timeout(timeout),
     });
     if (path === 'result' && response.status === 404) {
       await response.body?.cancel();
@@ -92,8 +95,8 @@ const readGateway = async (
   }
 };
 
-export const checkInstallProfile = async () => {
-  const profile = await readGateway('profile', {}, 5000);
+export const checkInstallProfile = async (signal?: AbortSignal) => {
+  const profile = await readGateway('profile', {}, 5000, undefined, signal);
   if (
     profile.mcp_install_v3 !== true ||
     !(
@@ -109,12 +112,14 @@ const runRpc = async (
   method: 'tools/call' | 'tools/list',
   headers: Record<string, string>,
   params: Record<string, unknown>,
+  signal?: AbortSignal,
 ) => {
   const response = await readGateway(
     'v3',
     headers,
     method === 'tools/list' ? USER_MCP_CREATE_TIMEOUT_MS : 60_000,
     JSON.stringify({ id: 1, jsonrpc: '2.0', method, params }),
+    signal,
   );
   if (response.jsonrpc !== '2.0' || response.id !== 1) throw installUnavailable();
   if (response.error) {
@@ -134,16 +139,17 @@ const runRpc = async (
           true,
         );
       }
-      if (outcome !== 'not_sent') throw new UserMcpOutcomeUnknown();
       const status = statusForRpcError(response.error);
+      // A losing claim proves only that this attempt was denied. A prior owner of
+      // the same UUID may have dispatched the action before the last checkpoint.
+      if (outcome !== 'not_sent' || (stage === 'claim' && status !== 402))
+        throw new UserMcpOutcomeUnknown();
       let message = 'Не удалось подготовить инструмент. Действие не отправлено.';
       if (status === 402)
         message = 'Недостаточно средств для вызова инструмента. Действие не отправлено.';
       else if (stage === 'check') message = 'Не удалось проверить баланс. Действие не отправлено.';
       else if (stage === 'initialize')
         message = 'Не удалось подключиться к серверу инструмента. Действие не отправлено.';
-      else if (stage === 'claim')
-        message = 'Не удалось подтвердить запуск. Повторный вызов не отправлен.';
       throw new UserMcpGatewayError(message, status, true);
     }
     throw new UserMcpGatewayError('Шлюз отклонил запрос', statusForRpcError(response.error));
@@ -173,6 +179,7 @@ export const callInstalledTool = async (
     name: string;
     operationId?: string;
     parentMessageId?: string;
+    signal?: AbortSignal;
     unknownMcpTools?: Set<string>;
   },
 ) => {
@@ -194,7 +201,8 @@ export const callInstalledTool = async (
   return releaseTransition.run('sandbox-start', async () => {
     const tool = input.identifier + '/' + call.name;
     if (call.unknownMcpTools?.has(tool)) throw new UserMcpOutcomeUnknown();
-    await checkInstallProfile();
+    await checkInstallProfile(call.signal);
+    if (call.signal?.aborted) throw installUnavailable();
     if (call.unknownMcpTools?.has(tool)) throw new UserMcpOutcomeUnknown();
     try {
       const result = await runRpc(
@@ -204,6 +212,7 @@ export const callInstalledTool = async (
           'X-Arckep-Mcp-Operation': operation,
         },
         { arguments: call.args, name: call.name },
+        call.signal,
       );
       if (
         !Array.isArray(result.content) ||

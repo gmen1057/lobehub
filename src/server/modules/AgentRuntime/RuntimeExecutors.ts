@@ -3995,6 +3995,7 @@ export const createRuntimeExecutors = (
         () => {
           throwIfAborted(ctx.signal);
           return toolExecutionService.executeTool(chatToolPayload, {
+            signal: ctx.signal,
             unknownMcpTools,
             activeDeviceId: state.metadata?.activeDeviceId,
             agentId: state.metadata?.agentId,
@@ -4077,16 +4078,14 @@ export const createRuntimeExecutors = (
 
       // Finally update database
       let toolMessageId: string | undefined;
+      const outcomeMetadata = chatToolPayload.identifier.startsWith('umcp-')
+        ? { toolStatus: toolOutcome(isSuccess, executionResult) }
+        : undefined;
       try {
         const toolMessage = await ctx.messageModel.create({
           agentId: state.metadata!.agentId!,
           content: clientSafeContent,
-          metadata: {
-            toolExecutionTimeMs: executionTime,
-            ...(chatToolPayload.identifier.startsWith('umcp-') && {
-              toolStatus: toolOutcome(isSuccess, executionResult),
-            }),
-          },
+          metadata: { toolExecutionTimeMs: executionTime, ...outcomeMetadata },
           parentId: payload.parentMessageId,
           plugin: (chatToolPayload.identifier === 'arckep-text-file'
             ? { ...chatToolPayload, arguments: '{}' }
@@ -4141,6 +4140,7 @@ export const createRuntimeExecutors = (
 
       newState.messages.push({
         content: executionResult.content,
+        ...(outcomeMetadata && { metadata: outcomeMetadata }),
         plugin: {
           apiName: chatToolPayload.apiName,
           arguments:
@@ -4407,6 +4407,7 @@ export const createRuntimeExecutors = (
             () => {
               throwIfAborted(ctx.signal);
               return toolExecutionService.executeTool(chatToolPayload, {
+                signal: ctx.signal,
                 unknownMcpTools,
                 activeDeviceId: state.metadata?.activeDeviceId,
                 agentId: state.metadata?.agentId,

@@ -385,6 +385,7 @@ describe('arckep-text-file masking and receipt stripping for clients', () => {
         messages: [
           {
             content: fullContentWithDiff,
+            metadata: { toolStatus: status },
             role: 'tool',
             tool_call_id: 'call_patch_sse',
           },
@@ -435,7 +436,11 @@ describe('arckep-text-file masking and receipt stripping for clients', () => {
         expect(ev.item.output).not.toContain('Patch applied');
       }
       const completed = events.find((e) => e.type === 'response.completed');
-      expect(completed?.response.output[0].output).toBe(canonicalReceipt);
+      expect(completed?.response.output[0]).toMatchObject({
+        output: canonicalReceipt,
+        status: 'completed',
+        tool_status: status,
+      });
     } finally {
       attachSpy.mockRestore();
     }

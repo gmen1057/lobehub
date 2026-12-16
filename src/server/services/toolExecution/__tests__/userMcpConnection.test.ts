@@ -446,7 +446,22 @@ describe('executeTool: свои подключения и защита MCP-кл�
       },
     );
 
-    it.each(['lost', 'schema', 'unknown'])(
+    it('Стоп во время проверки отменяет запрос движка к шлюзу', async () => {
+      const abort = new AbortController();
+      let signal: AbortSignal | undefined;
+      send.mockImplementation((url: URL, init) => {
+        if (init.method === 'GET')
+          return Response.json({ mcp_install_v3: true, memory_mb: 2048, vcpu: 2 });
+        signal = init.signal;
+        abort.abort();
+        throw new Error('closed');
+      });
+      await validate('{"code":"a"}', 'c', { ...operation, signal: abort.signal });
+      expect(signal?.aborted).toBe(true);
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['lost', 'schema', 'unknown', 'lostStep'])(
       'после %s повтор модели с другим id не уходит на шлюз',
       async (mode) => {
         const unknownMcpTools = new Set<string>();
@@ -462,7 +477,10 @@ describe('executeTool: свои подключения и защита MCP-кл�
               : {
                   error: {
                     code: -32013,
-                    data: { outcome: 'unknown', reason: 'http', stage: 'call', status: 502 },
+                    data:
+                      mode === 'lostStep'
+                        ? { outcome: 'not_sent', reason: 'forbidden', stage: 'claim', status: 409 }
+                        : { outcome: 'unknown', reason: 'http', stage: 'call', status: 502 },
                     message: SEALED,
                   },
                 }),

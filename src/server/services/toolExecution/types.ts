@@ -26,6 +26,7 @@ export interface ToolExecutionContext {
   sandboxAllowInternet?: boolean;
   /** Server database for LobeHub Skills execution */
   serverDB?: LobeChatDatabase;
+  signal?: AbortSignal;
   studioTextFileContinueId?: string;
   studioTextFileEnabled?: boolean;
   studioTextFileRequestId?: string;
