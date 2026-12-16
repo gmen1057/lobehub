@@ -361,7 +361,12 @@ describe('arckep-text-file masking and receipt stripping for clients', () => {
     expect(writeOut.output).toBe(canonicalReceipt);
   });
 
-  it('strips diff tail from SSE tool_end function_call_output events', async () => {
+  it.each([
+    [true, {}, 'completed'],
+    [false, {}, 'failed'],
+    [true, { state: { isError: true } }, 'failed'],
+    [false, { error: { code: 'MCP_OUTCOME_UNKNOWN' } }, 'unknown'],
+  ] as const)('SSE outcome outside status: %s %j', async (isSuccess, flags, status) => {
     const canonicalReceipt =
       'ARCKEP_TEXT_FILE_V1\n' +
       JSON.stringify({
@@ -396,9 +401,9 @@ describe('arckep-text-file masking and receipt stripping for clients', () => {
       history: [
         {
           data: {
-            isSuccess: true,
+            isSuccess,
             payload: { toolCalling: { id: 'call_patch_sse' } },
-            result: { content: fullContentWithDiff },
+            result: { content: fullContentWithDiff, ...flags },
           },
           stepIndex: 1,
           type: 'tool_end',
@@ -421,6 +426,11 @@ describe('arckep-text-file masking and receipt stripping for clients', () => {
       const fcoEvents = events.filter((e) => e.item?.type === 'function_call_output');
       expect(fcoEvents).toHaveLength(2);
       for (const ev of fcoEvents) {
+        expect(ev.item).toMatchObject({
+          call_id: 'call_patch_sse',
+          status: 'completed',
+          tool_status: status,
+        });
         expect(ev.item.output).toBe(canonicalReceipt);
         expect(ev.item.output).not.toContain('Patch applied');
       }

@@ -25,13 +25,27 @@ export class UserMcpInstanceLost extends UserMcpGatewayError {
   }
 }
 
+export class UserMcpOutcomeUnknown extends UserMcpGatewayError {
+  constructor() {
+    super(
+      'Неизвестно, выполнил ли инструмент действие. Проверьте результат на сервере. Не повторяйте вызов.',
+      502,
+    );
+  }
+}
+
 interface GatewayResponse {
-  error?: { code?: number; data?: { status?: unknown } };
+  error?: { code?: number; data?: { outcome?: unknown; stage?: unknown; status?: unknown } };
   id?: unknown;
   jsonrpc?: unknown;
   mcp_install_v3?: unknown;
   memory_mb?: unknown;
-  result?: { content?: ToolCallContent[]; isError?: boolean; tools?: unknown };
+  result?: {
+    content?: ToolCallContent[];
+    isError?: boolean;
+    structuredContent?: Record<string, unknown>;
+    tools?: unknown;
+  };
   tools?: unknown;
   vcpu?: unknown;
 }
@@ -111,6 +125,27 @@ const runRpc = async (
     ) {
       throw new UserMcpInstanceLost();
     }
+    if (method === 'tools/call') {
+      const { outcome, stage } = response.error.data ?? {};
+      if (outcome === 'rejected') {
+        throw new UserMcpGatewayError(
+          'Сервер отклонил параметры действия. Проверьте их по описанию инструмента.',
+          400,
+          true,
+        );
+      }
+      if (outcome !== 'not_sent') throw new UserMcpOutcomeUnknown();
+      const status = statusForRpcError(response.error);
+      let message = 'Не удалось подготовить инструмент. Действие не отправлено.';
+      if (status === 402)
+        message = 'Недостаточно средств для вызова инструмента. Действие не отправлено.';
+      else if (stage === 'check') message = 'Не удалось проверить баланс. Действие не отправлено.';
+      else if (stage === 'initialize')
+        message = 'Не удалось подключиться к серверу инструмента. Действие не отправлено.';
+      else if (stage === 'claim')
+        message = 'Не удалось подтвердить запуск. Повторный вызов не отправлен.';
+      throw new UserMcpGatewayError(message, status, true);
+    }
     throw new UserMcpGatewayError('Шлюз отклонил запрос', statusForRpcError(response.error));
   }
   if (!response.result) throw installUnavailable();
@@ -132,7 +167,14 @@ export const installationTools = async (
 
 export const callInstalledTool = async (
   input: UserMcpHeadersInput,
-  call: { args: unknown; id: string; name: string; operationId?: string; parentMessageId?: string },
+  call: {
+    args: unknown;
+    id: string;
+    name: string;
+    operationId?: string;
+    parentMessageId?: string;
+    unknownMcpTools?: Set<string>;
+  },
 ) => {
   if (!call.operationId || !call.id) throw installUnavailable();
   // A runtime retry reuses the assistant message and call id. Different calls within
@@ -150,16 +192,38 @@ export const callInstalledTool = async (
     uuidV5.URL,
   );
   return releaseTransition.run('sandbox-start', async () => {
+    const tool = input.identifier + '/' + call.name;
+    if (call.unknownMcpTools?.has(tool)) throw new UserMcpOutcomeUnknown();
     await checkInstallProfile();
-    const result = await runRpc(
-      'tools/call',
-      {
-        ...buildUserMcpHeaders(input),
-        'X-Arckep-Mcp-Operation': operation,
-      },
-      { arguments: call.args, name: call.name },
-    );
-    if (!Array.isArray(result.content)) throw installUnavailable();
-    return { ...result, content: result.content };
+    if (call.unknownMcpTools?.has(tool)) throw new UserMcpOutcomeUnknown();
+    try {
+      const result = await runRpc(
+        'tools/call',
+        {
+          ...buildUserMcpHeaders(input),
+          'X-Arckep-Mcp-Operation': operation,
+        },
+        { arguments: call.args, name: call.name },
+      );
+      if (
+        !Array.isArray(result.content) ||
+        (result.isError !== undefined && typeof result.isError !== 'boolean')
+      )
+        throw new UserMcpOutcomeUnknown();
+      const content =
+        result.content.length === 0 && result.structuredContent
+          ? [{ text: JSON.stringify(result.structuredContent), type: 'text' as const }]
+          : result.content;
+      return { ...result, content };
+    } catch (error) {
+      if (
+        error instanceof UserMcpInstanceLost ||
+        (error instanceof UserMcpGatewayError && error.definitive)
+      )
+        throw error;
+      // A different model call id must not turn an uncertain execution into a second action.
+      call.unknownMcpTools?.add(tool);
+      throw new UserMcpOutcomeUnknown();
+    }
   });
 };

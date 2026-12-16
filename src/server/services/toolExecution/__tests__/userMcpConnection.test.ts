@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { releaseFixture } from '@/server/services/__tests__/releaseFixture';
+import { buildUserMcpManifest, sanitizeUserMcpTools } from '@/server/services/userMcp/gateway';
 
 import { ToolExecutionService } from '../index';
 
@@ -378,6 +379,108 @@ describe('executeTool: свои подключения и защита MCP-кл�
       expect(JSON.stringify(result)).not.toContain(SEALED);
       expect(callTool).not.toHaveBeenCalled();
     });
+
+    const validate = (args: string, id = 'call1', ctx = operation) => {
+      const { identifier } = stored;
+      const tools = sanitizeUserMcpTools([
+        {
+          inputSchema: {
+            properties: { code: { type: 'string' }, game: { type: 'string' } },
+            required: ['code'],
+            type: 'object',
+          },
+          name: 'validate_sqf',
+        },
+      ]);
+      const current = buildUserMcpManifest({ description: '', identifier, title: 'Test', tools });
+      mockFindById.mockResolvedValue({
+        ...stored,
+        customParams: { arckepUserMcp: { installVersion: 3, kind: 'github', sealed: SEALED } },
+        manifest: structuredClone(current),
+      });
+      expect(current.api[0].parameters.required).toEqual(['code']);
+      return service.executeTool(
+        { apiName: 'validate_sqf', arguments: args, id, identifier, type: 'mcp' } as any,
+        { ...ctx, toolManifestMap: { [identifier]: current } },
+      );
+    };
+
+    it('два параллельных вызова GitHub сохраняют параметры из манифеста и разные результаты', async () => {
+      send.mockImplementation((url: URL, init) => {
+        if (init.method === 'GET')
+          return Response.json({ mcp_install_v3: true, memory_mb: 2048, vcpu: 2 });
+        const { params } = JSON.parse(init.body);
+        expect(params.name).toBe('validate_sqf');
+        return Response.json({
+          id: 1,
+          jsonrpc: '2.0',
+          result: {
+            content: [],
+            isError: !params.arguments.game,
+            structuredContent: { valid: !!params.arguments.game },
+          },
+        });
+      });
+      const result = await Promise.all([
+        validate('{"code":"a","game":"test"}'),
+        validate('{"code":"b"}', 'call2'),
+      ]);
+      expect(result.map((r) => r.content)).toEqual(['{"valid":true}', '{"valid":false}']);
+      expect(result.map((r) => [r.success, r.state?.isError])).toEqual([
+        [true, false],
+        [true, true],
+      ]);
+      const posts = send.mock.calls.filter(([, init]) => init.method === 'POST');
+      expect(posts.map(([, init]) => JSON.parse(init.body).params.arguments)).toEqual([
+        { code: 'a', game: 'test' },
+        { code: 'b' },
+      ]);
+      expect(new Set(posts.map(([, init]) => init.headers['X-Arckep-Mcp-Operation'])).size).toBe(2);
+    });
+
+    it.each(['{', 'null', '[]', '{"game":"only"}'])(
+      'не отправляет неверные аргументы %s как {}',
+      async (args) => {
+        expect((await validate(args)).success).toBe(false);
+        expect(send).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['lost', 'schema', 'unknown'])(
+      'после %s повтор модели с другим id не уходит на шлюз',
+      async (mode) => {
+        const unknownMcpTools = new Set<string>();
+        send.mockImplementation((url: URL, init) => {
+          if (init.method === 'GET')
+            return Response.json({ mcp_install_v3: true, memory_mb: 2048, vcpu: 2 });
+          if (mode === 'lost') throw new Error(SEALED);
+          return Response.json({
+            id: 1,
+            jsonrpc: '2.0',
+            ...(mode === 'schema'
+              ? { result: {} }
+              : {
+                  error: {
+                    code: -32013,
+                    data: { outcome: 'unknown', reason: 'http', stage: 'call', status: 502 },
+                    message: SEALED,
+                  },
+                }),
+          });
+        });
+        for (const id of ['a', 'b']) {
+          const result = await validate('{"code":"x"}', id, {
+            ...operation,
+            parentMessageId: id,
+            unknownMcpTools,
+          });
+          expect(result.success).toBe(false);
+          expect(result.error).toMatchObject({ code: 'MCP_OUTCOME_UNKNOWN', kind: 'stop' });
+          expect(result.content).not.toContain(SEALED);
+        }
+        expect(send.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+      },
+    );
 
     it('без профиля нет вызова и перехода на старый путь', async () => {
       send.mockReturnValueOnce(Response.json({ mcp_install_v3: false }));

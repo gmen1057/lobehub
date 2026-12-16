@@ -28,6 +28,7 @@ import {
 import { AiAgentService } from '@/server/services/aiAgent';
 import { FileService } from '@/server/services/file';
 import { stripTextFileReceiptForClient } from '@/server/services/textFiles/store';
+import { toolOutcome } from '@/server/services/toolExecution/outcome';
 import { hasInFlightTopicCompaction } from '@/server/services/topic/compactionRegistry';
 
 import { BaseService } from '../common/base.service';
@@ -500,6 +501,7 @@ export class ResponsesService extends BaseService {
         }
         output.push({
           call_id: msg.tool_call_id ?? '',
+          ...((msg as any).metadata?.toolStatus && { tool_status: (msg as any).metadata.toolStatus }),
           id: `fco_${responseId}_${itemCounter++}`,
           output: stripTextFileReceiptForClient(
             typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content),
@@ -1287,8 +1289,9 @@ export class ResponsesService extends BaseService {
             const toolData = event.data as {
               isSuccess: boolean;
               payload: { toolCalling: { id: string } };
-              result: { content: string };
+              result: { content: string; error?: { code?: string }; state?: { isError?: unknown } };
             };
+            const outcome = toolOutcome(toolData.isSuccess, toolData.result);
             const fcoItemId = `fco_${responseId}_${itemCounter++}`;
             const clientToolOutput = stripTextFileReceiptForClient(toolData.result?.content ?? '');
 
@@ -1298,6 +1301,7 @@ export class ResponsesService extends BaseService {
                 id: fcoItemId,
                 output: clientToolOutput,
                 status: 'completed' as const,
+                tool_status: outcome,
                 type: 'function_call_output' as const,
               } as OutputItem,
               output_index: currentOutputIndex,
@@ -1310,6 +1314,7 @@ export class ResponsesService extends BaseService {
                 id: fcoItemId,
                 output: clientToolOutput,
                 status: 'completed' as const,
+                tool_status: outcome,
                 type: 'function_call_output' as const,
               } as OutputItem,
               output_index: currentOutputIndex,

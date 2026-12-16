@@ -100,6 +100,7 @@ import {
   type ToolExecutionResultResponse,
   type ToolExecutionService,
 } from '@/server/services/toolExecution';
+import { toolOutcome } from '@/server/services/toolExecution/outcome';
 import {
   loadTopicPinnedTaskRules,
   persistTopicPinnedTaskRules,
@@ -3841,6 +3842,7 @@ export const createRuntimeExecutors = (
       toolCalling: diagnosticToolCall(payload.toolCalling),
     });
 
+    const unknownMcpTools = new Set<string>(state.metadata?.unknownMcpTools);
     const isSyntheticUnresolved = payload.toolCalling?.identifier === UNRESOLVED_TOOL_IDENTIFIER;
 
     // Publish tool execution start event (skip internal synthetic unresolved tool)
@@ -3993,6 +3995,7 @@ export const createRuntimeExecutors = (
         () => {
           throwIfAborted(ctx.signal);
           return toolExecutionService.executeTool(chatToolPayload, {
+            unknownMcpTools,
             activeDeviceId: state.metadata?.activeDeviceId,
             agentId: state.metadata?.agentId,
             memoryToolPermission: agentConfig?.chatConfig?.memory?.toolPermission,
@@ -4078,7 +4081,12 @@ export const createRuntimeExecutors = (
         const toolMessage = await ctx.messageModel.create({
           agentId: state.metadata!.agentId!,
           content: clientSafeContent,
-          metadata: { toolExecutionTimeMs: executionTime },
+          metadata: {
+            toolExecutionTimeMs: executionTime,
+            ...(chatToolPayload.identifier.startsWith('umcp-') && {
+              toolStatus: toolOutcome(isSuccess, executionResult),
+            }),
+          },
           parentId: payload.parentMessageId,
           plugin: (chatToolPayload.identifier === 'arckep-text-file'
             ? { ...chatToolPayload, arguments: '{}' }
@@ -4098,6 +4106,8 @@ export const createRuntimeExecutors = (
       }
 
       const newState = structuredClone(state);
+      if (unknownMcpTools.size)
+        newState.metadata = { ...newState.metadata, unknownMcpTools: [...unknownMcpTools] };
 
       if (
         chatToolPayload.identifier === 'arckep-text-file' &&
@@ -4324,6 +4334,7 @@ export const createRuntimeExecutors = (
 
     // Execute server tools concurrently (skip client tools in mixed batch)
     // Preserve deterministic toolsToExecute order regardless of promise settlement timing.
+    const unknownMcpTools = new Set<string>(state.metadata?.unknownMcpTools);
     const toolsToExecute = serverTools.length > 0 ? serverTools : toolsCalling;
     const toolMessageIdsByIndex: Array<string | undefined> = Array.from({
       length: toolsToExecute.length,
@@ -4396,6 +4407,7 @@ export const createRuntimeExecutors = (
             () => {
               throwIfAborted(ctx.signal);
               return toolExecutionService.executeTool(chatToolPayload, {
+                unknownMcpTools,
                 activeDeviceId: state.metadata?.activeDeviceId,
                 agentId: state.metadata?.agentId,
                 memoryToolPermission: batchAgentConfig?.chatConfig?.memory?.toolPermission,
@@ -4480,7 +4492,12 @@ export const createRuntimeExecutors = (
             const toolMessage = await ctx.messageModel.create({
               agentId: state.metadata!.agentId!,
               content: clientSafeContent,
-              metadata: { toolExecutionTimeMs: executionTime },
+              metadata: {
+                toolExecutionTimeMs: executionTime,
+                ...(chatToolPayload.identifier.startsWith('umcp-') && {
+                  toolStatus: toolOutcome(isSuccess, executionResult),
+                }),
+              },
               parentId: parentMessageId,
               plugin: (chatToolPayload.identifier === 'arckep-text-file'
                 ? { ...chatToolPayload, arguments: '{}' }
@@ -4550,6 +4567,8 @@ export const createRuntimeExecutors = (
 
     // Accumulate tool usage sequentially after all tools have finished
     const newState = structuredClone(state);
+    if (unknownMcpTools.size)
+      newState.metadata = { ...newState.metadata, unknownMcpTools: [...unknownMcpTools] };
     if (consumedUnresolvedIds.length > 0) {
       const remaining = { ...newState.metadata?.pendingUnresolvedToolErrors };
       for (const id of consumedUnresolvedIds) {

@@ -43,6 +43,8 @@ export interface ToolExecutionContext {
   topicId?: string;
   /** Execution trigger source (e.g. 'cron' | 'bot' | 'chat' | 'api' | 'task') */
   trigger?: string;
+  /** Isolated actions with no definitive reply in this turn. Shared by parallel executors. */
+  unknownMcpTools?: Set<string>;
   userId?: string;
   workspaceDataGuardReady?: boolean;
 }

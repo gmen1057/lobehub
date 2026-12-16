@@ -97,6 +97,57 @@ describe('RuntimeExecutors - toolResultTrim & assistantGroup preservation', () =
     };
   });
 
+  it('preserves uncertain MCP actions across batch and single steps and records each outcome', async () => {
+    const state = AgentRuntime.createInitialState({
+      messages: [],
+      metadata: { agentId: 'agent-1', topicId: 'topic-1' },
+      operationId: 'op-trim-1',
+      status: 'running',
+    });
+    const tool = {
+      apiName: 'validate_sqf',
+      arguments: '{}',
+      id: 'call-1',
+      identifier: 'umcp-installed',
+      type: 'mcp' as const,
+    };
+    const key = tool.identifier + '/' + tool.apiName;
+    const known: boolean[] = [];
+    const execute = vi.mocked(ctx.toolExecutionService!.executeTool);
+    execute.mockImplementation(async (_, context) => {
+      const blocked = context?.unknownMcpTools;
+      known.push(Boolean(blocked?.has(key)));
+      blocked?.add(key);
+      return {
+        content: 'result unavailable',
+        error: { code: 'MCP_OUTCOME_UNKNOWN', kind: 'stop' },
+        executionTime: 10,
+        success: false,
+      };
+    });
+
+    const executors = createRuntimeExecutors(ctx);
+    const batch = await executors.call_tools_batch!(
+      { payload: { parentMessageId: 'a', toolsCalling: [tool] }, type: 'call_tools_batch' },
+      state,
+    );
+    expect(batch.newState.metadata?.unknownMcpTools).toEqual([key]);
+    const persisted = JSON.stringify(batch.newState);
+    const single = await executors.call_tool!(
+      {
+        payload: { parentMessageId: 'b', toolCalling: { ...tool, id: 'call-2' } },
+        type: 'call_tool',
+      },
+      JSON.parse(persisted),
+    );
+    expect(single.newState.metadata?.unknownMcpTools).toEqual([key]);
+    expect(known).toEqual([false, true]);
+    expect(mockMessageModel.create.mock.calls.map(([row]) => row.metadata.toolStatus)).toEqual([
+      'unknown',
+      'unknown',
+    ]);
+  });
+
   it('call_tools_batch assigns parse(latestMessages).flatList to newState.messages with intact assistantGroup and old tool outputs', async () => {
     const oldLargeToolContent = 'KB_RAW_CONTENT_' + 'z'.repeat(20_000) + '_TAIL';
 
