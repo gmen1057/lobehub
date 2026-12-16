@@ -11,7 +11,7 @@ import {
   readLimited,
   sanitizeUserMcpTools,
   statusForRpcError,
-  USER_MCP_CREATE_TIMEOUT_MS,
+  USER_MCP_INSTALL_TIMEOUT_MS,
   UserMcpGatewayError,
 } from './gateway';
 
@@ -117,7 +117,7 @@ const runRpc = async (
   const response = await readGateway(
     'v3',
     headers,
-    method === 'tools/list' ? USER_MCP_CREATE_TIMEOUT_MS : 60_000,
+    method === 'tools/list' ? USER_MCP_INSTALL_TIMEOUT_MS : 60_000,
     JSON.stringify({ id: 1, jsonrpc: '2.0', method, params }),
     signal,
   );

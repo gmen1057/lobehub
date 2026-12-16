@@ -29,7 +29,7 @@ import {
   installUnavailable,
 } from './installGateway';
 
-const BACKGROUND_MS = 150_000;
+const BACKGROUND_MS = 280_000;
 const CONNECTION_LIMIT = 10; // Studio USER_MCP_LIMIT, including pending drafts.
 const conflict = () => new UserMcpGatewayError('Состояние подключения изменилось', 409);
 const missing = () => new UserMcpGatewayError('Подключение не найдено', 404);
