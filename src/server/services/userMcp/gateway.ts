@@ -19,8 +19,10 @@ export const DEFAULT_USER_MCP_GATEWAY_URL = 'http://127.0.0.1:8410/mcp/user-mcp'
 export const getUserMcpGatewayUrl = (): string =>
   process.env.USER_MCP_GATEWAY_URL || DEFAULT_USER_MCP_GATEWAY_URL;
 
-/** Общий срок создания подключения: initialize + tools/list (шлюз может поднимать песочницу и сервер в ней). */
+/** Общий срок проверки прямого HTTPS-подключения (`remote`): initialize + tools/list. */
 export const USER_MCP_CREATE_TIMEOUT_MS = 120_000;
+/** Срок подтверждённой установки в песочнице (`github`, `catalog`): шлюз ждёт сборку и первый список до 240 с. */
+export const USER_MCP_INSTALL_TIMEOUT_MS = 250_000;
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_TOOL_PAGES = 5;
