@@ -114,5 +114,50 @@ describe('searchParams', () => {
 
       expect(normalizeSearchMemoryParams(params, now)).toBe(params);
     });
+
+    it('coerces ISO-string timeRange bounds from raw model arguments to Date', () => {
+      // Server memory runtime passes model tool arguments without zod parsing.
+      const params = {
+        timeRange: {
+          end: '2026-12-31T23:59:59.999Z',
+          field: 'createdAt',
+          start: '2026-01-01T00:00:00.000Z',
+        },
+        topK: { activities: 3 },
+      } as any;
+
+      expect(normalizeSearchMemoryParams(params, now).timeRange).toEqual({
+        end: new Date('2026-12-31T23:59:59.999Z'),
+        field: 'createdAt',
+        start: new Date('2026-01-01T00:00:00.000Z'),
+      });
+    });
+
+    it('drops invalid timeRange bounds and string timeIntent dates without throwing', () => {
+      const badRange = normalizeSearchMemoryParams(
+        { timeRange: { end: 'not-a-date', start: '2026-01-01T00:00:00.000Z' } } as any,
+        now,
+      );
+
+      expect(badRange.timeRange).toEqual({
+        end: undefined,
+        start: new Date('2026-01-01T00:00:00.000Z'),
+      });
+
+      const stringIntent = normalizeSearchMemoryParams(
+        { timeIntent: { date: '2026-02-03T10:00:00.000Z', selector: 'day' } } as any,
+        now,
+      );
+
+      expect(stringIntent.timeRange).toEqual({
+        end: new Date('2026-02-03T23:59:59.999Z'),
+        field: 'createdAt',
+        start: new Date('2026-02-03T00:00:00.000Z'),
+      });
+      expect(
+        normalizeSearchMemoryParams({ timeIntent: { date: 'garbage', selector: 'day' } } as any, now)
+          .timeRange,
+      ).toBeUndefined();
+    });
   });
 });

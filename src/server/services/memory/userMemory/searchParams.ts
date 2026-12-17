@@ -2,6 +2,16 @@ import type { SearchMemoryParams, SearchMemoryTimeIntent } from '@lobechat/types
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+// The server runtime receives raw tool arguments from the model without zod parsing,
+// so date fields may arrive as ISO strings. Invalid values are dropped instead of throwing.
+const toValidDate = (value: unknown): Date | undefined => {
+  if (value === undefined || value === null) return undefined;
+
+  const date = value instanceof Date ? value : new Date(value as string | number);
+
+  return Number.isNaN(date.getTime()) ? undefined : date;
+};
+
 const startOfUtcDay = (value: Date) =>
   new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));
 
@@ -116,7 +126,11 @@ export const resolveTimeIntent = (
       return { end: endOfUtcYear(year), field, start: startOfUtcYear(year) };
     }
     case 'day': {
-      return { end: endOfUtcDay(timeIntent.date), field, start: startOfUtcDay(timeIntent.date) };
+      const date = toValidDate(timeIntent.date);
+
+      if (!date) return;
+
+      return { end: endOfUtcDay(date), field, start: startOfUtcDay(date) };
     }
     case 'month': {
       const monthIndex = timeIntent.month - 1;
@@ -140,10 +154,13 @@ export const resolveTimeIntent = (
       return { end: endOfUtcDay(date), field, start: startOfUtcDay(date) };
     }
     case 'range': {
+      const start = toValidDate(timeIntent.start);
+      const end = toValidDate(timeIntent.end);
+
       return {
-        end: timeIntent.end ? endOfUtcDay(timeIntent.end) : undefined,
+        end: end ? endOfUtcDay(end) : undefined,
         field,
-        start: timeIntent.start ? startOfUtcDay(timeIntent.start) : undefined,
+        start: start ? startOfUtcDay(start) : undefined,
       };
     }
   }
@@ -153,7 +170,19 @@ export const normalizeSearchMemoryParams = (
   params: SearchMemoryParams,
   now = new Date(),
 ): SearchMemoryParams => {
-  if (params.timeRange || !params.timeIntent) return params;
+  if (params.timeRange) {
+    const { start, end } = params.timeRange;
+
+    if ((start === undefined || start instanceof Date) && (end === undefined || end instanceof Date))
+      return params;
+
+    return {
+      ...params,
+      timeRange: { ...params.timeRange, end: toValidDate(end), start: toValidDate(start) },
+    };
+  }
+
+  if (!params.timeIntent) return params;
 
   return {
     ...params,
