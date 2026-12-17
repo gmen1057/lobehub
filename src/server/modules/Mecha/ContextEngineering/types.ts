@@ -8,6 +8,7 @@ import type {
   DiscordContext,
   EvalContext,
   FileContent,
+  FileContextConfig,
   KnowledgeBaseInfo,
   LobeToolManifest,
   SkillMeta,
@@ -150,6 +151,7 @@ export interface ServerMessagesEngineParams {
   // ========== Tools ==========
   /** Tools configuration */
   toolsConfig?: ServerToolsConfig;
+  studioVideo?: FileContextConfig['studioVideo'];
   /**
    * arckep (19.10.2026): картинки результатов инструментов текущего хода — моделям со зрением
    * (ToolResultImagesProcessor). Без этого параметра картинки инструментов до модели не доходят.

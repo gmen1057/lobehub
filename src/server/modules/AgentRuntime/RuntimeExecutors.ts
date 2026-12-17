@@ -73,6 +73,7 @@ import {
 } from '@lobechat/types';
 import { serializePartsForStorage } from '@lobechat/utils';
 import debug from 'debug';
+import { ARCKEP_STUDIO_MODEL_CARDS } from 'model-bank/arckepStudioModels';
 
 import { type MessageModel, MessageModel as MessageModelClass } from '@/database/models/message';
 import { TopicModel } from '@/database/models/topic';
@@ -685,6 +686,37 @@ const isOperationInterrupted = async (ctx: RuntimeExecutorContext) => {
 
 // Встроенный поиск моделей и «Поиск Arckep» — в ./arckepSearch (здесь остаётся реэкспорт для тестов и вызовов).
 export { resolveServerEnabledSearch };
+
+const studioVideoInputs = (
+  resolved: ResolvedToolSet,
+  provider: string,
+  model: string,
+  topicId?: string,
+) => {
+  const id = 'mcp-arckep-studio-video';
+  if (
+    !topicId ||
+    (provider !== 'google' && provider !== 'openai') ||
+    !resolved.enabledToolIds.includes(id) ||
+    resolved.manifestMap[id]?.type !== 'mcp'
+  )
+    return;
+
+  // Discovery alone isn't activation. Check the actual step, including activateTools and forceFinish.
+  const names = new ToolNameResolver();
+  if (
+    !['estimate_video', 'create_video'].every((api) =>
+      resolved.tools.some((tool) => tool.function.name === names.generate(id, api, 'mcp')),
+    )
+  )
+    return;
+
+  const abilities = ARCKEP_STUDIO_MODEL_CARDS[provider].find(
+    (card) => card.id === model,
+  )?.abilities;
+  if (!abilities?.functionCall) return;
+  return { audio: !!abilities.audio, topicId, video: !!abilities.video };
+};
 
 const resolveRuntimeDataGuardFlags = (
   state: AgentState,
@@ -1541,6 +1573,10 @@ export const createRuntimeExecutors = (
 
         processedMessages = await serverMessagesEngine({
           ...contextEngineInput,
+          studioVideo:
+            state.metadata?.studioWebChat === true && ctx.userId && !dataGuardProtected
+              ? studioVideoInputs(resolved, provider, model, state.metadata.topicId)
+              : undefined,
           onSourceIds: (ids) => {
             wireSourceIds = ids;
           },

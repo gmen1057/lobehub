@@ -92,6 +92,8 @@ export interface FileContextConfig {
   enabled: boolean;
   /** Whether to include file URLs (desktop typically uses false) */
   includeFileUrl: boolean;
+  /** Native inputs usable as arguments of the active Studio video tools. */
+  studioVideo?: { audio: boolean; topicId: string; video: boolean };
 }
 
 /**
