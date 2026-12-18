@@ -1825,6 +1825,96 @@ describe('RuntimeExecutors', () => {
         ).toContain('mcp-arckep-studio-images');
       });
 
+      it.each([
+        ['current', true],
+        ['history', true],
+        ['discovery only', false],
+        ['disabled', false],
+        ['protected project', false],
+        ['protected topic', false],
+        ['other client', false],
+        ['other topic', false],
+        ['no topic', false],
+        ['OpenAI video_read', false],
+      ] as const)(
+        'binds Studio video arguments only to usable native parts (%s)',
+        async (scenario, allowed) => {
+          const id = 'mcp-arckep-studio-video';
+          const manifest = manifestOf(id);
+          manifest.api = ['estimate_video', 'create_video'].map((name) => ({
+            ...manifest.api[0],
+            name,
+          }));
+          const audio = {
+            fileType: 'audio/wav',
+            id: 'file_media_' + 'a'.repeat(32),
+            url: 'arckep-media://' + '1'.repeat(32),
+          };
+          const video = {
+            fileType: 'video/mp4',
+            id: 'file_media_' + 'b'.repeat(32),
+            url: 'arckep-media://' + '2'.repeat(32),
+          };
+          const history = scenario === 'history';
+          const msg = {
+            content: id,
+            id: 'u',
+            role: 'user',
+            fileList: history ? [audio] : [audio, video],
+            metadata: { attachmentOrder: [audio.id, video.id] },
+            topicId: scenario === 'other topic' ? 'other' : history ? 'topic' : undefined,
+            videoList: history ? [video] : [],
+          };
+          const messages = history
+            ? [msg, { content: 'Цена?', role: 'assistant' }, { content: 'Да', role: 'user' }]
+            : [msg];
+          const original = structuredClone(messages);
+          await callLlm(
+            {
+              activatedStepTools:
+                scenario === 'discovery only' || scenario === 'disabled'
+                  ? []
+                  : [{ ...seeded[0], id, manifest }],
+              metadata: {
+                agentConfig: {
+                  chatConfig: {
+                    dataGuardProtected: scenario === 'protected project',
+                    deepseekDataGuardProtected: scenario === 'protected topic',
+                  },
+                },
+                studioWebChat: scenario !== 'other client',
+                topicId: scenario === 'no topic' ? undefined : 'topic',
+              },
+              operationToolSet:
+                scenario === 'disabled'
+                  ? operationToolSet
+                  : { ...operationToolSet, manifestMap: { [id]: manifest } },
+            },
+            {
+              messages,
+              ...(scenario === 'OpenAI video_read'
+                ? { model: 'gpt-6.3-astra' }
+                : { model: 'gemini-3.8-flash', provider: 'google' }),
+            },
+          );
+          const parts = mockChat.mock.calls[0][0].messages.find(
+            (m: any) => m.role === 'user' && Array.isArray(m.content),
+          ).content;
+          const sequence = parts.slice(1).map((p: any) => p.text ?? p.audio_url ?? p.video_url.url);
+          expect(sequence).toEqual(
+            allowed
+              ? [
+                  expect.stringContaining(`/chat/f/${audio.id}/`),
+                  audio.url,
+                  expect.stringContaining(`/chat/f/${video.id}/`),
+                  video.url,
+                ]
+              : [audio.url, video.url],
+          );
+          expect(messages).toEqual(original);
+        },
+      );
+
       it('на тёплом кэше восстановленные инструкции остаются в хвосте, а не в system', async () => {
         const t0 = 1_760_000_000_000;
         await callLlm({

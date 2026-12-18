@@ -6,6 +6,7 @@ import { isDesktopLocalStaticServerUrl } from '@lobechat/utils/url';
 import debug from 'debug';
 
 import { BaseProcessor } from '../base/BaseProcessor';
+import type { FileContextConfig as EngineFileContext } from '../engine/messages/types';
 import type { PipelineContext, ProcessorOptions } from '../types';
 
 declare module '../types' {
@@ -40,6 +41,7 @@ export interface FileContextConfig {
   enabled?: boolean;
   /** Whether to include file URLs in file context prompts */
   includeFileUrl?: boolean;
+  studioVideo?: EngineFileContext['studioVideo'];
 }
 
 export interface WorkspaceDeltaItem {
@@ -228,6 +230,24 @@ export class MessageContentProcessor extends BaseProcessor {
       ),
     );
 
+    const studioVideo = this.config.fileContext?.studioVideo;
+    // Studio's OpenAI proxy removes all MCP tools when any native video needs server video_read.
+    const serverVideo =
+      studioVideo &&
+      this.config.provider === 'openai' &&
+      clonedContext.messages.some(
+        (msg) =>
+          msg.role === 'user' &&
+          (msg.videoList?.some((file: MediaAttachment) =>
+            file.url?.startsWith('arckep-media://'),
+          ) ||
+            msg.fileList?.some(
+              (file: MediaAttachment) =>
+                (file.fileType || file.mimeType)?.startsWith('video/') &&
+                file.url?.startsWith('arckep-media://'),
+            )),
+      );
+
     for (let i = clonedContext.messages.length - 1; i >= 0; i--) {
       const message = clonedContext.messages[i];
 
@@ -235,7 +255,11 @@ export class MessageContentProcessor extends BaseProcessor {
         let updatedMessage = message;
 
         if (message.role === 'user') {
-          updatedMessage = await this.processUserMessage(message, fileLimitsByMessage[i]);
+          updatedMessage = await this.processUserMessage(
+            message,
+            fileLimitsByMessage[i],
+            serverVideo ? undefined : studioVideo,
+          );
           if (updatedMessage !== message) {
             userMessagesProcessed++;
             processedCount++;
@@ -304,7 +328,11 @@ export class MessageContentProcessor extends BaseProcessor {
     );
   }
 
-  private async processUserMessage(message: any, fileLimits?: number[]): Promise<any> {
+  private async processUserMessage(
+    message: any,
+    fileLimits?: number[],
+    studioVideo?: EngineFileContext['studioVideo'],
+  ): Promise<any> {
     // Only bind labels on the provider copy. Names and URLs never become lookup keys.
     const tags = new Map<string, string>();
     const groups = message.metadata?.studioFiles;
@@ -489,6 +517,22 @@ export class MessageContentProcessor extends BaseProcessor {
       for (const { id, part } of parts) {
         const label = tags.get(id);
         if (label) contentParts.push({ text: label, type: 'text' });
+        if (
+          studioVideo &&
+          (!message.topicId || message.topicId === studioVideo.topicId) &&
+          /^file_media_[a-f0-9]{32}$/.test(id) &&
+          ((studioVideo.audio &&
+            part.type === 'input_audio' &&
+            part.audio_url?.startsWith('arckep-media://')) ||
+            (studioVideo.video &&
+              part.type === 'video_url' &&
+              part.video_url?.url.startsWith('arckep-media://')))
+        ) {
+          contentParts.push({
+            text: `Next attachment, Studio video tool argument only: /chat/f/${id}/`,
+            type: 'text',
+          });
+        }
         contentParts.push(part);
       }
     } else if (hasImages && this.config.isCanUseVision?.(this.config.model, this.config.provider)) {

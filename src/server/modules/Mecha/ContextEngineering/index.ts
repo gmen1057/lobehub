@@ -68,6 +68,7 @@ export const serverMessagesEngine = async ({
   knowledge,
   agentDocuments,
   skillsConfig,
+  studioVideo,
   toolDiscoveryConfig,
   toolsConfig,
   toolResultImages,
@@ -97,7 +98,7 @@ export const serverMessagesEngine = async ({
     enableHistoryCount,
 
     // File context configuration (server always includes file URLs)
-    fileContext: { enabled: true, includeFileUrl: true },
+    fileContext: { enabled: true, includeFileUrl: true, studioVideo },
 
     // Force finish mode (inject summary prompt when maxSteps exceeded or circuit breaker tripped)
     forceFinish,
