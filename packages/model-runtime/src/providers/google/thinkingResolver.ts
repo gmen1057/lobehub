@@ -278,11 +278,14 @@ export const resolveGoogleThinkingConfig = (
 ): ResolvedGoogleThinkingConfig => {
   const { thinkingBudget, thinkingLevel } = options;
 
-  // Hydrogen and Neon accept four levels, default to high, and cannot disable thinking via a budget.
-  if (/^gemini-4-(?:hydrogen|neon)$/i.test(model)) {
+  // Helium has no version number and adds minimal to the four Hydrogen/Neon levels.
+  const helium = model === 'gemini-helium';
+  if (helium || /^gemini-4-(?:hydrogen|neon)$/i.test(model)) {
     const level = thinkingLevel ?? 'high';
-    if (!['low', 'medium', 'high', 'xhigh'].includes(level)) {
-      throw new TypeError(`${model} thinkingLevel must be low, medium, high or xhigh`);
+    if (!(helium && level === 'minimal') && !['low', 'medium', 'high', 'xhigh'].includes(level)) {
+      throw new TypeError(
+        `${model} thinkingLevel must be ${helium ? 'minimal, ' : ''}low, medium, high or xhigh`,
+      );
     }
     return { includeThoughts: true, thinkingBudget: undefined, thinkingLevel: level };
   }

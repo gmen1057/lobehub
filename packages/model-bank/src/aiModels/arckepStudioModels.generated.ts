@@ -28,7 +28,7 @@ export interface ArckepStudioReasoningSpec {
   levels: readonly ArckepReasoningLevel[];
 }
 
-export const ARCKEP_STUDIO_MODEL_COUNT = 36;
+export const ARCKEP_STUDIO_MODEL_COUNT = 37;
 
 type StudioCard = AIChatModelCard & { abilities?: { audio?: boolean } };
 export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCard[]> = {
@@ -311,6 +311,36 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCar
       },
       settings: {
         extendParams: ['thinkingLevel3', 'urlContext'],
+        searchImpl: 'params',
+        searchProvider: 'google',
+      },
+      type: 'chat',
+    },
+    {
+      abilities: {
+        audio: true,
+        functionCall: true,
+        reasoning: true,
+        search: true,
+        structuredOutput: true,
+        video: true,
+        vision: true,
+      },
+      contextWindowTokens: 1_048_576,
+      description:
+        'Помогает с кодом и разбирает длинные документы. Можно выбрать один из пяти уровней размышлений.',
+      displayName: 'Gemini Helium',
+      enabled: true,
+      id: 'gemini-helium',
+      maxOutput: 65_536,
+      pricing: {
+        units: [
+          { name: 'textInput', rate: 1.5, strategy: 'fixed', unit: 'millionTokens' },
+          { name: 'textOutput', rate: 7.5, strategy: 'fixed', unit: 'millionTokens' },
+        ],
+      },
+      settings: {
+        extendParams: ['thinkingLevel3'],
         searchImpl: 'params',
         searchProvider: 'google',
       },
@@ -1005,6 +1035,7 @@ export const ARCKEP_STUDIO_CHAT_MODEL_STRINGS: Record<ArckepStudioProviderId, re
     '+gemini-4-carbon=Gemini 4 Carbon<1048576:fc:vision:reasoning>',
     '+gemini-4-neon=Gemini 4 Neon<1048576:fc:vision:reasoning>',
     '+gemini-3.8-flash=Gemini 3.8 Flash<1048576:fc:vision:reasoning>',
+    '+gemini-helium=Gemini Helium<1048576:fc:vision:reasoning>',
   ],
   openai: [
     '+gpt-6.2-sol=GPT-6.2 Sol<1050000:fc:vision:reasoning>',
@@ -1082,6 +1113,11 @@ export const ARCKEP_STUDIO_REASONING_SPECS: Record<
       auto: 'high',
       kind: 'geminiLevel',
       levels: ['low', 'medium', 'high', 'xhigh'],
+    },
+    'gemini-helium': {
+      auto: 'high',
+      kind: 'geminiLevel',
+      levels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
     },
   },
   openai: {
