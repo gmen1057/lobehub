@@ -27,6 +27,16 @@ describe('resolveReasoningProfile (arckep: ступени модели)', () => 
     expect(resolveReasoningProfile('qwen3.8-max', 'qwen', undefined)?.kind).toBe('budget');
   });
 
+  it('keeps all five Helium levels ahead of the generic Google control', () => {
+    const id = 'gemini-helium';
+    const profile = resolveReasoningProfile(id, 'google', ['thinkingLevel3'])!;
+    expect(profile.levels).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh']);
+    for (const level of profile.levels) {
+      expect(reasoningCallParams(profile, level)).toEqual({ thinkingLevel: level });
+    }
+    expect(resolveReasoningAuto(id, 'google', {})).toBe('high');
+  });
+
   it('Hydrogen and Neon use their four-level profile and default high before the legacy thinkingLevel3 control', () => {
     for (const modelId of ['gemini-4-hydrogen', 'gemini-4-neon']) {
       for (const extendParams of [undefined, ['thinkingLevel3', 'urlContext']]) {

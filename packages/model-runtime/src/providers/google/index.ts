@@ -55,6 +55,7 @@ const modelsWithImageSearch = new Set(['gemini-3.1-flash-image-preview']);
 // Gemini 3+ models support combined tools (search + urlContext + functionDeclarations)
 const isGemini3OrAbove = (model?: string): boolean => {
   if (!model) return false;
+  if (model === 'gemini-helium') return true;
   // Match gemini-X or gemini-X.Y patterns, extract major version
   const match = /gemini-(\d+)/.exec(model);
   if (!match) return false;
@@ -66,7 +67,7 @@ const GEMINI_4_SYNC_MAX_OUTPUT_TOKENS = 65_536;
 // arckep: Gemini 4 synchronous generateContentStream caps output at 65,536 tokens
 // (prevents HTTP 400 for legacy agents carrying 128K max_tokens).
 const isGemini4SyncOutputCapped = (model?: string): boolean =>
-  Boolean(model && /^gemini-4-(?:argon|carbon|hydrogen|neon)$/i.test(model));
+  Boolean(model && /^gemini-(?:helium|4-(?:argon|carbon|hydrogen|neon))$/i.test(model));
 
 const modelsDisableInstuction = new Set([
   'gemini-2.0-flash-exp',
