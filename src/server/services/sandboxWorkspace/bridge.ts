@@ -236,6 +236,9 @@ export async function stripAndCommitMcpBlocks(
 
     if (syncReport) {
       const committed = await session.commitFromSyncReport(syncReport);
+      for (const pdf of committed.pdfFiles ?? []) {
+        cleanedBlocks.push({ _meta: { arckepToolPDF: pdf }, text: '', type: 'text' });
+      }
       if (committed.mediaBlocks.length > 0) {
         mediaBlocks.push(...committed.mediaBlocks);
       }

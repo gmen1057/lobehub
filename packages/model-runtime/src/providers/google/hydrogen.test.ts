@@ -127,7 +127,11 @@ describe('Gemini Hydrogen and Helium native Google contract', () => {
         expect.arrayContaining([
           expect.objectContaining({
             thoughtSignature: 'provider-signature',
-            functionCall: { name: 'inspect', args: {} },
+            functionCall: {
+              name: 'inspect',
+              args: {},
+              ...(model === 'gemini-helium' && { id: 'call-1' }),
+            },
           }),
         ]),
       );

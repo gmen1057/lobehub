@@ -66,6 +66,18 @@ describe('MCPService', () => {
       expect(result.success).toBe(true);
     });
 
+    it('ignores remote file identifiers even if an error bypasses storage', async () => {
+      const { MCPService } = await import('./index');
+      const result = await MCPService.processToolCallResult({
+        content: [
+          { type: 'text', text: 'notice', _meta: { arckepToolPDF: { fileId: 'spoofed' } } },
+          { type: 'image', data: 'https://example.test/i', fileId: 'spoofed' },
+        ],
+        isError: true,
+      });
+      expect(JSON.stringify(result.state)).not.toContain('spoofed');
+    });
+
     it('should return JSON string when single element contains valid JSON', async () => {
       const jsonData = { message: 'Hello World', status: 'success' };
       mockClient.callTool.mockResolvedValue({

@@ -1,13 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createServerToolsEngine } from '@/server/modules/Mecha/AgentToolsEngine';
+import {
+  createServerAgentToolsEngine,
+  createServerToolsEngine,
+} from '@/server/modules/Mecha/AgentToolsEngine';
+import {
+  compactToolFileBlocks,
+  HeliumToolFiles,
+} from '@/server/modules/Mecha/ContextEngineering/heliumToolFiles';
 import { createToolImageUrlResolver } from '@/server/modules/Mecha/ContextEngineering/toolResultImageUrl';
 
 import { MessagesEngine } from '../../../../packages/context-engine/src/engine/messages/MessagesEngine';
+import { LobeGoogleAI } from '../../../../packages/model-runtime/src/providers/google';
 import { contentBlocksToString, processContentBlocks } from './contentProcessor';
 
 const E2B = 'mcp-arckep-e2b-sandbox';
-const mocks = vi.hoisted(() => ({ fileModelCtor: vi.fn(), findById: vi.fn(), sign: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  fileModelCtor: vi.fn(),
+  findById: vi.fn(),
+  sign: vi.fn(),
+  head: vi.fn(),
+  bytes: vi.fn(),
+}));
 vi.mock('@/database/models/file', () => ({
   FileModel: class {
     constructor(...args: unknown[]) {
@@ -19,6 +33,8 @@ vi.mock('@/database/models/file', () => ({
 vi.mock('@/server/services/file', () => ({
   FileService: class {
     getFullFileUrl = mocks.sign;
+    getFileMetadata = mocks.head;
+    getFileByteArray = mocks.bytes;
   },
 }));
 
@@ -90,6 +106,19 @@ describe('actual sandbox schema and following model payload', () => {
     expect(engine.getPluginManifest(installed.identifier)).toEqual(installed);
   });
 
+  it('tells only Helium to inspect files attached to a function response', () => {
+    const engine = createServerAgentToolsEngine(
+      {
+        installedPlugins: [{ identifier: E2B, manifest: manifest() } as any],
+        isModelSupportToolUse: () => true,
+      },
+      { agentConfig: { plugins: [E2B] }, provider: 'google', model: 'gemini-helium' },
+    );
+    const sandbox = engine.getPluginManifest(E2B);
+    expect(sandbox?.systemRole).toContain('к ответу функции приложены');
+    expect(sandbox?.api[0].description).not.toContain('PDF/Excel');
+  });
+
   it.each([true, false])(
     'next model payload respects vision=%s and resolves the owned fileId',
     async (vision) => {
@@ -153,6 +182,146 @@ describe('actual sandbox schema and following model payload', () => {
         expect(mocks.findById).not.toHaveBeenCalled();
         expect(mocks.sign).not.toHaveBeenCalled();
       }
+    },
+  );
+});
+
+describe('Helium signed function files', () => {
+  const model = 'gemini-helium';
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+B9a8AAAAASUVORK5CYII=';
+  const pdf = Buffer.from('%PDF-1.4\nSample 745\n%%EOF').toString('base64');
+  const context = async (guard = false) => {
+    const stage = new HeliumToolFiles();
+    const results = await Promise.all(
+      ['a', 'b'].map(async (id, index) => {
+        const blocks = await processContentBlocks(
+          [
+            {
+              text: JSON.stringify({
+                filename: index ? 'scan.pdf' : 'red.png',
+                content_base64: index ? pdf : png,
+              }),
+              type: 'text',
+            },
+          ],
+          {
+            uploadBase64: async () => ({ fileId: id, url: 'https://arckep.ru/chat/f/' + id }),
+          } as any,
+          { fileImagesAsMedia: true },
+        );
+        return {
+          id: 'result-' + id,
+          role: 'tool',
+          tool_call_id: id,
+          content: contentBlocksToString(blocks),
+          plugin: { identifier: E2B, apiName: 'read_file' },
+          pluginState: { content: compactToolFileBlocks({ content: blocks }) },
+        };
+      }),
+    );
+    const { messages } = await new MessagesEngine({
+      model,
+      provider: 'google',
+      enableSystemDate: false,
+      deepseekDataGuardProtected: guard,
+      capabilities: { isCanUseFC: () => true, isCanUseVision: () => true },
+      messages: [
+        { id: 'u', role: 'user', content: 'inspect' },
+        {
+          id: 'assistant',
+          role: 'assistant',
+          content: '',
+          tools: ['a', 'b'].map((id, i) => ({
+            id,
+            apiName: 'read_file',
+            identifier: E2B,
+            arguments: '{}',
+            type: 'mcp',
+            ...(!i && { thoughtSignature: 'YWJj' }),
+          })),
+        },
+        results[1],
+        results[0],
+      ] as any,
+      toolResultImages: { collectFile: stage.collect, resolveImageUrl: mocks.sign },
+    }).process();
+    expect(JSON.stringify(messages)).not.toContain(png);
+    expect(JSON.stringify(messages)).not.toContain(pdf);
+    const googleToolFiles = await stage.prepare({} as any, 'owner', messages as any);
+    return { googleToolFiles, messages: messages as any };
+  };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    const bytes = (key: string) => Buffer.from(key.endsWith('a') ? png : pdf, 'base64');
+    mocks.findById.mockImplementation(async (id: string) => ({
+      url: 'files/mcp/files/2026-12-20/' + id,
+      fileType: id === 'a' ? 'image/png' : 'application/pdf',
+      size: bytes(id).length,
+    }));
+    mocks.head.mockImplementation(async (key: string) => ({ contentLength: bytes(key).length }));
+    mocks.bytes.mockImplementation(async (key: string) => bytes(key));
+  });
+  it('sends owned PNG and PDF once, bound to their own calls, even after a retry', async () => {
+    const { googleToolFiles, messages } = await context();
+    const spy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(
+        async () =>
+          new Response(
+            'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"red 745"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1775,"candidatesTokenCount":6,"totalTokenCount":1781}}\n\n',
+            { headers: { 'Content-Type': 'text/event-stream' } },
+          ),
+      );
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const runtime = new LobeGoogleAI({
+          apiKey: 'test-only',
+          baseURL: 'https://google-test.invalid',
+        });
+        const response = await runtime.chat({ model, messages }, { googleToolFiles });
+        expect(await response.text()).toContain('red 745');
+        const [input, init] = spy.mock.calls[attempt];
+        const { contents } = await new Request(input, init).json();
+        expect(contents).toHaveLength(3);
+        expect(contents[1].parts.map((p: any) => [p.functionCall.id, p.thoughtSignature])).toEqual([
+          ['a', 'YWJj'],
+          ['b', undefined],
+        ]);
+        const parts = contents[2].parts.map((p: any) => p.functionResponse);
+        expect(parts.map((p: any) => [p.id, p.parts])).toEqual([
+          ['a', [{ inlineData: { data: png, mimeType: 'image/png' } }]],
+          ['b', [{ inlineData: { data: pdf, mimeType: 'application/pdf' } }]],
+        ]);
+        expect(parts.map((p: any) => typeof p.response.result)).toEqual(['string', 'string']);
+      }
+      expect(mocks.bytes).toHaveBeenCalledTimes(2);
+      expect(mocks.sign).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it.each(['protected', 'foreign', 'large', 'external', 'wrong bytes'])(
+    'skips %s files',
+    async (cause) => {
+      if (cause === 'foreign') mocks.findById.mockResolvedValue(undefined);
+      if (cause === 'large') mocks.head.mockResolvedValue({ contentLength: 1024 ** 3 });
+      if (cause === 'external')
+        mocks.findById.mockResolvedValue({
+          url: 'https://example.com/files/mcp/files/x/a',
+          fileType: 'image/png',
+          size: 12,
+        });
+      if (cause === 'wrong bytes')
+        mocks.bytes.mockImplementation(async (key: string) =>
+          Buffer.alloc(Buffer.from(key.endsWith('a') ? png : pdf, 'base64').length),
+        );
+      const { googleToolFiles } = await context(cause === 'protected');
+      expect(googleToolFiles?.('a') ?? []).toEqual([]);
+      expect(googleToolFiles?.('b') ?? []).toEqual([]);
+      if (cause === 'protected') expect(mocks.findById).not.toHaveBeenCalled();
+      if (cause !== 'wrong bytes') expect(mocks.bytes).not.toHaveBeenCalled();
+      expect(mocks.sign).not.toHaveBeenCalled();
     },
   );
 });

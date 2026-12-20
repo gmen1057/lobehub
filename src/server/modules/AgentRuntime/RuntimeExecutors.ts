@@ -33,7 +33,6 @@ import {
   type AgentContextDocument,
   buildStepSkillDelta,
   buildStepToolDelta,
-  extractToolResultImages,
   generateToolsFromManifest,
   hydrateGroupMessages,
   type LobeToolManifest,
@@ -49,6 +48,7 @@ import {
 import { parse } from '@lobechat/conversation-flow';
 import {
   type AdditionalToolGroup,
+  type ChatMethodOptions,
   type ChatStreamPayload,
   consumeStreamUntilDone,
   countAnthropicUserTurns,
@@ -80,6 +80,10 @@ import { TopicModel } from '@/database/models/topic';
 import { type LobeChatDatabase } from '@/database/type';
 import { fileEnv } from '@/envs/file';
 import { serverMessagesEngine } from '@/server/modules/Mecha/ContextEngineering';
+import {
+  compactToolFileBlocks,
+  HeliumToolFiles,
+} from '@/server/modules/Mecha/ContextEngineering/heliumToolFiles';
 import { getModelCapabilities } from '@/server/modules/Mecha/ContextEngineering/modelCapabilities';
 import { createToolImageUrlResolver } from '@/server/modules/Mecha/ContextEngineering/toolResultImageUrl';
 import { type EvalContext } from '@/server/modules/Mecha/ContextEngineering/types';
@@ -1396,6 +1400,7 @@ export const createRuntimeExecutors = (
         ? buildToolErrorCircuitBreakerPrompt(state.toolErrorCircuitBreaker)
         : undefined;
       let processedMessages;
+      let googleToolFiles: ChatMethodOptions['googleToolFiles'];
       let wireSourceIds: (string | undefined)[] = [];
       if (agentConfig) {
         const capabilities = await getModelCapabilities();
@@ -1435,6 +1440,10 @@ export const createRuntimeExecutors = (
           agentConfig,
         );
         const workspaceActive = state.metadata?.workspaceActive === true;
+        const heliumFiles =
+          provider === 'google' && model === 'gemini-helium' && !dataGuardProtected
+            ? new HeliumToolFiles()
+            : undefined;
 
         // Fetch agent documents for context injection (skipped when Project Workspace or Data Guard is active)
         let agentDocuments: AgentContextDocument[] | undefined;
@@ -1547,6 +1556,7 @@ export const createRuntimeExecutors = (
           ...(ctx.serverDB && ctx.userId
             ? {
                 toolResultImages: {
+                  collectFile: heliumFiles?.collect,
                   resolveImageUrl: createToolImageUrlResolver(ctx.serverDB, ctx.userId),
                 },
               }
@@ -1581,6 +1591,15 @@ export const createRuntimeExecutors = (
             wireSourceIds = ids;
           },
         });
+
+        if (heliumFiles && ctx.userId && ctx.serverDB) {
+          googleToolFiles = await heliumFiles.prepare(
+            ctx.serverDB,
+            ctx.userId,
+            processedMessages,
+            state.metadata?.topicId ?? ctx.topicId,
+          );
+        }
 
         // Emit context engine event for tracing
         // Omit large/redundant fields to reduce snapshot size:
@@ -1943,6 +1962,7 @@ export const createRuntimeExecutors = (
           // Call model-runtime chat
           attemptStartedAt = Date.now();
           const requestOptions = {
+            ...(googleToolFiles && { googleToolFiles }),
             callback: withEngineTrace(engineTrace, {
               ...(budgetRun
                 ? {
@@ -4157,18 +4177,9 @@ export const createRuntimeExecutors = (
       // нужны ToolResultImagesProcessor на следующем шаге: после одиночного вызова состояние собирается здесь,
       // а не из базы (как в call_tools_batch), поэтому кладём в pluginState сообщения только сами блоки-картинки,
       // а не весь state инструмента — он бывает большим и раздувает состояние операции.
-      const toolImages = extractToolResultImages(executionResult.state);
+      const toolImages = compactToolFileBlocks(executionResult.state);
       const toolPluginState = {
-        ...(toolImages.length > 0
-          ? {
-              content: toolImages.map((image) => ({
-                data: image.url,
-                fileId: image.fileId,
-                mimeType: image.mimeType,
-                type: 'image',
-              })),
-            }
-          : {}),
+        ...(toolImages.length > 0 ? { content: toolImages } : {}),
         ...(expandedActivatedTools && expandedActivatedTools.length > 0
           ? { activatedTools: expandedActivatedTools }
           : {}),
@@ -4682,21 +4693,12 @@ export const createRuntimeExecutors = (
       // This operation has a committed source. Keep only its active user turn; a full topic
       // reload would reintroduce every prior tool dump and discard the exact continuation tail.
       for (const { data, expandedActivatedTools, synthetic, toolCall, toolCallId } of toolResults) {
-        const images = extractToolResultImages(data.state);
+        const images = compactToolFileBlocks(data.state);
         const activatedTools =
           expandedActivatedTools ??
           (Array.isArray(data.state?.activatedTools) ? data.state.activatedTools : []);
         const pluginState = {
-          ...(images.length
-            ? {
-                content: images.map((image) => ({
-                  type: 'image',
-                  data: image.url,
-                  fileId: image.fileId,
-                  mimeType: image.mimeType,
-                })),
-              }
-            : {}),
+          ...(images.length ? { content: images } : {}),
           ...(activatedTools.length > 0 ? { activatedTools } : {}),
         };
         const plugin =

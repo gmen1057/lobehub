@@ -7,7 +7,12 @@ import type {
 import { Type as SchemaType } from '@google/genai';
 import { imageUrlToBase64 } from '@lobechat/utils';
 
-import type { ChatCompletionTool, OpenAIChatMessage, UserMessageContentPart } from '../../types';
+import type {
+  ChatCompletionTool,
+  ChatMethodOptions,
+  OpenAIChatMessage,
+  UserMessageContentPart,
+} from '../../types';
 import { safeParseJSON } from '../../utils/safeParseJSON';
 import { parseDataUri } from '../../utils/uriParser';
 import {
@@ -135,6 +140,7 @@ export const buildGooglePart = async (
 export const buildGoogleMessage = async (
   message: OpenAIChatMessage,
   toolCallNameMap?: Map<string, string>,
+  helium?: Pick<ChatMethodOptions, 'googleToolFiles'>,
 ): Promise<Content> => {
   const content = message.content as string | UserMessageContentPart[];
 
@@ -144,6 +150,7 @@ export const buildGoogleMessage = async (
       parts: message.tool_calls.map<Part>((tool) => ({
         functionCall: {
           args: safeParseJSON(tool.function.arguments)!,
+          ...(helium && { id: tool.id }),
           name: tool.function.name,
         },
         thoughtSignature: tool.thoughtSignature,
@@ -156,11 +163,15 @@ export const buildGoogleMessage = async (
   if (message.role === 'tool' && toolCallNameMap && message.tool_call_id) {
     const functionName = toolCallNameMap.get(message.tool_call_id);
     if (functionName) {
+      const files = helium?.googleToolFiles?.(message.tool_call_id);
+      if (helium && Array.isArray(content)) throw new TypeError('Expected a stored tool result');
       return {
         parts: [
           {
             functionResponse: {
+              ...(helium && { id: message.tool_call_id }),
               name: functionName,
+              ...(files?.length && { parts: files.map((inlineData) => ({ inlineData })) }),
               response: { result: message.content },
             },
           },
@@ -190,6 +201,7 @@ export const buildGoogleMessage = async (
 export const buildGoogleMessages = async (
   input: OpenAIChatMessage[],
   budgetHistory = true,
+  helium?: Pick<ChatMethodOptions, 'googleToolFiles'>,
 ): Promise<Content[]> => {
   const messages = budgetHistory ? limitHistoricalImages(input) : input;
   const toolCallNameMap = new Map<string, string>();
@@ -206,7 +218,15 @@ export const buildGoogleMessages = async (
   });
 
   const filteredMessages = messages.filter((message) => message.role !== 'function');
-  const pools = filteredMessages.map(async (msg) => await buildGoogleMessage(msg, toolCallNameMap));
+  const pools = filteredMessages.map(async (msg) => {
+    if (
+      helium &&
+      msg.role === 'tool' &&
+      (!msg.tool_call_id || !toolCallNameMap.has(msg.tool_call_id))
+    )
+      throw new TypeError('Missing Gemini tool call');
+    return buildGoogleMessage(msg, toolCallNameMap, helium);
+  });
 
   const contents = await Promise.all(pools);
 
@@ -231,6 +251,34 @@ export const buildGoogleMessages = async (
       last!.parts = [...(last!.parts || []), ...(content.parts || [])];
     } else {
       filteredContents.push(content);
+    }
+  }
+
+  if (helium) {
+    for (const [index, turn] of filteredContents.entries()) {
+      if (!turn.parts?.[0]?.functionResponse) continue;
+      const calls = filteredContents[index - 1]?.parts?.filter((part) => part.functionCall) ?? [];
+      const results = new Map(turn.parts.map((part) => [part.functionResponse?.id, part]));
+      const ids = calls.map((part) => part.functionCall?.id);
+      if (
+        results.size !== turn.parts.length ||
+        results.size !== ids.length ||
+        new Set(ids).size !== ids.length ||
+        ids.some((id) => !id || !results.has(id))
+      ) {
+        throw new TypeError('Gemini tool response IDs must match the preceding calls');
+      }
+      turn.parts = calls.map(({ functionCall }) => {
+        const part = results.get(functionCall!.id)!;
+        part.functionResponse!.name = functionCall!.name;
+        return part;
+      });
+      if (
+        turn.parts.some((part) => part.functionResponse?.parts?.length) &&
+        (!calls[0].thoughtSignature || calls[0].thoughtSignature === GEMINI_MAGIC_THOUGHT_SIGNATURE)
+      ) {
+        throw new TypeError('Missing Gemini signature for tool files');
+      }
     }
   }
 
@@ -265,7 +313,7 @@ export const buildGoogleMessages = async (
     for (let i = lastUserIndex + 1; i < filteredContents.length; i++) {
       const content = filteredContents[i];
       if (content.role === 'model' && content.parts) {
-        for (const part of content.parts) {
+        for (const part of helium ? content.parts.slice(0, 1) : content.parts) {
           if (part.functionCall && !part.thoughtSignature) {
             // Only add magic signature if thoughtSignature doesn't exist
             part.thoughtSignature = GEMINI_MAGIC_THOUGHT_SIGNATURE;

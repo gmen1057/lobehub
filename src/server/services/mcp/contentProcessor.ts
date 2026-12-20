@@ -84,7 +84,14 @@ const uploadJsonFilePayload = async (
   const mimeType = mimeFromFilename(filename);
   log(`File payload uploaded, proxy URL: ${url} mime=${mimeType}`);
 
-  const blocks: ToolCallContent[] = [{ text: `Файл готов: [${filename}](${url})`, type: 'text' }];
+  const blocks: ToolCallContent[] = [
+    {
+      ...(fileImagesAsMedia &&
+        mimeType === 'application/pdf' && { _meta: { arckepToolPDF: { fileId, url } } }),
+      text: `Файл готов: [${filename}](${url})`,
+      type: 'text',
+    },
+  ];
   if (fileImagesAsMedia && mimeType.startsWith('image/'))
     blocks.push({ data: url, fileId, mimeType, type: 'image' });
   return blocks;

@@ -689,6 +689,7 @@ export class MessagesEngine {
       ...(toolResultImages
         ? [
             new ToolResultImagesProcessor({
+              collectFile: deepseekDataGuardProtected ? undefined : toolResultImages.collectFile,
               isCanUseVision: capabilities?.isCanUseVision,
               maxImages: toolResultImages.maxImages,
               model,

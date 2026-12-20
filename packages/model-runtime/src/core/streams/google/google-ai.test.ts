@@ -20,6 +20,34 @@ async function decodeStreamChunks(stream: ReadableStream): Promise<string[]> {
 }
 
 describe('GoogleGenerativeAIStream', () => {
+  it('keeps Helium parallel IDs across frames and the signature on the first call only', async () => {
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const id of ['a', 'b']) {
+          const part = {
+            functionCall: { args: {}, id, name: 'sample' },
+            ...(id === 'a' && { thoughtSignature: 'YWJj' }),
+          };
+          controller.enqueue({ candidates: [{ content: { parts: [part], role: 'model' } }] });
+        }
+        controller.close();
+      },
+    });
+    const output = await decodeStreamChunks(
+      GoogleGenerativeAIStream(stream, {
+        payload: { model: 'gemini-helium', provider: 'google' },
+      }),
+    );
+    const calls = output
+      .join('')
+      .split('\n')
+      .filter((line) => line.startsWith('data: ['))
+      .flatMap((line) => JSON.parse(line.slice(6)));
+    expect(calls.map(({ id, index, thoughtSignature }) => [id, index, thoughtSignature])).toEqual([
+      ['a', 0, 'YWJj'],
+      ['b', 1, undefined],
+    ]);
+  });
   describe('Basic functionality', () => {
     it('should transform Google Generative AI stream to protocol stream', async () => {
       vi.spyOn(uuidModule, 'nanoid').mockReturnValueOnce('1').mockReturnValueOnce('abcd1234');

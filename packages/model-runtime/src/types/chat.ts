@@ -221,6 +221,8 @@ export interface ChatStreamPayload {
 
 export interface ChatMethodOptions {
   callback?: ChatStreamCallbacks;
+  /** Request-local files, kept out of chat messages, history and tracing. */
+  googleToolFiles?: (callId: string) => { data: string; mimeType: string }[];
   /**
    * response headers
    */

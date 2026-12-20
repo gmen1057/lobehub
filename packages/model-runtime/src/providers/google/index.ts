@@ -190,7 +190,13 @@ export class LobeGoogleAI implements LobeRuntimeAI {
         thinkingLevel,
       }) as ThinkingConfig;
 
-      const contents = await buildGoogleMessages(payload.messages, !this.isVertexAi);
+      const contents = await buildGoogleMessages(
+        payload.messages,
+        !this.isVertexAi,
+        !this.isVertexAi && model === 'gemini-helium'
+          ? { googleToolFiles: options?.googleToolFiles }
+          : undefined,
+      );
 
       const controller = new AbortController();
       const originalSignal = options?.signal;
@@ -269,7 +275,8 @@ export class LobeGoogleAI implements LobeRuntimeAI {
 
       if (process.env[key] === '1') {
         log('[requestPayload]');
-        log(JSON.stringify(finalPayload), '\n');
+        if (options?.googleToolFiles) log('Skipping request body with tool files');
+        else log(JSON.stringify(finalPayload), '\n');
       }
 
       const geminiStreamResponse = await this.client.models.generateContentStream(finalPayload);
