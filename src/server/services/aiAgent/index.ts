@@ -399,6 +399,7 @@ interface InternalExecAgentParams extends ExecAgentParams {
   studioCodeFileContinueId?: string;
   /** Only set by the authenticated Studio chat streaming route. */
   studioTextFilesEnabled?: boolean;
+  studioUrlContext?: boolean;
   studioWebChat?: boolean;
   /** Task ID that triggered this execution (if trigger is 'task') */
   taskId?: string;
@@ -861,6 +862,18 @@ export class AiAgentService {
     const dataGuardProtected = Boolean(
       projectDataGuardEnabled || (agentConfig.chatConfig as any)?.deepseekDataGuardProtected,
     );
+    if (
+      params.studioUrlContext &&
+      (!studioWebChat ||
+        params.geminiServiceTier ||
+        dataGuardProtected ||
+        !prompt ||
+        files?.length ||
+        agentConfig.model !== 'gemini-helium' ||
+        agentConfig.provider !== 'google')
+    ) {
+      throw new Error('URL context requires a single unprotected Helium text message');
+    }
     if (projectDataGuardEnabled) {
       agentConfig.chatConfig = {
         ...agentConfig.chatConfig,
@@ -2516,6 +2529,7 @@ export class AiAgentService {
           },
           geminiServiceTier,
           studioWebChat,
+          ...(params.studioUrlContext ? { studioUrlPrompt: prompt } : {}),
           taskId,
           threadId: appContext?.threadId,
           topicCacheTtlMs,

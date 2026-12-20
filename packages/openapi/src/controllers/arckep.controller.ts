@@ -459,7 +459,7 @@ export class ArckepController extends BaseController {
             nativeSearch: await modelHasBuiltinSearch(item.id, item.providerId),
             providerId: item.providerId,
             ...(item.providerId === 'google' && item.id === 'gemini-helium'
-              ? { serviceTiers: true }
+              ? { serviceTiers: true, urlContext: true }
               : {}),
             ...(item.abilities?.reasoning
               ? await reasoningInfo(item.id, item.providerId)

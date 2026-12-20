@@ -228,7 +228,7 @@ export const CreateResponseRequestSchema = z
     provider_override: z.string().nullish(),
     reasoning: ReasoningConfigSchema.nullish(),
     // arckep: режим встроенного поиска модели на этот запрос
-    search: z.enum(['off', 'on', 'auto']).nullish(),
+    search: z.enum(['off', 'on', 'auto', 'url_context']).nullish(),
     stream: z.boolean().nullish(),
     temperature: z.number().min(0).max(2).nullish(),
     tool_choice: z

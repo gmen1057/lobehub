@@ -67,6 +67,19 @@ export class ResponsesController extends BaseController {
     try {
       const body = await this.getBody<CreateResponseRequest>(c);
       if (
+        body.search === 'url_context' &&
+        (!body.stream ||
+          body.service_tier != null ||
+          body.studioTextFilesEnabled ||
+          body.studioCodeFileContinueId ||
+          body.data_guard_protected ||
+          body.tools?.length ||
+          body.instructions ||
+          this.getAuthType(c) !== 'arckep-service' ||
+          c.req.header('x-arckep-chat-source') !== 'studio')
+      )
+        return this.error(c, 'URL context requires an unprotected Studio message in Standard', 400);
+      if (
         body.studioCodeFileContinueId &&
         (!body.stream ||
           !body.previous_response_id ||

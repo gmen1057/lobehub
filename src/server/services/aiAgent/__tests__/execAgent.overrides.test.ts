@@ -176,6 +176,26 @@ describe('AiAgentService.execAgent — arckep: настройки одного �
     service = new AiAgentService({} as any, userId);
   });
 
+  it('carries a one-turn Helium prompt only for trusted and unprotected requests', async () => {
+    const request = {
+      agentId: 'agent-1',
+      disableTools: true,
+      model: 'gemini-helium',
+      prompt: 'Read https://www.iana.org/help/example-domains',
+      provider: 'google',
+      studioUrlContext: true,
+      studioWebChat: true,
+    };
+    await expect(service.execAgent({ ...request, studioWebChat: false })).rejects.toThrow(
+      'URL context',
+    );
+    await service.execAgent(request);
+    expect(mockCreateOperation.mock.calls[0][0].appContext.studioUrlPrompt).toBe(request.prompt);
+    await expect(
+      service.execAgent({ ...request, chatConfigOverride: { deepseekDataGuardProtected: true } }),
+    ).rejects.toThrow('URL context');
+  });
+
   it('loads exact source lookup by default in a Studio topic with saved code', async () => {
     mockHasCodeArtifacts.mockResolvedValue(true);
     await service.execAgent({

@@ -526,6 +526,38 @@ describe('initModelRuntimeWithUserPayload method', () => {
       },
     );
 
+    it.each([
+      [true, true, '1'],
+      [true, false, undefined],
+      [false, true, undefined],
+    ] as const)(
+      'marks only explicit Studio URL turns for the Google proxy (%s, %s)',
+      async (studioWebChat, studioUrlContext, expected) => {
+        vi.stubEnv('GOOGLE_PROXY_URL', 'http://127.0.0.1:8202/api/billing-proxy/google');
+        vi.stubEnv('LOBECHAT_BACKEND_KEY', 'test-internal-key');
+        const initialize = vi.spyOn(ModelRuntime, 'initializeWithProvider');
+        try {
+          await initModelRuntimeWithUserPayload(
+            ModelProvider.Google,
+            { apiKey: 'test' },
+            {
+              assistantMessageId: 'msg_VqfAoxBtmD01N7',
+              retryOwner: 'engine',
+              studioUrlContext,
+              studioWebChat,
+              userId: 'user_abc',
+            },
+          );
+          const options = initialize.mock.calls.at(-1)![1];
+          expect(options.defaultHeaders?.['x-arckep-budget-url-context']).toBe(expected);
+          expect(options).not.toHaveProperty('studioUrlContext');
+        } finally {
+          initialize.mockRestore();
+          vi.unstubAllEnvs();
+        }
+      },
+    );
+
     it('arckep: drops an assistant message id that is not a message key', async () => {
       process.env.OPENAI_PROXY_URL = 'http://127.0.0.1:8202/api/billing-proxy/openai';
       process.env.LOBECHAT_BACKEND_KEY = 'test-internal-key';
