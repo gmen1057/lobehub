@@ -397,16 +397,24 @@ export interface GoogleAIStreamOptions {
   enableStreaming?: boolean; // Select TPS calculation method (pass false for non-streaming)
   inputStartAt?: number;
   payload?: ChatPayloadForTransformStream;
+  requestedPage?: string;
 }
 
 export const GoogleGenerativeAIStream = (
   rawStream: ReadableStream<GenerateContentResponse>,
-  { callbacks, inputStartAt, enableStreaming = true, payload }: GoogleAIStreamOptions = {},
+  {
+    callbacks,
+    inputStartAt,
+    enableStreaming = true,
+    payload,
+    requestedPage,
+  }: GoogleAIStreamOptions = {},
 ) => {
   const streamStack: StreamContext = { id: 'chat_' + nanoid() };
 
   let seenTier: string | undefined;
   let conflictingTier = false;
+  let pageReported = false;
   const transformWithPayload: typeof transformGoogleGenerativeAIStream = (chunk, ctx) => {
     const candidate = chunk.candidates?.[0];
     const reason =
@@ -461,7 +469,40 @@ export const GoogleGenerativeAIStream = (
         .join('');
       if (tail) callbacks.onBudgetTail(tail);
     }
-    return finishBudgetFrame(ctx, reason, ctx.id, chunks);
+    // Google may return both URL status and search-style grounding for the same page.
+    // Never let a generic citation override a retrieval failure or add an unsolicited link.
+    const frames = Array.isArray(chunks) ? chunks : [chunks];
+    const output = finishBudgetFrame(
+      ctx,
+      reason,
+      ctx.id,
+      requestedPage ? frames.filter((part) => part.type !== 'grounding') : chunks,
+    );
+    if (
+      requestedPage &&
+      candidate &&
+      /^https:\/\/[a-z0-9.-]+\.[a-z]{2,24}(?:\/[\w.~-]*)*$/.test(requestedPage)
+    ) {
+      const item = candidate.urlContextMetadata?.urlMetadata?.find(
+        (entry) => entry.retrievedUrl === requestedPage,
+      );
+      if (item || (!pageReported && candidate.finishReason)) {
+        pageReported = true;
+        const labels: Record<string, string> = {
+          URL_RETRIEVAL_STATUS_ERROR: 'Не удалось загрузить',
+          URL_RETRIEVAL_STATUS_PAYWALL: 'Платный доступ',
+          URL_RETRIEVAL_STATUS_SUCCESS: 'Страница загружена',
+          URL_RETRIEVAL_STATUS_UNSAFE: 'Небезопасная ссылка',
+        };
+        const label = labels[item?.urlRetrievalStatus ?? ''] ?? 'Загрузка не подтверждена';
+        const title = label + ' · ' + requestedPage.split('/')[2];
+        return [
+          { data: { citations: [{ title, url: requestedPage }] }, id: ctx.id, type: 'grounding' },
+          ...(Array.isArray(output) ? output : [output]),
+        ];
+      }
+    }
+    return output;
   };
 
   return rawStream

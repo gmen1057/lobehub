@@ -81,6 +81,8 @@ vi.mock('@lobechat/model-runtime', async () => ({
 // bug that left search off for 27 of 48 chat models), so the mock must not either.
 vi.mock('model-bank', () => ({
   LOBE_DEFAULT_MODEL_LIST: [
+    // Even a stale card advertising the native tool must not enable a paid page turn.
+    { id: 'gemini-helium', providerId: 'google', settings: { extendParams: ['urlContext'] } },
     {
       abilities: { functionCall: true, search: true },
       id: 'searchy-model',
@@ -1443,6 +1445,89 @@ describe('RuntimeExecutors', () => {
             tools: undefined,
           }),
         );
+      });
+
+      it('ignores saved URL context on an ordinary Helium turn after a model change', async () => {
+        const executors = createRuntimeExecutors({
+          ...ctx,
+          agentConfig: {
+            chatConfig: { urlContext: true },
+            model: 'gemini-4-neon',
+            plugins: [],
+            systemRole: 'test',
+          },
+        });
+        await executors.call_llm!(
+          {
+            payload: {
+              messages: [{ content: 'Read https://www.iana.org', role: 'user' }],
+              model: 'gemini-helium',
+              provider: 'google',
+            },
+            type: 'call_llm',
+          },
+          createMockState({ metadata: { studioWebChat: true } }),
+        );
+        expect(mockChat).toHaveBeenCalledOnce();
+        expect(mockChat.mock.calls[0][0].urlContext).toBeUndefined();
+        expect(
+          vi.mocked(initModelRuntimeFromDB).mock.calls.at(-1)?.[3]?.studioUrlContext,
+        ).toBeUndefined();
+      });
+
+      it('sends only this URL turn, even with previous links and project tools', async () => {
+        const prompt = 'Read https://www.iana.org/help/example-domains';
+        const state = createMockState({
+          metadata: { studioUrlPrompt: prompt, studioWebChat: true },
+        });
+        const executors = createRuntimeExecutors(ctx);
+        await executors.call_llm!(
+          {
+            payload: {
+              messages: [
+                {
+                  content: 'https://old.example',
+                  metadata: { officeFileIds: ['file-old'] },
+                  role: 'user',
+                },
+              ],
+              model: 'gemini-helium',
+              provider: 'google',
+            },
+            type: 'call_llm',
+          },
+          state,
+        );
+        expect(vi.mocked(initModelRuntimeFromDB).mock.calls.at(-1)?.[3]?.studioUrlContext).toBe(
+          true,
+        );
+        expect(mockChat).toHaveBeenCalledWith(
+          expect.objectContaining({
+            enabledSearch: false,
+            messages: [{ content: prompt, role: 'user' }],
+            tools: undefined,
+            urlContext: true,
+          }),
+          expect.anything(),
+        );
+      });
+
+      it('never retries a refused URL turn', async () => {
+        mockChat.mockRejectedValueOnce(new Error('503 Service Unavailable'));
+        const state = createMockState({
+          metadata: { studioUrlPrompt: 'Read https://www.iana.org', studioWebChat: true },
+        });
+        const executors = createRuntimeExecutors(ctx);
+        await expect(
+          executors.call_llm!(
+            {
+              payload: { messages: [], model: 'gemini-helium', provider: 'google' },
+              type: 'call_llm',
+            },
+            state,
+          ),
+        ).rejects.toThrow();
+        expect(mockChat).toHaveBeenCalledTimes(1);
       });
 
       it('should disable DeepSeek read_url when state.forceFinish is true', async () => {

@@ -306,6 +306,12 @@ export class LobeGoogleAI implements LobeRuntimeAI {
         callbacks: options?.callback,
         inputStartAt,
         payload: { model, pricing, provider: this.provider },
+        requestedPage:
+          payload.urlContext &&
+          model === 'gemini-helium' &&
+          typeof payload.messages[0]?.content === 'string'
+            ? payload.messages[0].content.match(/(?:^|\s)(https:\/\/\S+)(?:\s|$)/)?.[1]
+            : undefined,
       });
 
       // Respond with the stream

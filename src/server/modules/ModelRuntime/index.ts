@@ -376,6 +376,7 @@ export type ModelRuntimeConversationContext = {
   budgetRunId?: string;
   /** The server agent loop owns retries for this LLM step; the proxy must not nest another loop. */
   retryOwner?: 'engine';
+  studioUrlContext?: boolean;
   studioWebChat?: boolean;
 };
 
@@ -421,6 +422,7 @@ export const initModelRuntimeWithUserPayload = (
     assistantMessageId: rawAssistantMessageId,
     budgetRunId,
     retryOwner,
+    studioUrlContext,
     studioWebChat,
     ...restParams
   } = params;
@@ -464,6 +466,13 @@ export const initModelRuntimeWithUserPayload = (
         resolvedParams.maxRetries = 0;
       }
       if (studioWebChat) headers['x-arckep-chat-source'] = 'studio';
+      if (
+        studioWebChat &&
+        studioUrlContext &&
+        provider === ModelProvider.Google &&
+        resolvedParams.baseURL === process.env.GOOGLE_PROXY_URL
+      )
+        headers['x-arckep-budget-url-context'] = '1';
       if (resolvedParams.maxRetries === undefined) {
         resolvedParams.maxRetries = 0;
       }
@@ -531,6 +540,7 @@ export const initModelRuntimeFromDB = async (
       assistantMessageId: conversation?.assistantMessageId,
       budgetRunId: conversation?.budgetRunId,
       retryOwner: conversation?.retryOwner,
+      studioUrlContext: conversation?.studioUrlContext,
       studioWebChat: conversation?.studioWebChat,
     },
     hooks,

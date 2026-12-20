@@ -109,3 +109,22 @@ it('keeps parsed document display metadata beside replay handles', () => {
     buildExecOverrides({ ...base, deepseek_document_ids: ['arkdoc_owned'], deepseek_documents }),
   ).toMatchObject({ deepseekDocumentIds: ['arkdoc_owned'], deepseekDocuments: deepseek_documents });
 });
+
+describe('Studio one-page consent', () => {
+  const page = {
+    ...base,
+    model_override: 'gemini-helium',
+    provider_override: 'google',
+    search: 'url_context',
+  };
+  it('disables search for the isolated Standard turn', () => {
+    expect(buildExecOverrides(page)).toEqual({
+      chatConfigOverride: { searchMode: 'off' },
+      model: 'gemini-helium',
+      provider: 'google',
+    });
+  });
+  it.each(['flex', 'priority'])('refuses %s without fallback', (service_tier) => {
+    expect(() => buildExecOverrides({ ...page, service_tier })).toThrow('Standard');
+  });
+});

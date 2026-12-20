@@ -84,7 +84,15 @@ export const buildExecOverrides = (params: CreateResponseRequest): ExecOverrides
 
   const chatConfig: Record<string, unknown> = {};
   if (params.reasoning?.effort) chatConfig[ARCKEP_REASONING_LEVEL_KEY] = params.reasoning.effort;
-  if (params.search) chatConfig.searchMode = params.search;
+  if (params.search === 'url_context') {
+    if (
+      params.model_override !== 'gemini-helium' ||
+      params.provider_override !== 'google' ||
+      params.service_tier != null
+    )
+      throw new Error('URL context requires Gemini Helium Standard');
+    chatConfig.searchMode = 'off';
+  } else if (params.search) chatConfig.searchMode = params.search;
   if (typeof params.data_guard_protected === 'boolean')
     chatConfig.deepseekDataGuardProtected = params.data_guard_protected;
   if (typeof params.read_url === 'boolean') chatConfig.deepseekReadUrl = params.read_url;
@@ -741,12 +749,16 @@ export class ResponsesService extends BaseService {
       const additionalPluginIds = this.extractHostedToolIds(params.tools);
       const functionTools = this.extractFunctionTools(params.tools);
       const aiAgentService = new AiAgentService(this.db, this.userId);
+      const studioUrlContext = params.search === 'url_context';
+      if (studioUrlContext && (!studioWebChat || isResumeFlow))
+        throw new Error('URL context requires an explicit Studio message');
       const execResult = await aiAgentService.execAgent({
         ...buildExecOverrides(params),
         additionalPluginIds: additionalPluginIds.length > 0 ? additionalPluginIds : undefined,
         agentId: model,
         appContext: previousTopicId ? { topicId: previousTopicId } : undefined,
         autoStart: false,
+        ...(studioUrlContext ? { disableTools: true, studioUrlContext } : {}),
         files: attachments.length > 0 ? attachments : undefined,
         functionTools: functionTools.length > 0 ? functionTools : undefined,
         instructions,

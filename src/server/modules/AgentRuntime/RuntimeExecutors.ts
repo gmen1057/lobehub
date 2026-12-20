@@ -1400,8 +1400,9 @@ export const createRuntimeExecutors = (
       const forceFinishPrompt = circuitBreakerTripped
         ? buildToolErrorCircuitBreakerPrompt(state.toolErrorCircuitBreaker)
         : undefined;
+      const urlPrompt = state.metadata?.studioUrlPrompt;
       const office = officeContext(
-        llmPayload.messages as any[],
+        urlPrompt ? [] : (llmPayload.messages as any[]),
         model,
         provider,
         !agentConfig ||
@@ -1413,7 +1414,18 @@ export const createRuntimeExecutors = (
       let processedMessages;
       let googleToolFiles: ChatMethodOptions['googleToolFiles'];
       let wireSourceIds: (string | undefined)[] = [];
-      if (agentConfig) {
+      // Only the explicit prompt for this operation. Never build URL context from history,
+      // attachments, workspace tools, memory or the assistant's system instructions.
+      if (urlPrompt) {
+        if (
+          typeof urlPrompt !== 'string' ||
+          state.metadata?.studioWebChat !== true ||
+          provider !== 'google' ||
+          model !== 'gemini-helium'
+        )
+          throw new Error('Invalid URL context operation');
+        processedMessages = [{ content: urlPrompt, role: 'user' as const }];
+      } else if (agentConfig) {
         const capabilities = await getModelCapabilities();
 
         // Extract <refer_topic> tags from messages and fetch summaries.
@@ -1703,6 +1715,7 @@ export const createRuntimeExecutors = (
           ...(budgetRun ? { budgetRunId: budgetRun.runId } : {}),
           retryOwner: 'engine',
           sessionId: state.metadata?.sessionId,
+          ...(urlPrompt ? { studioUrlContext: true } : {}),
           studioWebChat: state.metadata?.studioWebChat === true,
           topicId,
         });
@@ -1722,6 +1735,8 @@ export const createRuntimeExecutors = (
       // arckep (chat-next-redesign, E1): температура помощника и параметры рассуждений — как в
       // браузерном чате; раньше серверный вызов их не передавал вовсе.
       const modelParams = await resolveServerModelParams(agentConfig, model, provider);
+      // Helium may only read a page through the isolated one-turn path below.
+      if (provider === 'google' && model === 'gemini-helium') delete modelParams.urlContext;
       log(`[${operationLogId}] model params: %o`, modelParams);
       const tier = state.metadata?.geminiServiceTier;
       if (
@@ -1757,6 +1772,16 @@ export const createRuntimeExecutors = (
             }
           : {}),
         ...(enabledSearch ? { enabledSearch: true } : {}),
+        ...(urlPrompt
+          ? {
+              additionalTools: undefined,
+              enabledSearch: false,
+              operationStartTools: undefined,
+              system: undefined,
+              tools: undefined,
+              urlContext: true,
+            }
+          : {}),
         ...(provider === 'deepseek' && model === 'deepseek-flash'
           ? {
               read_url: state.forceFinish
@@ -1833,7 +1858,8 @@ export const createRuntimeExecutors = (
 
       // OpenRouter already tries Prime Intellect and Z.ai in one request.
       // Replaying a dropped connection could start a second non-abortable generation.
-      const maxRetries = tier || model === 'z-ai/glm-5.4' ? 0 : LLM_MAX_RETRIES;
+      // A URL action authorizes one paid retrieval, including when the first attempt fails.
+      const maxRetries = tier || urlPrompt || model === 'z-ai/glm-5.4' ? 0 : LLM_MAX_RETRIES;
       const maxAttempts = maxRetries + 1;
       let recoveredInput = false;
 
@@ -2642,6 +2668,7 @@ export const createRuntimeExecutors = (
               ? ((state.metadata?.htmlSyntaxRepairAttempts as number | undefined) ?? 0) + 1
               : ((state.metadata?.htmlSyntaxRepairAttempts as number | undefined) ?? 0);
           const canScheduleSyntaxRepair =
+            !urlPrompt &&
             htmlGateDiagnostics.length > 0 &&
             !blockedRepeatedToolCall &&
             !blockedUnresolvedToolCall &&
@@ -2659,6 +2686,7 @@ export const createRuntimeExecutors = (
               ? prevCodeArtifactRepairAttempts + 1
               : prevCodeArtifactRepairAttempts;
           const canScheduleCodeArtifactRepair =
+            !urlPrompt &&
             codeArtifactGateDiagnostics.length > 0 &&
             !htmlArtifactSyntaxError &&
             !blockedRepeatedToolCall &&
