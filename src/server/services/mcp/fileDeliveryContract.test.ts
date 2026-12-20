@@ -12,6 +12,7 @@ import { createToolImageUrlResolver } from '@/server/modules/Mecha/ContextEngine
 
 import { MessagesEngine } from '../../../../packages/context-engine/src/engine/messages/MessagesEngine';
 import { LobeGoogleAI } from '../../../../packages/model-runtime/src/providers/google';
+import { GOOGLE_REQUEST_LIMIT_BYTES } from '../../../../packages/model-runtime/src/providers/google/requestSize';
 import { contentBlocksToString, processContentBlocks } from './contentProcessor';
 
 const E2B = 'mcp-arckep-e2b-sandbox';
@@ -191,10 +192,10 @@ describe('Helium signed function files', () => {
   const png =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+B9a8AAAAASUVORK5CYII=';
   const pdf = Buffer.from('%PDF-1.4\nSample 745\n%%EOF').toString('base64');
-  const context = async (guard = false) => {
+  const context = async (guard = false, ids = ['a', 'b']) => {
     const stage = new HeliumToolFiles();
     const results = await Promise.all(
-      ['a', 'b'].map(async (id, index) => {
+      ids.map(async (id, index) => {
         const blocks = await processContentBlocks(
           [
             {
@@ -232,7 +233,7 @@ describe('Helium signed function files', () => {
           id: 'assistant',
           role: 'assistant',
           content: '',
-          tools: ['a', 'b'].map((id, i) => ({
+          tools: ids.map((id, i) => ({
             id,
             apiName: 'read_file',
             identifier: E2B,
@@ -241,8 +242,7 @@ describe('Helium signed function files', () => {
             ...(!i && { thoughtSignature: 'YWJj' }),
           })),
         },
-        results[1],
-        results[0],
+        ...results.reverse(),
       ] as any,
       toolResultImages: { collectFile: stage.collect, resolveImageUrl: mocks.sign },
     }).process();
@@ -301,6 +301,73 @@ describe('Helium signed function files', () => {
       spy.mockRestore();
     }
   });
+  it.each([
+    [0, 1],
+    // Without the UTF-8 history both 5 MiB files would still fit with this photo.
+    [5_900_000, 1],
+    [13_000_000, 2],
+  ])(
+    'fits automatic files after history and user input (%i base64 bytes, %i omitted)',
+    async (photoBytes, omitted) => {
+      const ids = photoBytes ? ['a', 'b'] : ['a', 'b', 'c'];
+      const size = 5 * 1024 * 1024;
+      mocks.findById.mockImplementation(async (id: string) => ({
+        fileType: id === 'a' ? 'image/png' : 'application/pdf',
+        size,
+        url: 'files/mcp/files/day/' + id,
+      }));
+      mocks.head.mockResolvedValue({ contentLength: size });
+      mocks.bytes.mockImplementation(async (key: string) => {
+        const bytes = Buffer.alloc(size, key.charCodeAt(key.length - 1));
+        Buffer.from(key.endsWith('a') ? png : pdf, 'base64').copy(bytes);
+        return bytes;
+      });
+      const { googleToolFiles, messages } = await context(false, ids);
+      const history = 'История 🦉'.repeat(7000);
+      messages.unshift({ role: 'user', content: history }, { role: 'assistant', content: 'ok' });
+      const data = 'A'.repeat(photoBytes);
+      if (photoBytes)
+        messages[2].content = [
+          { type: 'text', text: 'inspect' },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,' + data } },
+        ];
+      const spy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(
+          async () =>
+            new Response(
+              'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1}}\n\n',
+              { headers: { 'Content-Type': 'text/event-stream' } },
+            ),
+        );
+      try {
+        const runtime = new LobeGoogleAI({
+          apiKey: 'test-only',
+          baseURL: 'https://google-test.invalid',
+        });
+        for (let i = 0; i < 2; i++) {
+          const response = await runtime.chat({ model, messages }, { googleToolFiles });
+          await response.text();
+          const body = await new Request(...spy.mock.calls[i]).text();
+          expect(Buffer.byteLength(body)).toBeLessThanOrEqual(GOOGLE_REQUEST_LIMIT_BYTES);
+          const { contents } = JSON.parse(body);
+          expect(contents[0].parts[0].text === history).toBe(true);
+          if (photoBytes) expect(contents[2].parts[1].inlineData.data === data).toBe(true);
+          expect(contents[3].parts[0].thoughtSignature).toBe('YWJj');
+          const replies = contents[4].parts.map((p: any) => p.functionResponse);
+          expect(replies.map((r: any) => r.id)).toEqual(ids);
+          for (const [index, reply] of replies.entries()) {
+            expect(reply.response.result).toContain('/chat/f/' + ids[index]);
+            expect(reply.parts?.length ?? 0).toBe(index < omitted ? 0 : 1);
+            if (index < omitted) expect(reply.response.omittedFiles).toContain('не поместился');
+          }
+        }
+        expect(mocks.bytes).toHaveBeenCalledTimes(ids.length);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
   it.each(['protected', 'foreign', 'large', 'external', 'wrong bytes'])(
     'skips %s files',
     async (cause) => {

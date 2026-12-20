@@ -32,7 +32,7 @@ import { createGoogleImage } from './createImage';
 import { createGoogleVideo, pollGoogleVideoOperation } from './createVideo';
 import { createGoogleGenerateObject, createGoogleGenerateObjectWithTools } from './generateObject';
 import { readInternalProxyError } from './proxyError';
-import { assertGoogleRequestSize, GoogleRequestTooLarge } from './requestSize';
+import { assertGoogleRequestSize, fitHeliumToolFiles, GoogleRequestTooLarge } from './requestSize';
 import { resolveGoogleThinkingConfig } from './thinkingResolver';
 
 const log = debug('model-runtime:google');
@@ -268,7 +268,10 @@ export class LobeGoogleAI implements LobeRuntimeAI {
       const inputStartAt = Date.now();
 
       const finalPayload = { config, contents, model };
-      if (!this.isVertexAi) assertGoogleRequestSize(finalPayload);
+      if (!this.isVertexAi) {
+        if (model === 'gemini-helium' && options?.googleToolFiles) fitHeliumToolFiles(finalPayload);
+        else assertGoogleRequestSize(finalPayload);
+      }
       const key = this.isVertexAi
         ? 'DEBUG_VERTEX_AI_CHAT_COMPLETION'
         : 'DEBUG_GOOGLE_CHAT_COMPLETION';
