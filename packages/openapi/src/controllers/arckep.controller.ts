@@ -458,6 +458,9 @@ export class ArckepController extends BaseController {
             // arckep (19.10): есть ли у модели встроенный поиск; нет — чат даёт ей платный «Поиск Arckep».
             nativeSearch: await modelHasBuiltinSearch(item.id, item.providerId),
             providerId: item.providerId,
+            ...(item.providerId === 'google' && item.id === 'gemini-helium'
+              ? { serviceTiers: true }
+              : {}),
             ...(item.abilities?.reasoning
               ? await reasoningInfo(item.id, item.providerId)
               : { reasoningAuto: null, reasoningLevels: [] }),

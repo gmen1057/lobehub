@@ -23,6 +23,19 @@ vi.mock('../../common/base.service', () => ({
 const base = { input: 'привет', model: 'agt_1' } as any;
 
 describe('buildExecOverrides (arckep: настройки одного запроса /responses)', () => {
+  it.each(['flex', 'priority'])('передаёт %s только на один запрос Helium', (service_tier) => {
+    const request = {
+      ...base,
+      model_override: 'gemini-helium',
+      provider_override: 'google',
+      service_tier,
+    };
+    expect(buildExecOverrides(request).geminiServiceTier).toBe(service_tier);
+    expect(() => buildExecOverrides({ ...request, provider_override: 'vertexai' })).toThrow();
+    expect(() => buildExecOverrides({ ...request, service_tier: 'fast' })).toThrow();
+    expect(buildExecOverrides(base).geminiServiceTier).toBeUndefined();
+  });
+
   it('обычный запрос — без оверрайдов', () => {
     expect(buildExecOverrides(base)).toEqual({});
     expect(buildExecOverrides({ ...base, disabled_tools: [], reasoning: {} })).toEqual({});

@@ -142,6 +142,7 @@ export interface OperationCreationParams {
     studioTextFileContinueId?: string;
     studioTextFileEnabled?: boolean;
     studioTextFileRequestId?: string;
+    geminiServiceTier?: 'flex' | 'priority';
     studioWebChat?: boolean;
     taskId?: string;
     threadId?: string | null;

@@ -117,6 +117,7 @@ export interface ChatStreamPayload {
    * @default 0
    */
   frequency_penalty?: number;
+  geminiServiceTier?: 'flex' | 'priority';
   /**
    * @title Image aspect ratio for image generation
    */

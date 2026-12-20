@@ -405,6 +405,8 @@ export const GoogleGenerativeAIStream = (
 ) => {
   const streamStack: StreamContext = { id: 'chat_' + nanoid() };
 
+  let seenTier: string | undefined;
+  let conflictingTier = false;
   const transformWithPayload: typeof transformGoogleGenerativeAIStream = (chunk, ctx) => {
     const candidate = chunk.candidates?.[0];
     const reason =
@@ -412,6 +414,36 @@ export const GoogleGenerativeAIStream = (
         ? (budgetReason(chunk) ?? budgetReason(candidate))
         : undefined;
     const chunks = transformGoogleGenerativeAIStream(chunk, ctx, payload);
+    if (
+      payload?.model === 'gemini-helium' &&
+      payload.provider === 'google' &&
+      chunk.usageMetadata
+    ) {
+      const receipt = chunk.usageMetadata as Record<string, unknown>;
+      const tier = receipt.serviceTier;
+      if (typeof tier === 'string') {
+        const traffic = receipt.trafficType ?? receipt.traffic_type;
+        conflictingTier ||=
+          (seenTier !== undefined && seenTier !== tier) ||
+          (receipt.service_tier !== undefined && receipt.service_tier !== tier) ||
+          Boolean(
+            traffic &&
+            traffic !== 'TRAFFIC_TYPE_UNSPECIFIED' &&
+            traffic !== 'ON_DEMAND_' + tier.toUpperCase() &&
+            !(tier === 'standard' && traffic === 'ON_DEMAND'),
+          );
+        seenTier = tier;
+      }
+      for (const item of Array.isArray(chunks) ? chunks : [chunks]) {
+        if (item.type === 'usage' && item.data)
+          Object.assign(item.data, {
+            serviceTier:
+              !conflictingTier && (tier === 'standard' || tier === 'flex' || tier === 'priority')
+                ? tier
+                : null,
+          });
+      }
+    }
     // @google/genai drops unknown top-level fields. For a terminal without
     // usage the legacy converter emits an empty delta. Retain the missing
     // text privately until Studio confirms the outcome of this specific run.
