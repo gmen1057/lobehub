@@ -4,7 +4,7 @@ import {
   type ThinkingConfig,
   type Tool as GoogleFunctionCallTool,
 } from '@google/genai';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ServiceTier } from '@google/genai';
 import debug from 'debug';
 
 import { DEFAULT_GOOGLE_TOTAL_STREAM_TIMEOUT_MS } from '../../const/timeout';
@@ -213,6 +213,12 @@ export class LobeGoogleAI implements LobeRuntimeAI {
 
       const config: GenerateContentConfig = {
         abortSignal: originalSignal,
+        ...(!this.isVertexAi && model === 'gemini-helium' && payload.geminiServiceTier
+          ? {
+              serviceTier:
+                payload.geminiServiceTier === 'priority' ? ServiceTier.PRIORITY : ServiceTier.FLEX,
+            }
+          : {}),
         imageConfig:
           modelsWithModalities.has(model) && imageAspectRatio && imageAspectRatio !== 'auto'
             ? {
@@ -292,7 +298,9 @@ export class LobeGoogleAI implements LobeRuntimeAI {
       }
 
       // Convert the response into a friendly text-stream
-      const pricing = await getModelPricing(model, this.provider);
+      // The local bank only knows Standard. Studio settles the actual receipt, including cache
+      // and separate search fees. Do not persist a second, misleading Standard estimate.
+      const pricing = config.serviceTier ? undefined : await getModelPricing(model, this.provider);
 
       const stream = GoogleGenerativeAIStream(prod, {
         callbacks: options?.callback,

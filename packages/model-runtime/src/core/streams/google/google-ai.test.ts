@@ -20,6 +20,38 @@ async function decodeStreamChunks(stream: ReadableStream): Promise<string[]> {
 }
 
 describe('GoogleGenerativeAIStream', () => {
+  it.each([
+    [['priority'], 'priority'],
+    [['standard'], 'standard'],
+    [['flex'], 'flex'],
+    [['priority', 'standard'], null],
+    [['priority', undefined], null],
+  ] as const)('reports only confirmed Helium tier from %j', async (tiers, expected) => {
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const serviceTier of tiers)
+          controller.enqueue({
+            candidates: [{ content: { parts: [{ text: '16' }] }, finishReason: 'STOP' }],
+            usageMetadata: {
+              candidatesTokenCount: 3,
+              promptTokenCount: 44,
+              serviceTier,
+              totalTokenCount: 47,
+            },
+          });
+        controller.close();
+      },
+    });
+    const onUsage = vi.fn();
+    await decodeStreamChunks(
+      GoogleGenerativeAIStream(stream, {
+        callbacks: { onUsage },
+        payload: { model: 'gemini-helium', provider: 'google' },
+      }),
+    );
+    expect(onUsage.mock.calls.at(-1)?.[0].serviceTier).toBe(expected);
+  });
+
   it('keeps Helium parallel IDs across frames and the signature on the first call only', async () => {
     const stream = new ReadableStream({
       start(controller) {

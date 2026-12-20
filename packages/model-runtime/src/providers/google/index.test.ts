@@ -31,6 +31,21 @@ afterEach(() => {
 });
 
 describe('LobeGoogleAI', () => {
+  it.each([undefined, 'priority', 'flex'] as const)(
+    'sends explicit Helium tier %s',
+    async (geminiServiceTier) => {
+      await instance.chat({
+        geminiServiceTier,
+        messages: [{ content: '8+8', role: 'user' }],
+        model: 'gemini-helium',
+      });
+      const config = vi.mocked(instance['client'].models.generateContentStream).mock.calls[0][0]
+        .config;
+      if (geminiServiceTier) expect(config?.serviceTier).toBe(geminiServiceTier);
+      else expect(config).not.toHaveProperty('serviceTier');
+    },
+  );
+
   describe('init', () => {
     it('should correctly initialize with an API key and 30m stream timeout with or without baseURL', async () => {
       const withoutBaseUrl = new LobeGoogleAI({ apiKey: 'test_api_key' });

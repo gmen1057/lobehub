@@ -372,6 +372,7 @@ interface InternalExecAgentParams extends ExecAgentParams {
   }>;
   /** Client-side function tools from Response API — injected into LLM with source='client' */
   functionTools?: Array<{ description?: string; name: string; parameters?: Record<string, any> }>;
+  geminiServiceTier?: 'flex' | 'priority';
   /** External lifecycle hooks (auto-adapt to local/production mode) */
   hooks?: AgentHook[];
   /** Initial step count offset for resumed operations (accumulated from previous runs) */
@@ -722,6 +723,7 @@ export class AiAgentService {
       stream,
       studioTextFilesEnabled,
       studioCodeFileContinueId,
+      geminiServiceTier,
       studioWebChat,
       title,
       trigger,
@@ -2512,6 +2514,7 @@ export class AiAgentService {
             part: continuationReceipt.part,
             status: continuationReceipt.status,
           },
+          geminiServiceTier,
           studioWebChat,
           taskId,
           threadId: appContext?.threadId,

@@ -63,6 +63,7 @@ export interface ExecOverrides {
   deepseekDocumentIds?: string[];
   deepseekDocuments?: Array<{ id: string; filename: string; purpose: string; expires_at?: number }>;
   excludePluginIds?: string[];
+  geminiServiceTier?: 'flex' | 'priority';
   model?: string;
   paramsOverride?: Record<string, unknown>;
   provider?: string;
@@ -70,6 +71,14 @@ export interface ExecOverrides {
 
 export const buildExecOverrides = (params: CreateResponseRequest): ExecOverrides => {
   const out: ExecOverrides = {};
+  if (params.model_override === 'gemini-helium' && params.service_tier != null) {
+    if (
+      params.provider_override !== 'google' ||
+      (params.service_tier !== 'priority' && params.service_tier !== 'flex')
+    )
+      throw new Error('Invalid Gemini service tier');
+    out.geminiServiceTier = params.service_tier;
+  }
   if (params.model_override) out.model = params.model_override;
   if (params.provider_override) out.provider = params.provider_override;
 
@@ -549,6 +558,9 @@ export class ResponsesService extends BaseService {
   private extractUsage(state: AgentState): ResponseUsage {
     const tokens = state.usage?.llm?.tokens;
     return {
+      ...(state.metadata?.geminiActualTier !== undefined
+        ? { service_tier: state.metadata.geminiActualTier }
+        : {}),
       input_tokens: tokens?.input ?? 0,
       output_tokens: tokens?.output ?? 0,
       total_tokens: tokens?.total ?? 0,
@@ -1373,9 +1385,12 @@ export class ResponsesService extends BaseService {
       text = this.extractAssistantContent(finalState);
     }
 
-    const usage = finalState
+    const usage: ResponseUsage = finalState
       ? this.extractUsage(finalState)
       : { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
+
+    if (usage.service_tier !== undefined)
+      response = { ...response, service_tier: usage.service_tier };
 
     const fullOutput = finalState
       ? this.extractOutputItems(finalState, op.responseId)
@@ -1700,7 +1715,10 @@ export class ResponsesService extends BaseService {
       prompt_cache_key: p.prompt_cache_key ?? null,
       reasoning: opts.params.reasoning ?? null,
       safety_identifier: p.safety_identifier ?? null,
-      service_tier: p.service_tier ?? 'default',
+      service_tier:
+        p.model_override === 'gemini-helium'
+          ? (opts.usage?.service_tier ?? null)
+          : (p.service_tier ?? 'default'),
       status: opts.status,
       store: p.store ?? true,
       temperature: opts.params.temperature ?? 1,

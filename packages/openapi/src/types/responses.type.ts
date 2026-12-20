@@ -148,6 +148,7 @@ export interface ResponseUsage {
   output_tokens_details?: {
     reasoning_tokens?: number;
   };
+  service_tier?: string | null;
   total_tokens: number;
 }
 

@@ -1723,8 +1723,17 @@ export const createRuntimeExecutors = (
       // браузерном чате; раньше серверный вызов их не передавал вовсе.
       const modelParams = await resolveServerModelParams(agentConfig, model, provider);
       log(`[${operationLogId}] model params: %o`, modelParams);
+      const tier = state.metadata?.geminiServiceTier;
+      if (
+        tier != null &&
+        (model !== 'gemini-helium' ||
+          provider !== 'google' ||
+          (tier !== 'priority' && tier !== 'flex'))
+      )
+        throw new Error('Gemini service tier does not match the selected model');
       let chatPayload = {
         ...(modelParams as unknown as Partial<ChatStreamPayload>),
+        ...(tier ? { geminiServiceTier: tier } : {}),
         // Anthropic-only cache hints: other providers must not receive these
         // internal fields in their API payloads.
         ...(isAnthropicFamily
@@ -1824,7 +1833,7 @@ export const createRuntimeExecutors = (
 
       // OpenRouter already tries Prime Intellect and Z.ai in one request.
       // Replaying a dropped connection could start a second non-abortable generation.
-      const maxRetries = model === 'z-ai/glm-5.4' ? 0 : LLM_MAX_RETRIES;
+      const maxRetries = tier || model === 'z-ai/glm-5.4' ? 0 : LLM_MAX_RETRIES;
       const maxAttempts = maxRetries + 1;
       let recoveredInput = false;
 
@@ -1846,6 +1855,15 @@ export const createRuntimeExecutors = (
         const imageList: any[] = [];
         let grounding: any = null;
         let currentStepUsage: any = undefined;
+        const recordTier = (next: typeof state) => {
+          if (model !== 'gemini-helium' || provider !== 'google') return;
+          const previous = next.metadata?.geminiActualTier;
+          const confirmed = currentStepUsage?.serviceTier ?? null;
+          next.metadata = {
+            ...next.metadata,
+            geminiActualTier: previous === undefined || previous === confirmed ? confirmed : null,
+          };
+        };
         let streamStopReason: string | undefined = undefined;
         let budgetTail = '';
         let streamError: any = undefined;
@@ -2310,6 +2328,7 @@ export const createRuntimeExecutors = (
               usage: currentStepUsage,
             };
             const newState = structuredClone(state);
+            recordTier(newState);
             newState.messages.push({ content: finalContent, role: 'assistant' });
             if (currentStepUsage) {
               const accumulated = UsageCounter.accumulateLLM({
@@ -3011,6 +3030,7 @@ export const createRuntimeExecutors = (
             });
           }
 
+          recordTier(newState);
           if (currentStepUsage) {
             // Use UsageCounter to uniformly accumulate usage and cost
             const { usage, cost } = UsageCounter.accumulateLLM({
