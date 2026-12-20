@@ -33,11 +33,17 @@ export const InputFileContentSchema = z.object({
 });
 export type InputFileContent = z.infer<typeof InputFileContentSchema>;
 
+const OfficeContentSchema = z.object({
+  file_id: z.string().min(1),
+  type: z.literal('input_office'),
+});
+
 export const ContentPartSchema = z.discriminatedUnion('type', [
   InputTextContentSchema,
   OutputTextContentSchema,
   InputImageContentSchema,
   InputFileContentSchema,
+  OfficeContentSchema,
 ]);
 export type ContentPart = z.infer<typeof ContentPartSchema>;
 
@@ -45,6 +51,7 @@ export const InputContentPartSchema = z.discriminatedUnion('type', [
   InputTextContentSchema,
   InputImageContentSchema,
   InputFileContentSchema,
+  OfficeContentSchema,
 ]);
 export type InputContentPart = z.infer<typeof InputContentPartSchema>;
 

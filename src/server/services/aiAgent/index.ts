@@ -83,6 +83,7 @@ import {
 } from '@/server/modules/AgentRuntime/arckepSearch';
 import { resolveCompressionModelConfig } from '@/server/modules/AgentRuntime/compressionThresholds';
 import { assertDeepSeekDocumentsGuardCompatible } from '@/server/modules/AgentRuntime/deepseekDocumentGuard';
+import { checkOfficeFile, officeOnlyTypes } from '@/server/modules/AgentRuntime/officeOriginals';
 import {
   createServerAgentToolsEngine,
   type EvalContext,
@@ -362,6 +363,7 @@ interface InternalExecAgentParams extends ExecAgentParams {
     buffer?: Buffer;
     /** arckep: уже загруженный файл пользователя (REST) — без повторной загрузки в S3 */
     fileId?: string;
+    officeOriginal?: boolean;
     mimeType?: string;
     name?: string;
     size?: number;
@@ -1007,6 +1009,32 @@ export class AiAgentService {
     // Extract model and provider from agent config
     const model = agentConfig.model!;
     const provider = agentConfig.provider!;
+    const officeFileIds =
+      files?.flatMap((file) => (file.officeOriginal && file.fileId ? [file.fileId] : [])) ?? [];
+    if (officeFileIds.length) {
+      if (
+        !studioWebChat ||
+        model !== 'gemini-helium' ||
+        provider !== 'google' ||
+        dataGuardProtected ||
+        (chatConfigOverride as any)?.deepseekDataGuardProtected ||
+        new Set(officeFileIds).size !== officeFileIds.length
+      )
+        throw new Error('Office originals unavailable');
+      for (const id of officeFileIds) {
+        const file = files?.find((f) => f.fileId === id);
+        checkOfficeFile({ ...file, fileType: file?.mimeType });
+      }
+    }
+    if (
+      files?.some(
+        (f) =>
+          f.fileId &&
+          officeOnlyTypes.includes(f.mimeType ?? '') &&
+          !officeFileIds.includes(f.fileId),
+      )
+    )
+      throw new Error('Original document mode required');
     const parsedDocumentRefs = deepseekDocuments?.filter((document) =>
       deepseekDocumentIds?.includes(document.id),
     );
@@ -1356,7 +1384,9 @@ export class AiAgentService {
               }
             } else {
               fileList.push({
-                content: await this.parseDocumentQuietly(file.fileId, mimeType),
+                content: officeFileIds.includes(file.fileId)
+                  ? undefined
+                  : await this.parseDocumentQuietly(file.fileId, mimeType),
                 fileType: mimeType ?? 'application/octet-stream',
                 id: file.fileId,
                 name: file.name || 'file',
@@ -2203,6 +2233,7 @@ export class AiAgentService {
             attachmentRefs.length > 0 || deepseekDocumentIds?.length || workspaceDelta
               ? {
                   ...(attachmentRefs.length > 0 ? { attachments: attachmentRefs } : {}),
+                  ...(officeFileIds.length ? { officeFileIds } : {}),
                   ...(studioFiles.length ? { studioFiles } : {}),
                   ...(deepseekDocumentIds?.length
                     ? {
@@ -2261,6 +2292,7 @@ export class AiAgentService {
                   }
                 : {}),
               ...(attachmentRefs.length > 0 ? { attachments: attachmentRefs } : {}),
+              ...(officeFileIds.length ? { officeFileIds } : {}),
               ...(studioFiles.length ? { studioFiles } : {}),
               ...(fileIds && fileIds.length > 1 ? { attachmentOrder: fileIds } : {}),
               ...(pdfLayouts.length > 0 ? { layouts: pdfLayouts } : {}),

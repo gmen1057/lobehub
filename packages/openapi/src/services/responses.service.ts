@@ -318,10 +318,15 @@ export class ResponsesService extends BaseService {
    * Раньше движок брал из сообщения только input_text, и картинки с файлами до модели не доходили.
    * input_image: https-адрес из нашего хранилища; input_file: file_id → запись файла пользователя → адрес.
    */
-  private async extractAttachments(
-    input: string | InputItem[],
-  ): Promise<
-    Array<{ fileId?: string; mimeType?: string; name?: string; size?: number; url: string }>
+  private async extractAttachments(input: string | InputItem[]): Promise<
+    Array<{
+      fileId?: string;
+      officeOriginal?: boolean;
+      mimeType?: string;
+      name?: string;
+      size?: number;
+      url: string;
+    }>
   > {
     if (typeof input === 'string') return [];
     let content: unknown = null;
@@ -336,6 +341,7 @@ export class ResponsesService extends BaseService {
 
     const files: Array<{
       fileId?: string;
+      officeOriginal?: boolean;
       mimeType?: string;
       name?: string;
       size?: number;
@@ -346,7 +352,7 @@ export class ResponsesService extends BaseService {
     for (const part of content) {
       if (part.type === 'input_image' && part.image_url?.startsWith('https://')) {
         files.push({ name: 'image', url: part.image_url });
-      } else if (part.type === 'input_file') {
+      } else if (part.type === 'input_file' || part.type === 'input_office') {
         if (!part.file_id)
           throw new HTTPException(400, { message: 'Attachment file_id is required' });
         // findById ищет только среди файлов этого пользователя: чужой file_id вернёт пусто.
@@ -355,6 +361,7 @@ export class ResponsesService extends BaseService {
           throw new HTTPException(404, { message: 'Attachment not found or inaccessible' });
         files.push({
           fileId: part.file_id,
+          ...(part.type === 'input_office' ? { officeOriginal: true } : {}),
           mimeType: file.fileType ?? undefined,
           name: file.name ?? undefined,
           size: file.size ?? undefined,
@@ -501,7 +508,9 @@ export class ResponsesService extends BaseService {
         }
         output.push({
           call_id: msg.tool_call_id ?? '',
-          ...((msg as any).metadata?.toolStatus && { tool_status: (msg as any).metadata.toolStatus }),
+          ...((msg as any).metadata?.toolStatus && {
+            tool_status: (msg as any).metadata.toolStatus,
+          }),
           id: `fco_${responseId}_${itemCounter++}`,
           output: stripTextFileReceiptForClient(
             typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content),

@@ -67,6 +67,21 @@ const extract = (input: any) => {
 };
 
 describe('ResponsesService.extractAttachments (arckep)', () => {
+  it('marks only explicitly selected Office originals', async () => {
+    findById.mockResolvedValueOnce({
+      fileType: 'application/msword',
+      name: 'a.doc',
+      size: 42,
+      url: 'files/a.doc',
+    });
+    const files = await extract([
+      { role: 'user', type: 'message', content: [{ file_id: 'file_doc', type: 'input_office' }] },
+    ]);
+    expect(files).toMatchObject([
+      { fileId: 'file_doc', officeOriginal: true, mimeType: 'application/msword' },
+    ]);
+  });
+
   it('строковый ввод — вложений нет', async () => {
     expect(await extract('привет')).toEqual([]);
   });
@@ -102,30 +117,33 @@ describe('ResponsesService.extractAttachments (arckep)', () => {
     expect(findById).toHaveBeenCalledWith('file_1');
   });
 
-  it('отклоняет чужой или несуществующий файл до запуска', async () => {
-    findById.mockResolvedValueOnce(null);
-    await expect(
-      extract([
-        {
-          content: [
-            { image_url: 'http://plain.example/img.png', type: 'input_image' },
-            { file_id: 'file_foreign', type: 'input_file' },
-          ],
-          role: 'user',
-          type: 'message',
-        },
-      ]),
-    ).rejects.toThrow('Attachment not found or inaccessible');
-    expect(
-      await extract([
-        {
-          type: 'message',
-          role: 'user',
-          content: [{ image_url: 'http://plain.example/img.png', type: 'input_image' }],
-        },
-      ]),
-    ).toEqual([]);
-  });
+  it.each(['input_file', 'input_office'])(
+    'отклоняет чужой или несуществующий %s до запуска',
+    async (type) => {
+      findById.mockResolvedValueOnce(null);
+      await expect(
+        extract([
+          {
+            content: [
+              { image_url: 'http://plain.example/img.png', type: 'input_image' },
+              { file_id: 'file_foreign', type },
+            ],
+            role: 'user',
+            type: 'message',
+          },
+        ]),
+      ).rejects.toThrow('Attachment not found or inaccessible');
+      expect(
+        await extract([
+          {
+            type: 'message',
+            role: 'user',
+            content: [{ image_url: 'http://plain.example/img.png', type: 'input_image' }],
+          },
+        ]),
+      ).toEqual([]);
+    },
+  );
 
   it('берётся последнее сообщение пользователя', async () => {
     const files = await extract([

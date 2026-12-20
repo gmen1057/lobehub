@@ -30,6 +30,7 @@ describe('google contextBuilders', () => {
       content: [
         { type: 'text', text: 'arckep-media://literal' },
         { type: 'input_audio', audio_url: 'arckep-media://a', mimeType: 'audio/ogg' },
+        { type: 'input_office', data: 'AQIDBA==', mimeType: 'application/msword' },
         { type: 'video_url', video_url: { mimeType: 'video/webm', url: 'arckep-media://v' } },
       ],
     };
@@ -56,6 +57,7 @@ describe('google contextBuilders', () => {
       const expected = [
         expect.objectContaining({ text: 'arckep-media://literal' }),
         { fileData: { fileUri: 'arckep-media://a', mimeType: 'audio/ogg' } },
+        { inlineData: { data: 'AQIDBA==', mimeType: 'application/msword' } },
         { fileData: { fileUri: 'arckep-media://v', mimeType: 'video/webm' } },
       ];
       expect(bodies[0].contents[0].parts).toEqual(expected);

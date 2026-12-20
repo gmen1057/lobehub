@@ -48,7 +48,14 @@ interface UserMessageContentPartVideo {
   video_url: { mimeType?: string; url: string };
 }
 
+interface UserMessageContentPartOffice {
+  data: string;
+  mimeType: string;
+  type: 'input_office';
+}
+
 export type UserMessageContentPart =
+  | UserMessageContentPartOffice
   | UserMessageContentPartText
   | UserMessageContentPartImage
   | UserMessageContentPartAudio

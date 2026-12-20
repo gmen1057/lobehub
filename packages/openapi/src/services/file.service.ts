@@ -22,6 +22,7 @@ import {
   users,
 } from '@/database/schemas';
 import type { LobeChatDatabase } from '@/database/type';
+import { officeOnlyTypes } from '@/server/modules/AgentRuntime/officeOriginals';
 import type { S3 } from '@/server/modules/S3';
 import { FileS3 } from '@/server/modules/S3';
 import { DocumentService } from '@/server/services/document';
@@ -634,7 +635,11 @@ export class FileUploadService extends BaseService {
 
       const convertedFile = await this.convertToResponse(file);
 
-      if (!isImage && !file.url.startsWith('arckep-media://')) {
+      if (
+        !isImage &&
+        !officeOnlyTypes.includes(file.fileType) &&
+        !file.url.startsWith('arckep-media://')
+      ) {
         // Non-image file: get parse result
         try {
           const parseResult = await this.parseFile(fileId, { skipExist: true });
@@ -1204,6 +1209,7 @@ export class FileUploadService extends BaseService {
     // Check file type (if check is not skipped)
     if (!skipCheckFileType) {
       const allowedTypes = [
+        ...officeOnlyTypes,
         'image/',
         'video/',
         'audio/',
