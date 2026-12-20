@@ -361,6 +361,28 @@ describe('AiAgentService.execAgent — arckep: вложения для моде�
     });
   });
 
+  it('stores Office consent for replay without a parsed preview', async () => {
+    mockGetAgentConfig.mockResolvedValue({ ...agent('gemini-helium'), provider: 'google' });
+    await service.execAgent({
+      agentId: 'agent-1',
+      files: [
+        {
+          fileId: 'file_1',
+          mimeType: 'application/msword',
+          name: 'a.doc',
+          officeOriginal: true,
+          size: 42,
+        },
+      ],
+      prompt: 'Read',
+      studioWebChat: true,
+    });
+    expect(mockParseFile).not.toHaveBeenCalled();
+    const turn = mockCreateOperation.mock.calls[0][0].initialMessages.at(-1);
+    expect(turn.metadata.officeFileIds).toEqual(['file_1']);
+    expect(mockMessageCreate.mock.calls[0][0].metadata.officeFileIds).toEqual(['file_1']);
+  });
+
   describe('PDF', () => {
     const pdfFile = {
       fileId: 'pdf_1',
@@ -568,7 +590,11 @@ describe('AiAgentService.execAgent — arckep: вложения для моде�
       expect(fileIds).toHaveLength(8);
       expect(fileIds).not.toContain('orig_1');
       // тот же список — в сообщении, которое видит модель на этом шаге
-      expect(initialMessages.at(-1).metadata).toEqual({ attachments });
+      expect(initialMessages.at(-1).metadata).toEqual({
+        attachmentOrder: fileIds,
+        attachments,
+        studioFiles: [{ ids: fileIds, name: 'макет.jpg', source: 'orig_1', tag: '@Фото1' }],
+      });
     });
 
     it('внешняя картинка без сохранённого оригинала, ужатая: в списке сохранённые куски с пометкой «копия»', async () => {

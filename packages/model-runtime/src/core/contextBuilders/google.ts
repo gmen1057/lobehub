@@ -88,6 +88,10 @@ export const buildGooglePart = async (
       throw new TypeError(`currently we don't support image url: ${content.image_url.url}`);
     }
 
+    case 'input_office': {
+      return { inlineData: { data: content.data, mimeType: content.mimeType } };
+    }
+
     case 'input_audio':
     case 'video_url': {
       const audio = content.type === 'input_audio';

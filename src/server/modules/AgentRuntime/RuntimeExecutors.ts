@@ -125,6 +125,7 @@ import {
 import { assertDeepSeekDocumentsGuardCompatible } from './deepseekDocumentGuard';
 import { classifyLLMError, type LLMErrorKind } from './llmErrorClassification';
 import { createEngineTraceCallbacks, withEngineTrace } from './llmTrace';
+import { attachOfficeOriginals, officeContext } from './officeOriginals';
 import {
   type FailedLLMPartialResult,
   formatPersistedLLMError,
@@ -1395,6 +1396,16 @@ export const createRuntimeExecutors = (
       const forceFinishPrompt = circuitBreakerTripped
         ? buildToolErrorCircuitBreakerPrompt(state.toolErrorCircuitBreaker)
         : undefined;
+      const office = officeContext(
+        llmPayload.messages as any[],
+        model,
+        provider,
+        !agentConfig ||
+          state.metadata?.studioWebChat !== true ||
+          resolveRuntimeDataGuardFlags(state, agentConfig).dataGuardProtected ||
+          !!(agentConfig?.chatConfig as any)?.deepseekDataGuardProtected ||
+          !!(agentConfig?.chatConfig as any)?.dataGuardProtected,
+      );
       let processedMessages;
       let wireSourceIds: (string | undefined)[] = [];
       if (agentConfig) {
@@ -1526,7 +1537,7 @@ export const createRuntimeExecutors = (
                     name: kb.name ?? '',
                   })),
           },
-          messages: llmPayload.messages as UIChatMessage[],
+          messages: office.context as UIChatMessage[],
           model,
           provider,
           systemRole: agentConfig.systemRole ?? undefined,
@@ -1638,6 +1649,20 @@ export const createRuntimeExecutors = (
           } = message;
           return wireMessage;
         });
+      }
+
+      if (office.ids.size) {
+        if (!ctx.serverDB || !ctx.userId) throw new Error('Missing Office file owner');
+        const { FileModel } = await import('@/database/models/file');
+        const records = new FileModel(ctx.serverDB, ctx.userId);
+        const storage = new FileService(ctx.serverDB, ctx.userId);
+        processedMessages = await attachOfficeOriginals(
+          processedMessages,
+          wireSourceIds,
+          office.ids,
+          (id) => records.findById(id),
+          (key) => storage.getFileByteArray(key),
+        );
       }
 
       // Do not advertise support to old proxies, which would forward unknown
