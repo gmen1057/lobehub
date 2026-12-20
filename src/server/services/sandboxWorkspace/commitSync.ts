@@ -71,6 +71,7 @@ export interface CommitSandboxSyncResult {
   markerLines: string[];
   mediaBlocks: ImageContent[];
   noticeLines: string[];
+  pdfFiles?: { fileId: string; url: string }[];
   receiptFooter: string;
 }
 
@@ -257,6 +258,7 @@ export async function commitSandboxSync(
   const noticeLines: string[] = [];
   const markerLines: string[] = [];
   const mediaBlocks: ImageContent[] = [];
+  const pdfFiles: { fileId: string; url: string }[] = [];
 
   if (
     !serverDB ||
@@ -391,6 +393,9 @@ export async function commitSandboxSync(
           ])}`,
         );
 
+        if (!effectiveDataGuard && safeMimeType === 'application/pdf') {
+          pdfFiles.push({ fileId, url: publicUrl });
+        }
         if (!effectiveDataGuard && RASTER_VISION_MIMES.has(safeMimeType)) {
           mediaBlocks.push({
             data: publicUrl,
@@ -634,6 +639,7 @@ export async function commitSandboxSync(
 
   const receiptFooter = [...warningLines, ...noticeLines, ...markerLines].join('\n');
   return {
+    ...(pdfFiles.length && { pdfFiles }),
     markerLines,
     mediaBlocks,
     noticeLines,

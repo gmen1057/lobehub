@@ -13,7 +13,7 @@ import type {
   LobeToolManifest,
   SkillMeta,
   ToolDiscoveryConfig,
-  ToolResultImage,
+  ToolResultImagesConfig,
   TopicReferenceItem,
   UserMemoryData,
 } from '@lobechat/context-engine';
@@ -156,10 +156,7 @@ export interface ServerMessagesEngineParams {
    * arckep (19.10.2026): картинки результатов инструментов текущего хода — моделям со зрением
    * (ToolResultImagesProcessor). Без этого параметра картинки инструментов до модели не доходят.
    */
-  toolResultImages?: {
-    maxImages?: number;
-    resolveImageUrl: (image: ToolResultImage) => Promise<string | undefined>;
-  };
+  toolResultImages?: Pick<ToolResultImagesConfig, 'collectFile' | 'maxImages' | 'resolveImageUrl'>;
   /** Stale tool result trimming configuration (cache-aware sticky boundary) */
   toolResultTrim?: ArckepToolResultTrimConfig;
   // ========== Topic References ==========

@@ -26,6 +26,7 @@ export interface ServerAgentToolsEngineConfig {
   defaultToolIds?: string[];
   /** Custom enable checker for plugins */
   enableChecker?: PluginEnableChecker;
+  nativeToolFiles?: boolean;
 }
 
 /**

@@ -61,7 +61,7 @@ export const createServerToolsEngine = (
   const pluginManifests = context.installedPlugins
     .map((plugin) => plugin.manifest as LobeToolManifest)
     .filter(Boolean)
-    .map(applyChatFileDeliveryContract);
+    .map((manifest) => applyChatFileDeliveryContract(manifest, config.nativeToolFiles));
 
   // Get all builtin tool manifests
   // arckep (19.10.2026): в движке без интерфейса инструменты навыков — вариант без подтверждения человеком
@@ -150,6 +150,7 @@ export const createServerAgentToolsEngine = (
   );
 
   return createServerToolsEngine(context, {
+    nativeToolFiles: provider === 'google' && model === 'gemini-helium',
     // Pass additional manifests (e.g., LobeHub Skills)
     additionalManifests,
     // Add default tools based on configuration

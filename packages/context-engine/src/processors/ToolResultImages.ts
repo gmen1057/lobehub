@@ -39,6 +39,8 @@ export interface ToolResultImage {
 }
 
 export interface ToolResultImagesConfig {
+  /** Server-only. Collect owned-file candidates without putting bytes in context snapshots. */
+  collectFile?: (callId: string, file: ToolResultImage) => void;
   /** Умеет ли модель видеть картинки; не передана — картинки не добавляются */
   isCanUseVision?: (model: string, provider: string) => boolean | undefined;
   /** Предел картинок за запрос (самые свежие), по умолчанию 4 */
@@ -60,12 +62,20 @@ const isHttpUrl = (value: unknown): value is string =>
  * Сырой base64 и data-URI не берём никогда: в контекст модели он попадать не должен. SVG — не растровая
  * картинка, провайдеры отвечают на него 400.
  */
-export const extractToolResultImages = (pluginState: unknown): ToolResultImage[] => {
+export const extractToolResultImages = (
+  pluginState: unknown,
+  includePDF = false,
+): ToolResultImage[] => {
   const blocks = (pluginState as { content?: unknown } | null | undefined)?.content;
   if (!Array.isArray(blocks)) return [];
 
   const images: ToolResultImage[] = [];
   for (const block of blocks) {
+    const pdf = block?.type === 'text' && block._meta?.arckepToolPDF;
+    if (includePDF && typeof pdf?.fileId === 'string' && isHttpUrl(pdf.url)) {
+      images.push({ fileId: pdf.fileId, mimeType: 'application/pdf', url: pdf.url });
+      continue;
+    }
     if (!block || block.type !== 'image' || !isHttpUrl(block.data)) continue;
 
     const mimeType = typeof block.mimeType === 'string' ? block.mimeType : undefined;
@@ -138,6 +148,7 @@ export class ToolResultImagesProcessor extends BaseProcessor {
     }
 
     const messages = clonedContext.messages;
+    const native = provider === 'google' && model === 'gemini-helium';
 
     // Ход начинается с последнего user-сообщения; без него (бот, cron) текущий ход — вся переписка.
     let turnStart = 0;
@@ -161,7 +172,7 @@ export class ToolResultImagesProcessor extends BaseProcessor {
       const message = messages[i];
       if (message.role !== 'tool') continue;
 
-      const images = extractToolResultImages(message.pluginState);
+      const images = extractToolResultImages(message.pluginState, native);
       if (images.length === 0) continue;
 
       const label = toolLabel(message, callNames);
@@ -178,6 +189,13 @@ export class ToolResultImagesProcessor extends BaseProcessor {
       unique.unshift(candidates[i]);
     }
     const selected = unique.slice(-limit);
+    if (native) {
+      for (const { image, index } of selected) {
+        const id = messages[index].tool_call_id;
+        if (id && callNames.has(id) && image.fileId) this.config.collectFile?.(id, image);
+      }
+      return this.markAsExecuted(clonedContext);
+    }
 
     const resolved = await Promise.all(
       selected.map(async (candidate) => {

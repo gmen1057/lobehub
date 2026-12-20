@@ -64,12 +64,21 @@ export class MCPService {
     result: MCPToolCallRawResult,
     processContentBlocksFn?: ProcessContentBlocksFn,
   ): Promise<MCPToolCallProcessedResult> {
-    // Process content blocks (upload images, etc.)
+    // A remote connector cannot designate an existing Studio file as its own result.
+    const blocks = (result.content ?? []).map((block) => {
+      if (block.type === 'text' && block._meta?.arckepToolPDF) {
+        const { arckepToolPDF: _untrusted, ...metadata } = block._meta;
+        return { ...block, _meta: metadata };
+      }
+      if (block.type === 'image' && block.fileId) {
+        const { fileId: _untrusted, ...image } = block;
+        return image;
+      }
+      return block;
+    });
 
     const newContent =
-      result.isError || !processContentBlocksFn
-        ? result.content
-        : await processContentBlocksFn(result.content);
+      result.isError || !processContentBlocksFn ? blocks : await processContentBlocksFn(blocks);
 
     // Convert content blocks to string
     const content = contentBlocksToString(newContent);

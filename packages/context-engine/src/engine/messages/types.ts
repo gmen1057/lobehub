@@ -12,7 +12,7 @@ import type { OpenAIChatMessage, UIChatMessage } from '@/types/index';
 
 import type { ArckepToolResultTrimConfig } from '../../processors/ArckepToolResultTrim';
 import type { AgentInfo } from '../../processors/GroupRoleTransform';
-import type { ToolResultImage } from '../../processors/ToolResultImages';
+import type { ToolResultImagesConfig } from '../../processors/ToolResultImages';
 import type { AgentBuilderContext } from '../../providers/AgentBuilderContextInjector';
 import type { AgentContextDocument } from '../../providers/AgentDocumentInjector';
 import type { AgentManagementContext } from '../../providers/AgentManagementContextInjector';
@@ -264,12 +264,7 @@ export interface MessagesEngineParams {
    * user-сообщением после группы tool-сообщений (см. ToolResultImagesProcessor). Не передан — процессор
    * не добавляется (клиентский контур: картинки инструментов там не проходят через этот конвейер).
    */
-  toolResultImages?: {
-    /** Предел картинок за запрос (по умолчанию 4, самые свежие) */
-    maxImages?: number;
-    /** Адрес картинки, доступный провайдеру моделей (подписанная ссылка хранилища) */
-    resolveImageUrl: (image: ToolResultImage) => Promise<string | undefined>;
-  };
+  toolResultImages?: Pick<ToolResultImagesConfig, 'collectFile' | 'maxImages' | 'resolveImageUrl'>;
   /** Variable generators for placeholder replacement */
   variableGenerators?: VariableGenerators;
 

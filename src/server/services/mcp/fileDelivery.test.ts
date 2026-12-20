@@ -40,7 +40,15 @@ describe('sandbox file delivery', () => {
         fileImagesAsMedia: true,
       });
       expect(blocks).toEqual([
-        { text: `Файл готов: [${name}](https://example.test/f/owned-file)`, type: 'text' },
+        {
+          ...(name === 'report.pdf' && {
+            _meta: {
+              arckepToolPDF: { fileId: 'owned-file', url: 'https://example.test/f/owned-file' },
+            },
+          }),
+          text: `Файл готов: [${name}](https://example.test/f/owned-file)`,
+          type: 'text',
+        },
       ]);
       expect(uploadBase64).toHaveBeenCalledOnce();
     },

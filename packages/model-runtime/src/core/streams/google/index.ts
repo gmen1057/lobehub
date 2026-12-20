@@ -135,6 +135,9 @@ const transformGoogleGenerativeAIStream = (
       })) || [];
 
   if (functionCalls.length > 0) {
+    const helium = payload?.model === 'gemini-helium' && payload.provider === 'google';
+    const start = helium ? (context.toolIndex ?? 0) : 0;
+    if (helium) context.toolIndex = start + functionCalls.length;
     return [
       {
         data: functionCalls.map((value, index: number): StreamToolCallChunkData => ({
@@ -142,8 +145,8 @@ const transformGoogleGenerativeAIStream = (
             arguments: JSON.stringify(value.args),
             name: value.name,
           },
-          id: generateToolCallId(index, value.name),
-          index,
+          id: (helium && value.id) || generateToolCallId(start + index, value.name),
+          index: start + index,
           thoughtSignature: value.thoughtSignature,
           type: 'function',
         })),

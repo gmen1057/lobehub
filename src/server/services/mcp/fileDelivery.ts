@@ -30,8 +30,14 @@ const FILE_DELIVERY_DESCRIPTION =
   'Ссылка сама по себе не означает, что содержимое просмотрено; PDF/Excel возвращаются только файлом. ' +
   'Если файл не сохранён, результата для скачивания нет.';
 
+const HELIUM_FILE_DELIVERY =
+  'Результат для пользователя — ссылка на сохранённый файл. Если к ответу функции приложены PNG, JPEG, WebP или PDF, используй их содержимое для ответа. По одной ссылке судить о содержимом нельзя. В защищённом проекте доступен только текст результата.';
+
 /** Apply at schema assembly, so existing installs get the actual chat contract without a DB rewrite. */
-export const applyChatFileDeliveryContract = (manifest: LobeToolManifest): LobeToolManifest => {
+export const applyChatFileDeliveryContract = (
+  manifest: LobeToolManifest,
+  nativeToolFiles = false,
+): LobeToolManifest => {
   if (manifest.identifier !== ARCKEP_E2B_CONNECTOR_ID) return manifest;
   return {
     ...manifest,
@@ -39,12 +45,14 @@ export const applyChatFileDeliveryContract = (manifest: LobeToolManifest): LobeT
       if (api.name !== 'read_file' && api.name !== 'execute_and_get_file') return api;
       return {
         ...api,
-        description: `${api.description.replaceAll(/(?:Файл возвращается как|Возвращает) base64\.\s*/g, '').trim()} ${FILE_DELIVERY_DESCRIPTION}`,
+        description: `${api.description.replaceAll(/(?:Файл возвращается как|Возвращает) base64\.\s*/g, '').trim()} ${nativeToolFiles ? HELIUM_FILE_DELIVERY : FILE_DELIVERY_DESCRIPTION}`,
       };
     }),
     systemRole: [
       manifest.systemRole,
-      'read_file и execute_and_get_file возвращают ссылку на сохранённый файл. PNG/JPEG также передаются как изображение, если файл доступен владельцу и модель поддерживает изображения. PDF/Excel возвращаются ссылкой для скачивания, без просмотра их содержимого. При ошибке сохранения ссылка на результат отсутствует.',
+      nativeToolFiles
+        ? HELIUM_FILE_DELIVERY
+        : 'read_file и execute_and_get_file возвращают ссылку на сохранённый файл. PNG/JPEG также передаются как изображение, если файл доступен владельцу и модель поддерживает изображения. PDF/Excel возвращаются ссылкой для скачивания, без просмотра их содержимого. При ошибке сохранения ссылка на результат отсутствует.',
     ]
       .filter(Boolean)
       .join('\n\n'),
