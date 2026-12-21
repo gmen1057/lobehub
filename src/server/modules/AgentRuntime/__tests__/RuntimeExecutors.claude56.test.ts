@@ -59,7 +59,13 @@ it.each(['claude-opus-5-6', 'claude-sonnet-5-6'])(
     const message = result.newState.messages.at(-1);
     expect(message.role).toBe('assistant');
 
-    expect(message.content).toContain('Checking');
+    expect(message.content).toBe(
+      'Checking\n\nОтвет не соответствует заданной схеме. Инструменты не запускались.',
+    );
+    expect(ctx.streamManager.publishStreamChunk).toHaveBeenCalledWith('op', 0, {
+      chunkType: 'text',
+      content: '\n\nОтвет не соответствует заданной схеме. Инструменты не запускались.',
+    });
     expect(message.tool_calls).toBeUndefined();
     expect(message.reasoning.claudeHistory.blocks).toEqual([
       { signature: 'sig', thinking: '', type: 'thinking' },

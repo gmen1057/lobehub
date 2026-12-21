@@ -1999,14 +1999,19 @@ export const createRuntimeExecutors = (
                     : {}),
                   isMultimodal: true,
                 }
-              : thinkingContent || reasoningEncryptedContent
+              : signedBlocks.length
                 ? {
-                    content: thinkingContent || '',
-                    ...(reasoningEncryptedContent
-                      ? { encrypted_content: reasoningEncryptedContent }
-                      : {}),
+                    claudeHistory: { blocks: signedBlocks, model },
+                    content: thinkingContent,
                   }
-                : undefined,
+                : thinkingContent || reasoningEncryptedContent
+                  ? {
+                      content: thinkingContent || '',
+                      ...(reasoningEncryptedContent
+                        ? { encrypted_content: reasoningEncryptedContent }
+                        : {}),
+                    }
+                  : undefined,
             usage: currentStepUsage,
           });
 
@@ -2463,9 +2468,12 @@ export const createRuntimeExecutors = (
             resolvedToolCalls = [];
             unresolvedToolCalls = [];
             const notice = 'Ответ не соответствует заданной схеме. Инструменты не запускались.';
-            content = content ? content + '\n\n' + notice : notice;
-            rawContent = content;
-            textBuffer += notice;
+            const suffix = content || rawContent ? `\n\n${notice}` : notice;
+            rawContent += suffix;
+            if (budgetRun) appendBudgetText(suffix);
+            const safeNotice = htmlStreamGate.push(suffix);
+            content += safeNotice;
+            textBuffer += safeNotice;
           }
           if ((budgetRun || claude56) && resolvedToolCalls.length > 0) {
             await streamManager.publishStreamChunk(operationId, stepIndex, {
