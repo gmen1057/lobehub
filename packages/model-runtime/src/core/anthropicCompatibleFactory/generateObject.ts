@@ -10,6 +10,7 @@ import {
 } from '../contextBuilders/anthropic';
 import { buildAnthropicInitialUsage } from '../usageConverters/anthropic';
 import { withUsageCost } from '../usageConverters/utils/withUsageCost';
+import { isClaude56 } from './claude56';
 
 const log = debug('lobe-model-runtime:anthropic:generate-object');
 
@@ -80,8 +81,12 @@ export const createAnthropicGenerateObject = async (
       messages: anthropicMessages,
       model,
       system: systemPrompts,
-      tool_choice,
-      tools: finalTools,
+      ...(isClaude56(model) && schema && !tools
+        ? { output_config: { format: { schema: schema.schema, type: 'json_schema' as const } } }
+        : {
+            tool_choice: isClaude56(model) ? { type: 'auto' as const } : tool_choice,
+            tools: finalTools,
+          }),
     };
     if (directRequestLimit !== undefined)
       assertAnthropicRequestSize(requestBody, directRequestLimit);
@@ -93,6 +98,16 @@ export const createAnthropicGenerateObject = async (
     const initialUsage = buildAnthropicInitialUsage(response.usage);
     if (initialUsage) {
       await options?.onUsage?.(withUsageCost(initialUsage, pricing));
+    }
+
+    if (isClaude56(model)) {
+      if (String(response.stop_reason) === 'schema_enforcement_failed') {
+        throw new Error('schema_enforcement_failed');
+      }
+      if (schema && !tools) {
+        const text = response.content.find((block) => block.type === 'text');
+        return text && response.stop_reason === 'end_turn' ? JSON.parse(text.text) : undefined;
+      }
     }
 
     // Extract the tool use result

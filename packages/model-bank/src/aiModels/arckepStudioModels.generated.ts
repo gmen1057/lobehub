@@ -28,7 +28,7 @@ export interface ArckepStudioReasoningSpec {
   levels: readonly ArckepReasoningLevel[];
 }
 
-export const ARCKEP_STUDIO_MODEL_COUNT = 37;
+export const ARCKEP_STUDIO_MODEL_COUNT = 39;
 
 type StudioCard = AIChatModelCard & { abilities?: { audio?: boolean } };
 export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCard[]> = {
@@ -137,6 +137,76 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCar
         units: [
           { name: 'textInput', rate: 0.1, strategy: 'fixed', unit: 'millionTokens' },
           { name: 'textOutput', rate: 0.5, strategy: 'fixed', unit: 'millionTokens' },
+        ],
+      },
+      settings: {
+        extendParams: ['disableContextCaching', 'effort'],
+        searchImpl: 'params',
+      },
+      type: 'chat',
+    },
+    {
+      abilities: {
+        functionCall: true,
+        reasoning: true,
+        search: true,
+        structuredOutput: true,
+        video: false,
+        vision: true,
+      },
+      contextWindowTokens: 1_000_000,
+      description:
+        'Помогает разобраться в большом проекте и спланировать изменения в нескольких модулях.',
+      displayName: 'Claude Opus 5.6',
+      enabled: true,
+      id: 'claude-opus-5-6',
+      maxOutput: 128_000,
+      pricing: {
+        units: [
+          { name: 'textInput', rate: 4, strategy: 'fixed', unit: 'millionTokens' },
+          { name: 'textOutput', rate: 20, strategy: 'fixed', unit: 'millionTokens' },
+          { name: 'textInput_cacheRead', rate: 0.2, strategy: 'fixed', unit: 'millionTokens' },
+          {
+            lookup: { prices: { '1h': 8, '5m': 5 }, pricingParams: ['ttl'] },
+            name: 'textInput_cacheWrite',
+            strategy: 'lookup',
+            unit: 'millionTokens',
+          },
+        ],
+      },
+      settings: {
+        extendParams: ['disableContextCaching', 'effort'],
+        searchImpl: 'params',
+      },
+      type: 'chat',
+    },
+    {
+      abilities: {
+        functionCall: true,
+        reasoning: true,
+        search: true,
+        structuredOutput: true,
+        video: false,
+        vision: true,
+      },
+      contextWindowTokens: 1_000_000,
+      description:
+        'Помогает исправить ошибку в коде, сравнить документы или подготовить черновик статьи.',
+      displayName: 'Claude Sonnet 5.6',
+      enabled: true,
+      id: 'claude-sonnet-5-6',
+      maxOutput: 128_000,
+      pricing: {
+        units: [
+          { name: 'textInput', rate: 2, strategy: 'fixed', unit: 'millionTokens' },
+          { name: 'textOutput', rate: 10, strategy: 'fixed', unit: 'millionTokens' },
+          { name: 'textInput_cacheRead', rate: 0.1, strategy: 'fixed', unit: 'millionTokens' },
+          {
+            lookup: { prices: { '1h': 4, '5m': 2.5 }, pricingParams: ['ttl'] },
+            name: 'textInput_cacheWrite',
+            strategy: 'lookup',
+            unit: 'millionTokens',
+          },
         ],
       },
       settings: {
@@ -502,7 +572,7 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCar
       },
       contextWindowTokens: 200_000,
       description:
-        'Бесплатный режим чата → очередь живых бесплатных моделей OpenRouter (Nemotron 3.5 Super VL, Nemotron 3 Ultra, Gemma 4 26B и запасные)',
+        'Бесплатный режим чата → автоматический выбор доступной бесплатной модели (Nemotron 3.5 Super VL, Nemotron 3 Ultra, Gemma 4 26B и запасные)',
       displayName: 'Бесплатные модели',
       enabled: true,
       id: 'openrouter/free',
@@ -643,7 +713,7 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCar
       },
       contextWindowTokens: 1_000_000,
       description:
-        'Zhipu GLM-5.3 через OpenRouter — та же база, что GLM-5.2, сильнее после post-training; reasoning всегда включён, 1M контекст',
+        'Zhipu GLM-5.3 — та же база, что GLM-5.2, сильнее после дообучения; режим рассуждений всегда включён, контекст 1M',
       displayName: 'GLM-5.3',
       enabled: true,
       id: 'z-ai/glm-5.3',
@@ -666,7 +736,7 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCar
       },
       contextWindowTokens: 1_000_000,
       description:
-        'Zhipu GLM-5.3 Flash через OpenRouter — нативная мультимодальность, reasoning всегда включён, ~1/10 цены GLM-5.3, 1M контекст',
+        'Zhipu GLM-5.3 Flash — нативная мультимодальность, режим рассуждений всегда включён, ~1/10 цены GLM-5.3, контекст 1M',
       displayName: 'GLM-5.3 Flash',
       enabled: true,
       id: 'z-ai/glm-5.3-flash',
@@ -712,7 +782,7 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCar
         vision: false,
       },
       contextWindowTokens: 1_048_576,
-      description: 'Xiaomi MiMo V2.6 Pro — старший Xiaomi, 1M контекст, OpenRouter',
+      description: 'Xiaomi MiMo V2.6 Pro — старшая модель Xiaomi, контекст 1M',
       displayName: 'MiMo V2.6 Pro',
       enabled: true,
       id: 'xiaomi/mimo-v2.6-pro',
@@ -735,7 +805,7 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCar
         vision: false,
       },
       contextWindowTokens: 1_048_576,
-      description: 'Xiaomi MiMo V2.6 Flash — default Xiaomi, 1M контекст, OpenRouter',
+      description: 'Xiaomi MiMo V2.6 Flash — базовая модель Xiaomi, контекст 1M',
       displayName: 'MiMo V2.6 Flash',
       enabled: true,
       id: 'xiaomi/mimo-v2.6-flash',
@@ -888,8 +958,7 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCar
         vision: true,
       },
       contextWindowTokens: 1_000_000,
-      description:
-        'Qwen 3.8 Flash — быстрый multimodal DashScope, 1M контекст; не путать с open-weight Flash-Next',
+      description: 'Qwen 3.8 Flash — быстрая мультимодальная модель, контекст 1M',
       displayName: 'Qwen 3.8 Flash',
       enabled: true,
       id: 'qwen3.8-flash',
@@ -971,7 +1040,7 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCar
         vision: true,
       },
       contextWindowTokens: 1_000_000,
-      description: 'Qwen 3.7 Flash — дешёвый multimodal DashScope, 1M ctx',
+      description: 'Qwen 3.7 Flash — экономичная мультимодальная модель, контекст 1M',
       displayName: 'Qwen 3.7 Flash',
       enabled: true,
       id: 'qwen3.7-flash',
@@ -1025,6 +1094,8 @@ export const ARCKEP_STUDIO_CHAT_MODEL_STRINGS: Record<ArckepStudioProviderId, re
     '+claude-opus-5-5=Claude Opus 5.5<1000000:fc:vision:reasoning>',
     '+claude-sonnet-5-5=Claude Sonnet 5.5<1000000:fc:vision:reasoning>',
     '+claude-haiku-5-5=Claude Haiku 5.5<1000000:fc:vision:reasoning>',
+    '+claude-opus-5-6=Claude Opus 5.6<1000000:fc:vision:reasoning>',
+    '+claude-sonnet-5-6=Claude Sonnet 5.6<1000000:fc:vision:reasoning>',
   ],
   deepseek: [
     '+deepseek-flash=DeepSeek V4.1 Flash<1000000:fc:vision:reasoning>',
@@ -1091,8 +1162,18 @@ export const ARCKEP_STUDIO_REASONING_SPECS: Record<
       kind: 'anthropicEffort',
       levels: ['low', 'medium', 'high', 'xhigh', 'max'],
     },
+    'claude-opus-5-6': {
+      auto: 'medium',
+      kind: 'anthropicEffort',
+      levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    },
     'claude-sonnet-5-5': {
       auto: 'high',
+      kind: 'anthropicEffort',
+      levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    },
+    'claude-sonnet-5-6': {
+      auto: 'medium',
       kind: 'anthropicEffort',
       levels: ['low', 'medium', 'high', 'xhigh', 'max'],
     },

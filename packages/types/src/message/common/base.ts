@@ -43,7 +43,18 @@ export interface MessageContentPartImage {
 
 export type MessageContentPart = MessageContentPartText | MessageContentPartImage;
 
+const ClaudeHistory = z.object({
+  blocks: z.array(
+    z.union([
+      z.object({ signature: z.string(), thinking: z.string(), type: z.literal('thinking') }),
+      z.object({ data: z.string(), type: z.literal('redacted_thinking') }),
+    ]),
+  ),
+  model: z.string(),
+});
+
 export interface ModelReasoning {
+  claudeHistory?: z.infer<typeof ClaudeHistory>;
   /**
    * Reasoning content, can be plain string or serialized JSON array of MessageContentPart[]
    */
@@ -62,6 +73,7 @@ export interface ModelReasoning {
 }
 
 export const ModelReasoningSchema = z.object({
+  claudeHistory: ClaudeHistory.optional(),
   content: z.string().optional(),
   duration: z.number().optional(),
   encrypted_content: z.string().optional(),

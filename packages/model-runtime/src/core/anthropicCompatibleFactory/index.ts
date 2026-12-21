@@ -41,6 +41,7 @@ import { isSyntheticToolResultImagesUserMessage } from '../contextBuilders/histo
 import { resolveModelSamplingParameters } from '../parameterResolver';
 import { AnthropicStream } from '../streams';
 import { type ComputeChatCostOptions } from '../usageConverters/utils/computeChatCost';
+import { assertClaudeRoute, isClaude56 } from './claude56';
 import { createAnthropicGenerateObject } from './generateObject';
 import { handleAnthropicError } from './handleAnthropicError';
 import {
@@ -320,13 +321,14 @@ export const buildDefaultAnthropicPayload = async (
   // Anthropic rejects `display` when thinking.type is "between_tools" (HTTP 400), so only attach
   // `display` on the adaptive branch while honoring an explicit "omitted" override.
   if (
+    isClaude56(model) ||
     model === 'claude-sonnet-5-5' ||
     model === 'claude-opus-5-5' ||
     model === 'claude-fable-5-2' ||
     model === 'claude-fable-5-1'
   ) {
     const adaptiveThinking =
-      thinking?.type === 'between_tools'
+      !isClaude56(model) && thinking?.type === 'between_tools'
         ? ({ type: 'between_tools' } as unknown as Anthropic.MessageCreateParams['thinking'])
         : ({
             display: thinking?.display === 'omitted' ? 'omitted' : 'summarized',
@@ -665,6 +667,7 @@ export const createAnthropicCompatibleRuntime = <T extends Record<string, any> =
     }
 
     async chat(payload: ChatStreamPayload, options?: ChatMethodOptions) {
+      assertClaudeRoute(payload.model, provider, this.client.baseURL);
       try {
         if (!chatCompletion?.handlePayload) {
           throw new Error('Anthropic-compatible runtime requires chatCompletion.handlePayload');
@@ -869,6 +872,7 @@ export const createAnthropicCompatibleRuntime = <T extends Record<string, any> =
     }
 
     async generateObject(payload: GenerateObjectPayload, options?: GenerateObjectOptions) {
+      assertClaudeRoute(payload.model, provider, this.client.baseURL);
       if (!generateObject) {
         throw new Error('GenerateObject is not supported by this provider');
       }
