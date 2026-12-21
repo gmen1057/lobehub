@@ -361,6 +361,7 @@ export interface ChatStreamCallbacks {
   /** `onText`: Called for each text chunk. */
   onText?: (content: string) => Promise<void> | void;
   onThinking?: (content: string) => Promise<void> | void;
+  onThinkingSignature?: (signature: string, redacted: boolean) => Promise<void> | void;
   onToolsCalling?: (data: {
     chunk: MessageToolCallChunk[];
     /**

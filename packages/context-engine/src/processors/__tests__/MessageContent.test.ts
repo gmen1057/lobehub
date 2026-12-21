@@ -553,6 +553,31 @@ describe('MessageContentProcessor', () => {
   });
 
   describe('Reasoning/thinking content', () => {
+    it('preserves even empty and redacted blocks only in the same Claude conversation', async () => {
+      const model = 'claude-sonnet-5-6';
+      const blocks = [
+        { type: 'thinking' as const, thinking: '', signature: 'sig' },
+        { type: 'redacted_thinking' as const, data: 'opaque' },
+      ];
+      const messages: UIChatMessage[] = [
+        {
+          id: 'm',
+          role: 'assistant',
+          content: 'ОК',
+          createdAt: 1,
+          updatedAt: 1,
+          reasoning: { content: '', claudeHistory: { blocks, model } },
+        },
+      ];
+      for (const target of [model, 'claude-sonnet-5-5']) {
+        const processor = new MessageContentProcessor({ model: target, provider: 'anthropic' });
+        const result = await processor.process(createContext(messages));
+        expect(result.messages[0].content).toEqual(
+          target === model ? [...blocks, { type: 'text', text: 'ОК' }] : 'ОК',
+        );
+      }
+    });
+
     it('should handle assistant messages with reasoning correctly', async () => {
       const processor = new MessageContentProcessor({
         model: 'gpt-4',

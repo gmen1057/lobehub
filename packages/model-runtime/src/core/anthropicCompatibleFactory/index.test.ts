@@ -109,7 +109,14 @@ describe('Claude 5.x adaptive payloads and thinking.display', () => {
     expect(defaultEffortResult.output_config).toBeUndefined();
   });
 
-  it.each(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'claude-fable-5-1'])(
+  it.each([
+    'claude-sonnet-5-6',
+    'claude-opus-5-6',
+    'claude-sonnet-5-5',
+    'claude-opus-5-5',
+    'claude-fable-5-2',
+    'claude-fable-5-1',
+  ])(
     'applies display: "summarized" for adaptive thinking on %s and respects explicit display: "omitted"',
     async (model) => {
       const summarized = await buildDefaultAnthropicPayload({
@@ -797,5 +804,49 @@ describe('direct Anthropic payload size', () => {
       error: { retrySafe: false },
     });
     expect(create).not.toHaveBeenCalled();
+  });
+});
+
+describe.each(['claude-opus-5-6', 'claude-sonnet-5-6'])('%s', (model) => {
+  it('sends an edited history with signed thinking intact and no prefill or sampling', async () => {
+    const signed = { signature: 'signed', thinking: '', type: 'thinking' as const };
+    const result = await buildDefaultAnthropicPayload(
+      {
+        effort: 'medium',
+        messages: [
+          { content: 'Запомни слово маяк. Ответь ОК', role: 'user' },
+          { content: [signed, { text: 'ОК', type: 'text' }], role: 'assistant' },
+          { content: 'Какое слово?', role: 'user' },
+          { content: 'prefill', role: 'assistant' },
+        ],
+        model,
+        temperature: 0.5,
+        thinking: { budget_tokens: 0, type: 'between_tools' },
+      },
+      {},
+      undefined,
+      true,
+    );
+    expect(result.messages).toHaveLength(3);
+    expect(result.messages[1].content[0]).toEqual(signed);
+    expect(result.thinking).toEqual({ display: 'summarized', type: 'adaptive' });
+    expect(result.output_config).toEqual({ effort: 'medium' });
+    expect(result.temperature).toBeUndefined();
+  });
+
+  it('never calls a different provider or a user endpoint', async () => {
+    const { ModelRuntime } = await import('../ModelRuntime');
+    const chat = vi.fn();
+    for (const [id, baseURL] of [
+      ['openrouter', 'https://example.org'],
+      ['anthropic', 'https://example.org'],
+    ]) {
+      const runtime = new ModelRuntime({ baseURL, chat, id } as any);
+      await expect(runtime.chat({ messages: [], model })).rejects.toThrow('Studio Anthropic');
+    }
+    expect(chat).not.toHaveBeenCalled();
+    const baseURL = 'http://127.0.0.1:8202/api/billing-proxy/anthropic';
+    await new ModelRuntime({ baseURL, chat, id: 'anthropic' } as any).chat({ messages: [], model });
+    expect(chat).toHaveBeenCalledTimes(1);
   });
 });

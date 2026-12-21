@@ -1,4 +1,5 @@
 import { type AgentState, UsageCounter } from '@lobechat/agent-runtime';
+import type { ModelReasoning } from '@lobechat/types';
 
 import type { RuntimeExecutorContext } from './RuntimeExecutors';
 
@@ -14,7 +15,7 @@ export const persistInterruptedLLM = async (
     isMultimodal: boolean;
     model: string;
     provider: string;
-    reasoning?: { content: string; isMultimodal?: boolean };
+    reasoning?: ModelReasoning;
     usage?: any;
   },
 ) => {

@@ -549,6 +549,17 @@ export function createCallbacksTransformer(cb: ChatStreamCallbacks | undefined) 
             break;
           }
 
+          case 'reasoning_signature':
+          case 'flagged_reasoning_signature': {
+            if (typeof data === 'string') {
+              await callbacks.onThinkingSignature?.(
+                data,
+                currentType === 'flagged_reasoning_signature',
+              );
+            }
+            break;
+          }
+
           case 'reasoning_encrypted': {
             if (typeof data === 'string' && data.length > 0) {
               await callbacks.onReasoningEncrypted?.(data);

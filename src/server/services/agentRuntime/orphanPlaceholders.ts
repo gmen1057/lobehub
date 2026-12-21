@@ -58,6 +58,8 @@ const hasNonEmptyReasoning = (reasoning: unknown): boolean => {
     const rec = reasoning as Record<string, unknown>;
     if (rec.isMultimodal === true) return true;
     if (typeof rec.signature === 'string' && rec.signature.trim().length > 0) return true;
+    const claudeBlocks = (rec.claudeHistory as { blocks?: unknown } | undefined)?.blocks;
+    if (Array.isArray(claudeBlocks) && claudeBlocks.length > 0) return true;
     if (typeof rec.content === 'string' && rec.content.trim().length > 0) return true;
     if (Array.isArray(rec.content) && rec.content.length > 0) return true;
   }

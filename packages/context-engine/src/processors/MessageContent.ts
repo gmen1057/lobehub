@@ -598,6 +598,14 @@ export class MessageContentProcessor extends BaseProcessor {
    * Process assistant message content
    */
   private async processAssistantMessage(message: any): Promise<any> {
+    const history = message.reasoning?.claudeHistory;
+    if (history && this.config.provider === 'anthropic' && history.model === this.config.model) {
+      const text = Array.isArray(message.content)
+        ? message.content
+        : [{ text: message.content || '', type: 'text' }];
+      return { ...message, content: [...history.blocks, ...text] };
+    }
+
     // Priority 1: Check if there is reasoning content with signature (thinking mode)
     const shouldIncludeThinking = message.reasoning && !!message.reasoning?.signature;
 

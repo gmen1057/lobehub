@@ -540,3 +540,40 @@ describe('Anthropic generateObject', () => {
     ).rejects.toThrow();
   });
 });
+
+it.each(['claude-opus-5-6', 'claude-sonnet-5-6'])(
+  '%s checks schema stop before parsing',
+  async (model) => {
+    const create = vi
+      .fn()
+      .mockResolvedValueOnce({
+        content: [{ text: '{"word":"wrong"}', type: 'text' }],
+        stop_reason: 'schema_enforcement_failed',
+      })
+      .mockResolvedValueOnce({
+        content: [{ text: '{"word":"маяк"}', type: 'text' }],
+        stop_reason: 'end_turn',
+      });
+    const payload = {
+      messages: [{ content: 'Какое слово?', role: 'user' as const }],
+      model,
+      schema: {
+        name: 'word',
+        schema: {
+          additionalProperties: false,
+          properties: { word: { type: 'string' } },
+          required: ['word'],
+          type: 'object' as const,
+        },
+      },
+    };
+    const client = { messages: { create } } as any;
+    await expect(createAnthropicGenerateObject(client, payload)).rejects.toThrow(
+      'schema_enforcement_failed',
+    );
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0].tool_choice).toBeUndefined();
+    expect(create.mock.calls[0][0].output_config.format.schema).toEqual(payload.schema.schema);
+    expect(await createAnthropicGenerateObject(client, payload)).toEqual({ word: 'маяк' });
+  },
+);

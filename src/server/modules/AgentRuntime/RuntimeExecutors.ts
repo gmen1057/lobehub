@@ -1321,6 +1321,8 @@ export const createRuntimeExecutors = (
       ? skillResolver.resolve(state.metadata.operationSkillSet, stepSkillDelta, [])
       : undefined;
 
+    const claude56 = /^claude-(?:opus|sonnet)-5-6$/.test(model ?? '');
+    if (claude56 && provider !== 'anthropic') throw new Error('Invalid Claude 5.6 provider');
     if (!model || !provider) {
       throw new Error('Model and provider are required for call_llm instruction');
     }
@@ -1877,6 +1879,11 @@ export const createRuntimeExecutors = (
         let resolvedToolCalls: ChatToolPayload[] = [];
         let unresolvedToolCalls: UnresolvedToolCallItem[] = [];
         let thinkingContent = '';
+        const signedBlocks: (
+          | { signature: string; thinking: string; type: 'thinking' }
+          | { data: string; type: 'redacted_thinking' }
+        )[] = [];
+        let signedThrough = 0;
         let reasoningEncryptedContent = '';
         const imageList: any[] = [];
         let grounding: any = null;
@@ -1992,14 +1999,19 @@ export const createRuntimeExecutors = (
                     : {}),
                   isMultimodal: true,
                 }
-              : thinkingContent || reasoningEncryptedContent
+              : signedBlocks.length
                 ? {
-                    content: thinkingContent || '',
-                    ...(reasoningEncryptedContent
-                      ? { encrypted_content: reasoningEncryptedContent }
-                      : {}),
+                    claudeHistory: { blocks: signedBlocks, model },
+                    content: thinkingContent,
                   }
-                : undefined,
+                : thinkingContent || reasoningEncryptedContent
+                  ? {
+                      content: thinkingContent || '',
+                      ...(reasoningEncryptedContent
+                        ? { encrypted_content: reasoningEncryptedContent }
+                        : {}),
+                    }
+                  : undefined,
             usage: currentStepUsage,
           });
 
@@ -2103,6 +2115,19 @@ export const createRuntimeExecutors = (
                   }
                 }
               },
+              onThinkingSignature: (signature, redacted) => {
+                if (!claude56) return;
+                signedBlocks.push(
+                  redacted
+                    ? { data: signature, type: 'redacted_thinking' }
+                    : {
+                        signature,
+                        thinking: thinkingContent.slice(signedThrough),
+                        type: 'thinking',
+                      },
+                );
+                signedThrough = thinkingContent.length;
+              },
               onReasoningEncrypted: async (encrypted) => {
                 if (typeof encrypted === 'string' && encrypted.length > 0) {
                   reasoningEncryptedContent = encrypted;
@@ -2175,7 +2200,7 @@ export const createRuntimeExecutors = (
                   await flushTextBuffer();
                 }
 
-                if (resolvedPayload.length > 0 && !budgetRun) {
+                if (resolvedPayload.length > 0 && !budgetRun && !claude56) {
                   await streamManager.publishStreamChunk(operationId, stepIndex, {
                     chunkType: 'tools_calling',
                     toolsCalling: resolvedPayload.map((call) =>
@@ -2437,7 +2462,20 @@ export const createRuntimeExecutors = (
 
           // A negotiated stream may end mid-argument. Expose tool cards only
           // after Studio confirms that this was an ordinary completion.
-          if (budgetRun && resolvedToolCalls.length > 0) {
+          if (claude56 && streamStopReason === 'schema_enforcement_failed') {
+            toolsCalling = [];
+            tool_calls = [];
+            resolvedToolCalls = [];
+            unresolvedToolCalls = [];
+            const notice = 'Ответ не соответствует заданной схеме. Инструменты не запускались.';
+            const suffix = content || rawContent ? `\n\n${notice}` : notice;
+            rawContent += suffix;
+            if (budgetRun) appendBudgetText(suffix);
+            const safeNotice = htmlStreamGate.push(suffix);
+            content += safeNotice;
+            textBuffer += safeNotice;
+          }
+          if ((budgetRun || claude56) && resolvedToolCalls.length > 0) {
             await streamManager.publishStreamChunk(operationId, stepIndex, {
               chunkType: 'tools_calling',
               toolsCalling: resolvedToolCalls.map((call) =>
@@ -2840,6 +2878,11 @@ export const createRuntimeExecutors = (
                 : {}),
               isMultimodal: true,
             };
+          } else if (signedBlocks.length) {
+            finalReasoning = {
+              claudeHistory: { blocks: signedBlocks, model },
+              content: thinkingContent,
+            };
           } else if (thinkingContent || reasoningEncryptedContent) {
             // Has text from reasoning and/or encrypted reasoning content (e.g. xAI Responses API)
             finalReasoning = {
@@ -3041,7 +3084,9 @@ export const createRuntimeExecutors = (
             newState.messages.push({
               content,
               createdAt: Date.now(),
-              ...(reasoningEncryptedContent && finalReasoning ? { reasoning: finalReasoning } : {}),
+              ...((reasoningEncryptedContent || signedBlocks.length) && finalReasoning
+                ? { reasoning: finalReasoning }
+                : {}),
               ...(inlineReasoningContent !== undefined
                 ? { reasoning_content: inlineReasoningContent }
                 : {}),

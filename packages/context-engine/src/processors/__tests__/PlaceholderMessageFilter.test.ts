@@ -115,6 +115,18 @@ describe('PlaceholderMessageFilter', () => {
       },
       {
         content: '',
+        id: 'a-claude-history-reasoning',
+        reasoning: {
+          claudeHistory: {
+            blocks: [{ signature: 'sig_56', thinking: '', type: 'thinking' }],
+            model: 'claude-sonnet-5-6',
+          },
+          content: '',
+        },
+        role: 'assistant',
+      },
+      {
+        content: '',
         id: 'a-encrypted-reasoning',
         reasoning: { content: '', encrypted_content: 'enc_xyz' },
         role: 'assistant',
@@ -134,6 +146,7 @@ describe('PlaceholderMessageFilter', () => {
       'a-obj-reasoning',
       'a-multimodal-reasoning',
       'a-signed-reasoning',
+      'a-claude-history-reasoning',
       'a-encrypted-reasoning',
       'a-reasoning-content',
     ]);

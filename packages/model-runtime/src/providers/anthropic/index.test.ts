@@ -986,3 +986,55 @@ describe('LobeAnthropicAI', () => {
     });
   });
 });
+
+it.each(['claude-opus-5-6', 'claude-sonnet-5-6'])(
+  '%s delivers signed thinking and a schema stop through the SDK and Studio endpoint',
+  async (model) => {
+    const { ModelRuntime } = await import('../../core/ModelRuntime');
+    const baseURL = 'http://127.0.0.1:8202/api/billing-proxy/anthropic';
+    const events = [
+      {
+        type: 'message_start',
+        message: { id: 'test', model, usage: { input_tokens: 25, output_tokens: 0 } },
+      },
+      { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+      {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'signature_delta', signature: 'signed' },
+      },
+      { type: 'content_block_stop', index: 0 },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'schema_enforcement_failed' },
+        usage: { output_tokens: 29 },
+      },
+      { type: 'message_stop' },
+    ];
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      expect(request.url).toBe(baseURL + '/v1/messages');
+      expect(await request.json()).toMatchObject({ model, stream: true });
+      return new Response(
+        events.map((e) => 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n').join(''),
+        {
+          headers: { 'Content-Type': 'text/event-stream' },
+        },
+      );
+    });
+    const runtime = new ModelRuntime(
+      new LobeAnthropicAI({ apiKey: 'test', baseURL, fetch, maxRetries: 0 }),
+    );
+    const callback = { onCompletion: vi.fn(), onThinkingSignature: vi.fn() };
+    const response = await runtime.chat(
+      { messages: [{ role: 'user', content: 'Какое слово?' }], model },
+      { callback },
+    );
+    await response.text();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(callback.onThinkingSignature).toHaveBeenCalledWith('signed', false);
+    expect(callback.onCompletion).toHaveBeenCalledWith(
+      expect.objectContaining({ stopReason: 'schema_enforcement_failed' }),
+    );
+  },
+);

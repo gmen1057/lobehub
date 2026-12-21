@@ -22,6 +22,7 @@ import { AgentRuntimeErrorType } from '../types/error';
 import type { AuthenticatedImageRuntime, CreateImagePayload } from '../types/image';
 import type { CreateVideoPayload, HandleCreateVideoWebhookPayload } from '../types/video';
 import { AgentRuntimeError } from '../utils/createError';
+import { assertClaudeRoute } from './anthropicCompatibleFactory/claude56';
 import type { LobeRuntimeAI } from './BaseAI';
 
 export interface AgentChatOptions {
@@ -118,6 +119,8 @@ export class ModelRuntime {
    * ```
    */
   async chat(payload: ChatStreamPayload, options?: ChatMethodOptions) {
+    const runtime = this._runtime as { baseURL?: string; id?: string };
+    assertClaudeRoute(payload.model, runtime.id, runtime.baseURL);
     if (typeof this._runtime.chat !== 'function') {
       throw AgentRuntimeError.chat({
         error: new Error('Chat is not supported by this provider'),
@@ -168,6 +171,8 @@ export class ModelRuntime {
   }
 
   async generateObject(payload: GenerateObjectPayload, options?: GenerateObjectOptions) {
+    const runtime = this._runtime as { baseURL?: string; id?: string };
+    assertClaudeRoute(payload.model, runtime.id, runtime.baseURL);
     try {
       await this._hooks?.beforeGenerateObject?.(payload, options);
 

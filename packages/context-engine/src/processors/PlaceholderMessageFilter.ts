@@ -36,6 +36,13 @@ const hasNonEmptyReasoning = (message: Message): boolean => {
     }
 
     if (
+      Array.isArray(reasoning.claudeHistory?.blocks) &&
+      reasoning.claudeHistory.blocks.length > 0
+    ) {
+      return true;
+    }
+
+    if (
       typeof reasoning.encrypted_content === 'string' &&
       reasoning.encrypted_content.trim().length > 0
     ) {
