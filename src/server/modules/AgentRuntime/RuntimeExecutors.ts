@@ -2462,13 +2462,19 @@ export const createRuntimeExecutors = (
 
           // A negotiated stream may end mid-argument. Expose tool cards only
           // after Studio confirms that this was an ordinary completion.
-          if (claude56 && streamStopReason === 'schema_enforcement_failed') {
+          // A refusal can follow a complete tool call, which must not run either.
+          const claudeStopNotice =
+            claude56 && streamStopReason === 'schema_enforcement_failed'
+              ? 'Ответ не соответствует заданной схеме. Инструменты не запускались.'
+              : provider === 'anthropic' && streamStopReason === 'refusal'
+                ? 'Claude отказался отвечать на этот запрос. Измените вопрос или выберите другую модель'
+                : undefined;
+          if (claudeStopNotice) {
             toolsCalling = [];
             tool_calls = [];
             resolvedToolCalls = [];
             unresolvedToolCalls = [];
-            const notice = 'Ответ не соответствует заданной схеме. Инструменты не запускались.';
-            const suffix = content || rawContent ? `\n\n${notice}` : notice;
+            const suffix = content || rawContent ? `\n\n${claudeStopNotice}` : claudeStopNotice;
             rawContent += suffix;
             if (budgetRun) appendBudgetText(suffix);
             const safeNotice = htmlStreamGate.push(suffix);
