@@ -360,6 +360,29 @@ export class MessageContentProcessor extends BaseProcessor {
         content: message.content + '\nParsed documents in order: ' + labels.join(', '),
       };
     }
+    // arckep: карточка персонажа — только в копию для модели: в тексте человека, названии темы и памяти её нет.
+    const people = message.metadata?.studioCharacters;
+    if (Array.isArray(people) && people.length && typeof message.content === 'string') {
+      const cards: string[] = [];
+      for (const person of people) {
+        if (typeof person?.tag !== 'string' || typeof person.card !== 'string') continue;
+        cards.push(person.tag + '\n' + person.card);
+        // Высокая картинка приходит частями: подпись нужна каждой.
+        const own = Array.isArray(groups)
+          ? groups.find((group) => group?.tag === person.tag)
+          : null;
+        for (const id of Array.isArray(own?.ids) ? own.ids : [person.file_id])
+          if (typeof id === 'string') tags.set(id, person.tag);
+      }
+      if (cards.length)
+        message = {
+          ...message,
+          content:
+            message.content +
+            '\n\nCharacter cards the user attached to this message:\n' +
+            cards.join('\n\n'),
+        };
+    }
     // Check if images, videos or files need processing
     const hasImages = message.imageList && message.imageList.length > 0;
     // execAgent starts with both kinds in fileList. History splits video into videoList.

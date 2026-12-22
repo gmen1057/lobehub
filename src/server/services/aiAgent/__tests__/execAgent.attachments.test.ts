@@ -597,6 +597,51 @@ describe('AiAgentService.execAgent — arckep: вложения для моде�
       });
     });
 
+    it('картинка персонажа, пришедшая адресом, зовётся его именем и не сдвигает номера «@Фото»', async () => {
+      mockGetAgentConfig.mockResolvedValue(agent('gpt-4'));
+      // Так картинки шлёт чат студии: без номера файла, исходный файл находится по ключу хранилища.
+      mockFileFindByKey.mockImplementation(async (key: string) =>
+        /vera|cafe/.test(key)
+          ? {
+              fileType: 'image/png',
+              id: key.includes('vera') ? 'file_vera' : 'file_cafe',
+              name: key.split('/').pop(),
+            }
+          : undefined,
+      );
+      let copy = 0;
+      mockIngestAttachment.mockImplementation(async () => {
+        copy += 1;
+        const url = `https://s3/copy_${copy}`;
+        return { fileId: `copy_${copy}`, isImage: true, key: 'files/u/x', resolvedUrl: url };
+      });
+      const studioCharacters = [
+        { card: 'Приметы: шрам', character_id: 7, file_id: 'file_vera', look_id: 9, tag: '@Вера' },
+      ];
+      await service.execAgent({
+        agentId: 'agent-1',
+        files: [
+          { name: 'image', url: 'https://s3/files/user-1/vera.png?X-Amz-Signature=a' },
+          { name: 'image', url: 'https://s3/files/user-1/cafe.png?X-Amz-Signature=b' },
+        ],
+        prompt: 'Посади @Вера за стол на @Фото1',
+        studioCharacters,
+      });
+
+      const saved = mockMessageCreate.mock.calls.find((call) => call[0].role === 'user')![0];
+      expect(saved.content).toBe('Посади @Вера за стол на @Фото1');
+      expect(saved.metadata.studioCharacters).toEqual(studioCharacters);
+      expect(
+        saved.metadata.studioFiles.map(({ ids, source, tag }: any) => [ids[0], source, tag]),
+      ).toEqual([
+        ['copy_1', 'file_vera', '@Вера'],
+        ['copy_2', 'file_cafe', '@Фото1'],
+      ]);
+      // То же получает модель на этом шаге, а не только история.
+      const { initialMessages } = mockCreateOperation.mock.calls[0][0];
+      expect(initialMessages.at(-1).metadata).toMatchObject({ studioCharacters });
+    });
+
     it('внешняя картинка без сохранённого оригинала, ужатая: в списке сохранённые куски с пометкой «копия»', async () => {
       mockIngestAttachment.mockResolvedValue(slicedLayout);
 
