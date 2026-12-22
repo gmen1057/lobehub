@@ -215,7 +215,8 @@ export const CreateResponseRequestSchema = z
     studio_characters: z
       .array(
         z.object({
-          card: z.string().min(1).max(8000),
+          // В студии до 4000 знаков на характер, 4000 на внешность и 600 на приметы; метки защиты данных длиннее слов
+          card: z.string().min(1).max(16_000),
           character_id: z.number().int(),
           file_id: z.string().max(64).nullish(),
           look_id: z.number().int(),

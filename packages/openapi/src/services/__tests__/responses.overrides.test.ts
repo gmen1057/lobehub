@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { CreateResponseRequestSchema } from '../../types/responses.type';
 import { buildExecOverrides } from '../responses.service';
 
 // Stub external dependencies so ResponsesService can be imported in isolation
@@ -118,6 +119,14 @@ it('passes the character cards of this message to the run', () => {
     studioCharacters: studio_characters,
   });
   expect(buildExecOverrides(base)).not.toHaveProperty('studioCharacters');
+});
+
+it('accepts the longest card the studio can produce', () => {
+  const card = 'я'.repeat(120 + 4000 + 120 + 4000 + 600 + 600);
+  const studio_characters = [
+    { card, character_id: 7, look_id: 9, tag: '@' + 'В'.repeat(120) + ' 10' },
+  ];
+  expect(CreateResponseRequestSchema.safeParse({ ...base, studio_characters }).success).toBe(true);
 });
 
 describe('Studio one-page consent', () => {
