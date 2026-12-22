@@ -1,7 +1,8 @@
 // @vitest-environment node
 import type { LobeChatDatabase } from '@lobechat/database';
-import { agents } from '@lobechat/database/schemas';
+import { agents, files, messages } from '@lobechat/database/schemas';
 import { getTestDB } from '@lobechat/database/test-utils';
+import { eq } from 'drizzle-orm';
 import OpenAI from 'openai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -157,10 +158,114 @@ describe('Studio automatic file writing', () => {
         sourceFileId: { type: 'string' },
       },
     });
-    const files = await new TextFileStore(db, userId, topicId).list();
-    expect(files).toHaveLength(1);
-    const [file] = files;
+    const saved = await new TextFileStore(db, userId, topicId).list();
+    expect(saved).toHaveLength(1);
+    const [file] = saved;
     expect(file).toMatchObject({ fileName, part: 1, status: 'ready' });
     expect([...bytes.values()]).toEqual([Buffer.from(text)]);
+  }, 60_000);
+
+  // #bug-265: resending a message erases the previous answers but not the saved file versions. The model saw only
+  // the attachment, patched it again, and the whole paid edit was rejected with part_conflict.
+  it('continues the saved version when a resent message patches the same attachment again', async () => {
+    vi.stubEnv('OPENAI_API_KEY', 'sk-offline-fixture');
+    vi.stubEnv('ARCKEP_HEADLESS_TOOLS', '1');
+    db = await getTestDB();
+    const userId = await createTestUser(db);
+    const [agent] = await db
+      .insert(agents)
+      .values({ model: 'gpt-5-pro', provider: 'openai', systemRole: 'Test', title: 'Test', userId })
+      .returning();
+    const source = 'LIMIT = 10\nMODE = "old"\nRETRIES = 3\n';
+    const attachment = {
+      fileId: 'file_resent_attachment',
+      mimeType: 'text/plain',
+      name: 'worker.py',
+      size: source.length,
+      url: `files/${userId}/worker.py`,
+    };
+    bytes.set(attachment.url, Buffer.from(source));
+    await db.insert(files).values({
+      fileType: attachment.mimeType,
+      id: attachment.fileId,
+      name: attachment.name,
+      size: attachment.size,
+      url: attachment.url,
+      userId,
+    });
+
+    const service = new AiAgentService(db, userId);
+    const runtime = new AgentRuntimeService(db, userId, { queueService: null });
+    const requests: any[] = [];
+    const sdk = vi.spyOn(OpenAI.Responses.prototype, 'create');
+    const send = async (oldText: string, newText: string, topicId?: string) => {
+      const first = requests.length;
+      sdk.mockImplementation((async (params: any) => {
+        requests.push(params);
+        const tool = (name: string) =>
+          params.tools.find((item: { name?: string }) => item.name?.includes(name)).name;
+        const step = requests.length - first;
+        if (step === 1)
+          return toolResponse(
+            tool('activateTools'),
+            { identifiers: ['arckep-text-file'] },
+            `call_activate_${first}`,
+          );
+        if (step === 2)
+          return toolResponse(
+            tool('patchFile'),
+            {
+              edits: [{ newText, oldText }],
+              fileName: attachment.name,
+              sourceFileId: attachment.fileId,
+            },
+            `call_patch_${first}`,
+          );
+        return createMockResponsesAPIStream('Готово');
+      }) as any);
+      const op = await service.execAgent({
+        agentId: agent.id,
+        appContext: topicId ? { topicId } : undefined,
+        autoStart: false,
+        files: [attachment],
+        prompt: 'Улучши файл',
+        studioTextFilesEnabled: true,
+        studioWebChat: true,
+      });
+      await runtime.executeSync(op.operationId);
+      return { steps: requests.slice(first).map((item) => item.input), topicId: op.topicId };
+    };
+
+    const { steps: firstTurn, topicId } = await send('MODE = "old"', 'MODE = "new"');
+    const store = new TextFileStore(db, userId, topicId);
+    const [version1] = await store.list();
+    expect(version1).toMatchObject({ fileName: attachment.name, part: 1, status: 'ready' });
+    expect(JSON.stringify(firstTurn[0])).not.toContain('already edited in this conversation');
+
+    await db.delete(messages).where(eq(messages.topicId, topicId));
+    const { steps } = await send('RETRIES = 3', 'RETRIES = 5', topicId);
+
+    // Before its first step the model knows which saved version belongs to the attachment.
+    const [system] = steps[0];
+    expect(system.content).toContain(
+      JSON.stringify({
+        sourceFileId: attachment.fileId,
+        documentId: version1.documentId,
+        latestFileId: version1.fileId,
+        version: 1,
+        fileName: attachment.name,
+      }),
+    );
+    // The hint stays the same between steps, otherwise every step would miss the prompt cache.
+    expect(steps).toHaveLength(3);
+    for (const input of steps) expect(input[0]).toEqual(system);
+
+    const versions = await store.list();
+    expect(versions).toMatchObject([
+      { documentId: version1.documentId, fileName: attachment.name, part: 2, status: 'ready' },
+    ]);
+    const latest = [...bytes].find(([key]) => key.includes(versions[0].fileId))![1];
+    expect(latest.toString()).toBe('LIMIT = 10\nMODE = "new"\nRETRIES = 5\n');
+    expect(JSON.stringify(steps[2])).toContain('Earlier edits are kept');
   }, 60_000);
 });

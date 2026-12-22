@@ -358,7 +358,9 @@ describe('RuntimeExecutors - toolResultTrim & assistantGroup preservation', () =
                   retrySafe: false,
                 },
               ],
-              message: 'user input too long, 10000 tokens exceeds max 5000 tokens',
+              // Whole-prompt overflow drops old turns. "user input too long" is the per-turn
+              // refusal, which keeps them: see rejectedPrompt.test.ts.
+              message: 'prompt is too long: 10000 tokens > 5000 maximum',
               status: 413,
             },
           },

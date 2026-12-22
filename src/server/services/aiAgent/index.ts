@@ -117,7 +117,7 @@ import {
   resolveTopicWorkspaceSnapshot,
 } from '@/server/services/projectWorkspace';
 import { CONTINUATION_CONTEXT } from '@/server/services/textFiles/diagnostics';
-import { TextFileStore } from '@/server/services/textFiles/store';
+import { editedSourcesRule, TextFileStore } from '@/server/services/textFiles/store';
 import { deviceProxy } from '@/server/services/toolExecution/deviceProxy';
 import { markTopicIfUserMcp } from '@/server/services/toolExecution/topicTrust';
 import { loadTopicPinnedTaskRules } from '@/server/services/topic/pinnedTaskRules';
@@ -1720,6 +1720,22 @@ export class AiAgentService {
           agentConfig.systemRole = [agentConfig.systemRole, codeSourceRules]
             .filter(Boolean)
             .join('\n\n');
+        }
+      }
+      if (hasSavedCode && enableTextFile && !continuationReceipt) {
+        try {
+          const store = new TextFileStore(this.db, this.userId, topicId);
+          const sources = await store.listEditedSources();
+          if (sources.length > 0) {
+            const rule = editedSourcesRule(topicId, sources);
+            if (useDynamicSystemAppend) {
+              dynamicSystemAppendParts.push(rule);
+            } else {
+              agentConfig.systemRole = [agentConfig.systemRole, rule].filter(Boolean).join('\n\n');
+            }
+          }
+        } catch (error) {
+          log('execAgent: could not list edited source files: %O', error);
         }
       }
       const enableProjectWorkspace =

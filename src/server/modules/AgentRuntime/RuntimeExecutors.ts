@@ -141,6 +141,7 @@ import {
 } from './persistedLLMError';
 import { persistFailedLLM } from './persistFailedLLM';
 import { persistInterruptedLLM } from './persistInterruptedLLM';
+import { REFUSAL_FINISH_REASON, refusedTurnRows, withoutRefusedTurns } from './refusedTurns';
 import { fitRejectedPrompt } from './rejectedPrompt';
 import { resolveServerModelParams } from './serverModelParams';
 import { keepInMemoryUserMessages } from './stableUserMessages';
@@ -1214,7 +1215,10 @@ export const createRuntimeExecutors = (
     const { payload } = instruction as Extract<AgentInstruction, { type: 'call_llm' }>;
     const llmPayload = {
       ...payload,
-      messages: payload.messages.map(budgetPromptMessage),
+      messages: withoutRefusedTurns(payload.messages, {
+        model: payload.model || state.modelRuntimeConfig?.model,
+        provider: payload.provider || state.modelRuntimeConfig?.provider,
+      }).map(budgetPromptMessage),
     } as CallLLMPayload;
     const { operationId, stepIndex, streamManager } = ctx;
     const events: AgentEvent[] = [];
@@ -2493,10 +2497,11 @@ export const createRuntimeExecutors = (
           // A negotiated stream may end mid-argument. Expose tool cards only
           // after Studio confirms that this was an ordinary completion.
           // A refusal can follow a complete tool call, which must not run either.
+          const claudeRefused = provider === 'anthropic' && streamStopReason === 'refusal';
           const claudeStopNotice =
             claude56 && streamStopReason === 'schema_enforcement_failed'
               ? 'Ответ не соответствует заданной схеме. Инструменты не запускались.'
-              : provider === 'anthropic' && streamStopReason === 'refusal'
+              : claudeRefused
                 ? 'Claude отказался отвечать на этот запрос. Измените вопрос или выберите другую модель'
                 : undefined;
           if (claudeStopNotice) {
@@ -2527,7 +2532,9 @@ export const createRuntimeExecutors = (
           }
           const prevCodeArtifactRepairAttempts =
             (state.metadata?.codeArtifactRepairAttempts as number | undefined) ?? 0;
+          // Asking for a repair would send the declined turn to Claude again.
           const canTentativelyRepairCodeArtifact =
+            !claudeRefused &&
             toolsCalling.length === 0 &&
             tool_calls.length === 0 &&
             !state.forceFinish &&
@@ -2743,6 +2750,7 @@ export const createRuntimeExecutors = (
               : ((state.metadata?.htmlSyntaxRepairAttempts as number | undefined) ?? 0);
           const canScheduleSyntaxRepair =
             !urlPrompt &&
+            !claudeRefused &&
             htmlGateDiagnostics.length > 0 &&
             !blockedRepeatedToolCall &&
             !blockedUnresolvedToolCall &&
@@ -2761,6 +2769,7 @@ export const createRuntimeExecutors = (
               : prevCodeArtifactRepairAttempts;
           const canScheduleCodeArtifactRepair =
             !urlPrompt &&
+            !claudeRefused &&
             codeArtifactGateDiagnostics.length > 0 &&
             !htmlArtifactSyntaxError &&
             !blockedRepeatedToolCall &&
@@ -2792,6 +2801,7 @@ export const createRuntimeExecutors = (
           }
 
           if (
+            !claudeRefused &&
             htmlGateDiagnostics.length > 0 &&
             !canScheduleSyntaxRepair &&
             !canScheduleCodeArtifactRepair &&
@@ -2956,6 +2966,9 @@ export const createRuntimeExecutors = (
             }
             if (isMaxStepsForceFinish) {
               metadata.finishReason = 'max_steps_completed';
+            }
+            if (claudeRefused) {
+              metadata.finishReason = REFUSAL_FINISH_REASON;
             }
 
             await ctx.messageModel.update(assistantMessageItem.id, {
@@ -3483,6 +3496,8 @@ export const createRuntimeExecutors = (
       const { preservedTail: preservedTailRows, toSummarize: messagesToSummarize } =
         splitFreshVerbatimTail(eligibleHistoryRows, { currentTokenCount, isMidTurn });
       const messageIds = messagesToSummarize.map((message) => message.id);
+      const refusedRows = refusedTurnRows(eligibleHistoryRows);
+      const summaryRows = messagesToSummarize.filter((message) => !refusedRows.has(message));
 
       const dbExistingSummary = priorCompressedGroups
         .map((group) => (typeof group.content === 'string' ? group.content.trim() : ''))
@@ -3492,7 +3507,10 @@ export const createRuntimeExecutors = (
 
       // Allow running when there are new prior-turn messages to roll in OR >= 2 legacy stacked
       // compressedGroups to consolidate into a single rolling summary.
-      if (messageIds.length === 0 && priorCompressedGroups.length <= 1) {
+      if (
+        (messageIds.length === 0 && priorCompressedGroups.length <= 1) ||
+        (summaryRows.length === 0 && priorCompressedGroups.length === 0)
+      ) {
         return {
           events,
           newState,
@@ -3549,8 +3567,8 @@ export const createRuntimeExecutors = (
 
       const sourceMessagesForSummarizer =
         dataGuardProtected && !stateWorkspaceDataGuardReady
-          ? maskUnmaskedWorkspaceHistoryForSummarizer(messagesToSummarize)
-          : messagesToSummarize;
+          ? maskUnmaskedWorkspaceHistoryForSummarizer(summaryRows)
+          : summaryRows;
       const preparedMessages = sourceMessagesForSummarizer.map(prepareMessageForSummarizer);
       const sanitizedExistingSummary = existingSummary
         ? rewriteSavedCodeArtifactTagsForLLM(existingSummary)

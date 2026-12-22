@@ -31,6 +31,7 @@ import {
 } from '@/server/modules/AgentRuntime/compressionThresholds';
 import { classifyLLMError } from '@/server/modules/AgentRuntime/llmErrorClassification';
 import { readLLMRecoverySignal } from '@/server/modules/AgentRuntime/llmErrorRecovery';
+import { refusedTurnRows } from '@/server/modules/AgentRuntime/refusedTurns';
 import {
   estimateDeepSeekUserTurnTokens,
   prepareMessageForSummarizer,
@@ -785,9 +786,12 @@ export const compactTopic = async (params: CompactTopicParams): Promise<CompactT
         Boolean(msg.id) &&
         !isEmptyAssistantPlaceholder(msg),
     );
+    const refusedRows = refusedTurnRows(queriedMessages);
+    const summaryRows = meaningfulMessages.filter((msg) => !refusedRows.has(msg));
 
     if (
-      (priorCompressedGroups.length === 0 && meaningfulMessages.length < 2) ||
+      (priorCompressedGroups.length === 0 &&
+        (meaningfulMessages.length < 2 || summaryRows.length === 0)) ||
       (priorCompressedGroups.length === 1 && meaningfulMessages.length === 0)
     ) {
       return {
@@ -830,8 +834,8 @@ export const compactTopic = async (params: CompactTopicParams): Promise<CompactT
     // 8. Prepare messages & rewrite saved code artifact tags (mask unmasked workspace history when Data Guard is active without scrubbed project readiness)
     const sourceMessagesForSummarizer =
       effectiveDataGuardProtected && !workspaceDataGuardReady
-        ? maskUnmaskedWorkspaceHistoryForSummarizer(meaningfulMessages)
-        : meaningfulMessages;
+        ? maskUnmaskedWorkspaceHistoryForSummarizer(summaryRows)
+        : summaryRows;
     const preparedMessages = sourceMessagesForSummarizer.map(prepareMessageForSummarizer);
     const rawExistingSummary = priorCompressedGroups
       .map((group) => (typeof group.content === 'string' ? group.content.trim() : ''))
