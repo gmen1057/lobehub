@@ -320,6 +320,8 @@ export const buildDefaultAnthropicPayload = async (
   // In Claude 5.x thinking.display defaults to "omitted" unless "summarized" is explicitly requested.
   // Anthropic rejects `display` when thinking.type is "between_tools" (HTTP 400), so only attach
   // `display` on the adaptive branch while honoring an explicit "omitted" override.
+  // Claude 5.6 sends a summary only after the thinking ends, so it streams short titles instead.
+  // The Studio proxy adds their beta header and falls back to a summary without a stream.
   if (
     isClaude56(model) ||
     model === 'claude-sonnet-5-5' ||
@@ -331,7 +333,12 @@ export const buildDefaultAnthropicPayload = async (
       !isClaude56(model) && thinking?.type === 'between_tools'
         ? ({ type: 'between_tools' } as unknown as Anthropic.MessageCreateParams['thinking'])
         : ({
-            display: thinking?.display === 'omitted' ? 'omitted' : 'summarized',
+            display:
+              thinking?.display === 'omitted'
+                ? 'omitted'
+                : isClaude56(model)
+                  ? 'titles'
+                  : 'summarized',
             type: 'adaptive',
           } as unknown as Anthropic.MessageCreateParams['thinking']);
     return {

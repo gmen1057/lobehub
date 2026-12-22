@@ -488,6 +488,38 @@ describe('RuntimeExecutors — unresolved tool calls, diagnostics, feedback & 2-
     expect(nextInstruction).toMatchObject({ type: 'finish' });
   });
 
+  it.each([
+    ['refusal', 0],
+    ['tool_use', 1],
+  ])('shows Claude tool cards only after the reply ended with %s', async (stopReason, cards) => {
+    const search = { arguments: '{"query":"vitest"}', name: 'lobe-web-browsing/search' };
+    const cardChunks = () =>
+      mockStreamManager.publishStreamChunk.mock.calls.filter(
+        ([, , chunk]: any[]) => chunk.chunkType === 'tools_calling',
+      );
+    const chat = vi.fn(async (_payload: any, options: any) => {
+      await options.callback.onToolsCalling({
+        toolsCalling: [{ function: search, id: 'call-valid', type: 'function' }],
+      });
+      expect(cardChunks()).toHaveLength(0);
+      await options.callback.onCompletion({ stopReason });
+      return new Response('done');
+    });
+    vi.mocked(initModelRuntimeFromDB).mockResolvedValueOnce({ chat } as any);
+    const state = createBaseState();
+
+    await createRuntimeExecutors(ctx).call_llm!(
+      {
+        payload: { messages: state.messages, model: 'claude-opus-5-5', provider: 'anthropic' },
+        type: 'call_llm',
+      } as any,
+      state,
+    );
+
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(cardChunks()).toHaveLength(cards);
+  });
+
   it('resets consecutiveUnresolvedToolCalls to 0 on repaired/valid calls and handles mixed batches cleanly', async () => {
     // 1. Mixed batch: 1 repaired valid call + 1 unresolved call
     mockLLMToolCalls([

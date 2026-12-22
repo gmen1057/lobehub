@@ -1847,6 +1847,7 @@ export const createRuntimeExecutors = (
           await streamManager.publishStreamChunk(operationId, stepIndex, {
             chunkType: 'reasoning',
             reasoning: delta,
+            ...(claude56 ? { reasoningTitles: true } : {}),
           });
           timing(
             '[%s] flushReasoningBuffer published at %d, took %dms, length: %d',
@@ -2200,7 +2201,7 @@ export const createRuntimeExecutors = (
                   await flushTextBuffer();
                 }
 
-                if (resolvedPayload.length > 0 && !budgetRun && !claude56) {
+                if (resolvedPayload.length > 0 && !budgetRun && provider !== 'anthropic') {
                   await streamManager.publishStreamChunk(operationId, stepIndex, {
                     chunkType: 'tools_calling',
                     toolsCalling: resolvedPayload.map((call) =>
@@ -2462,20 +2463,26 @@ export const createRuntimeExecutors = (
 
           // A negotiated stream may end mid-argument. Expose tool cards only
           // after Studio confirms that this was an ordinary completion.
-          if (claude56 && streamStopReason === 'schema_enforcement_failed') {
+          // A refusal can follow a complete tool call, which must not run either.
+          const claudeStopNotice =
+            claude56 && streamStopReason === 'schema_enforcement_failed'
+              ? 'Ответ не соответствует заданной схеме. Инструменты не запускались.'
+              : provider === 'anthropic' && streamStopReason === 'refusal'
+                ? 'Claude отказался отвечать на этот запрос. Измените вопрос или выберите другую модель'
+                : undefined;
+          if (claudeStopNotice) {
             toolsCalling = [];
             tool_calls = [];
             resolvedToolCalls = [];
             unresolvedToolCalls = [];
-            const notice = 'Ответ не соответствует заданной схеме. Инструменты не запускались.';
-            const suffix = content || rawContent ? `\n\n${notice}` : notice;
+            const suffix = content || rawContent ? `\n\n${claudeStopNotice}` : claudeStopNotice;
             rawContent += suffix;
             if (budgetRun) appendBudgetText(suffix);
             const safeNotice = htmlStreamGate.push(suffix);
             content += safeNotice;
             textBuffer += safeNotice;
           }
-          if ((budgetRun || claude56) && resolvedToolCalls.length > 0) {
+          if ((budgetRun || provider === 'anthropic') && resolvedToolCalls.length > 0) {
             await streamManager.publishStreamChunk(operationId, stepIndex, {
               chunkType: 'tools_calling',
               toolsCalling: resolvedToolCalls.map((call) =>

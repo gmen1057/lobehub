@@ -18,9 +18,32 @@ vi.mock('../llmTrace', () => ({
   withEngineTrace: (_: unknown, callbacks: unknown) => callbacks,
 }));
 
-it.each(['claude-opus-5-6', 'claude-sonnet-5-6'])(
-  '%s saves signed blocks and never executes invalid arguments',
-  async (model) => {
+const createContext = (state: unknown): any => ({
+  operationId: 'op',
+  stepIndex: 0,
+  userId: 'user',
+  messageModel: {
+    create: vi.fn(async () => ({ id: 'assistant' })),
+    query: vi.fn(async () => []),
+    update: vi.fn(),
+  },
+  streamManager: { publishStreamEvent: vi.fn(), publishStreamChunk: vi.fn() },
+  toolExecutionService: { executeTool: vi.fn() },
+  loadAgentState: vi.fn(async () => state),
+});
+
+const schemaNotice = 'Ответ не соответствует заданной схеме. Инструменты не запускались.';
+const refusalNotice =
+  'Claude отказался отвечать на этот запрос. Измените вопрос или выберите другую модель';
+
+it.each([
+  ['claude-opus-5-6', 'schema_enforcement_failed', schemaNotice],
+  ['claude-sonnet-5-6', 'schema_enforcement_failed', schemaNotice],
+  ['claude-opus-5-6', 'refusal', refusalNotice],
+  ['claude-sonnet-5-6', 'refusal', refusalNotice],
+])(
+  '%s saves signed blocks and never executes tools after %s',
+  async (model, stopReason, notice) => {
     const state = AgentRuntime.createInitialState({
       operationId: 'op',
       metadata: { agentId: 'a', topicId: 't' },
@@ -32,23 +55,11 @@ it.each(['claude-opus-5-6', 'claude-sonnet-5-6'])(
       await options.callback.onThinkingSignature('opaque', true);
       await options.callback.onText('Checking');
       await options.callback.onToolsCalling({ toolsCalling: [call] });
-      await options.callback.onCompletion({ stopReason: 'schema_enforcement_failed' });
+      await options.callback.onCompletion({ stopReason });
       return new Response('');
     });
     vi.mocked(initModelRuntimeFromDB).mockResolvedValue({ chat } as any);
-    const ctx: any = {
-      operationId: 'op',
-      stepIndex: 0,
-      userId: 'user',
-      messageModel: {
-        create: vi.fn(async () => ({ id: 'assistant' })),
-        query: vi.fn(async () => []),
-        update: vi.fn(),
-      },
-      streamManager: { publishStreamEvent: vi.fn(), publishStreamChunk: vi.fn() },
-      toolExecutionService: { executeTool: vi.fn() },
-      loadAgentState: vi.fn(async () => state),
-    };
+    const ctx = createContext(state);
     const result: any = await createRuntimeExecutors(ctx).call_llm!(
       {
         type: 'call_llm',
@@ -59,12 +70,10 @@ it.each(['claude-opus-5-6', 'claude-sonnet-5-6'])(
     const message = result.newState.messages.at(-1);
     expect(message.role).toBe('assistant');
 
-    expect(message.content).toBe(
-      'Checking\n\nОтвет не соответствует заданной схеме. Инструменты не запускались.',
-    );
+    expect(message.content).toBe(`Checking\n\n${notice}`);
     expect(ctx.streamManager.publishStreamChunk).toHaveBeenCalledWith('op', 0, {
       chunkType: 'text',
-      content: '\n\nОтвет не соответствует заданной схеме. Инструменты не запускались.',
+      content: `\n\n${notice}`,
     });
     expect(message.tool_calls).toBeUndefined();
     expect(message.reasoning.claudeHistory.blocks).toEqual([
@@ -75,3 +84,76 @@ it.each(['claude-opus-5-6', 'claude-sonnet-5-6'])(
     expect(ctx.toolExecutionService.executeTool).not.toHaveBeenCalled();
   },
 );
+
+it.each(['claude-opus-5-5', 'claude-haiku-5-5', 'claude-opus-5-6'])(
+  '%s shows the reason instead of an empty answer when it declines before any output',
+  async (model) => {
+    const state = AgentRuntime.createInitialState({
+      operationId: 'op',
+      metadata: { agentId: 'a', topicId: 't' },
+      status: 'running',
+    });
+    const chat = vi.fn(async (_payload, options) => {
+      await options.callback.onCompletion({ stopReason: 'refusal' });
+      return new Response('');
+    });
+    vi.mocked(initModelRuntimeFromDB).mockResolvedValue({ chat } as any);
+    const ctx = createContext(state);
+    const result: any = await createRuntimeExecutors(ctx).call_llm!(
+      {
+        type: 'call_llm',
+        payload: { model, provider: 'anthropic', messages: [], tools: [] },
+      } as any,
+      state,
+    );
+
+    expect(result.newState.messages.at(-1).content).toBe(refusalNotice);
+    expect(ctx.messageModel.update.mock.calls.at(-1)[1].content).toBe(refusalNotice);
+    expect(ctx.streamManager.publishStreamChunk).toHaveBeenCalledWith('op', 0, {
+      chunkType: 'text',
+      content: refusalNotice,
+    });
+    expect(chat).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([
+  ['claude-opus-5-6', true],
+  ['claude-opus-5-5', undefined],
+])('%s marks streamed thinking as titles: %s', async (model, reasoningTitles) => {
+  const state = AgentRuntime.createInitialState({
+    operationId: 'op',
+    metadata: { agentId: 'a', topicId: 't' },
+    status: 'running',
+  });
+  const titles = 'Разбираю условие.\nСчитаю исходы.\n';
+  const chat = vi.fn(async (_payload, options) => {
+    await options.callback.onThinking('Разбираю условие.\n');
+    await options.callback.onThinking('Считаю исходы.\n');
+    await options.callback.onThinkingSignature('sig', false);
+    await options.callback.onText('Ответ');
+    await options.callback.onCompletion({ stopReason: 'end_turn' });
+    return new Response('');
+  });
+  vi.mocked(initModelRuntimeFromDB).mockResolvedValue({ chat } as any);
+  const ctx = createContext(state);
+  const result: any = await createRuntimeExecutors(ctx).call_llm!(
+    {
+      type: 'call_llm',
+      payload: { model, provider: 'anthropic', messages: [], tools: [] },
+    } as any,
+    state,
+  );
+
+  const published = ctx.streamManager.publishStreamChunk.mock.calls
+    .map(([, , chunk]: any[]) => chunk)
+    .filter((chunk: any) => chunk.chunkType === 'reasoning');
+  expect(published.map((chunk: any) => chunk.reasoning).join('')).toBe(titles);
+  expect(published.every((chunk: any) => chunk.reasoningTitles === reasoningTitles)).toBe(true);
+  // The signed block goes back to Claude with the titles exactly as they came.
+  if (reasoningTitles) {
+    expect(result.newState.messages.at(-1).reasoning.claudeHistory.blocks).toEqual([
+      { signature: 'sig', thinking: titles, type: 'thinking' },
+    ]);
+  }
+});

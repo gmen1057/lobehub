@@ -117,14 +117,15 @@ describe('Claude 5.x adaptive payloads and thinking.display', () => {
     'claude-fable-5-2',
     'claude-fable-5-1',
   ])(
-    'applies display: "summarized" for adaptive thinking on %s and respects explicit display: "omitted"',
+    'shows adaptive thinking on %s (titles on Claude 5.6) and respects explicit display: "omitted"',
     async (model) => {
-      const summarized = await buildDefaultAnthropicPayload({
+      const shown = await buildDefaultAnthropicPayload({
         model,
         messages: [{ role: 'user', content: 'Solve this' }],
         thinking: { budget_tokens: 0, type: 'adaptive' },
       });
-      expect(summarized.thinking).toEqual({ display: 'summarized', type: 'adaptive' });
+      const display = model.endsWith('-5-6') ? 'titles' : 'summarized';
+      expect(shown.thinking).toEqual({ display, type: 'adaptive' });
 
       const omitted = await buildDefaultAnthropicPayload({
         model,
@@ -829,7 +830,7 @@ describe.each(['claude-opus-5-6', 'claude-sonnet-5-6'])('%s', (model) => {
     );
     expect(result.messages).toHaveLength(3);
     expect(result.messages[1].content[0]).toEqual(signed);
-    expect(result.thinking).toEqual({ display: 'summarized', type: 'adaptive' });
+    expect(result.thinking).toEqual({ display: 'titles', type: 'adaptive' });
     expect(result.output_config).toEqual({ effort: 'medium' });
     expect(result.temperature).toBeUndefined();
   });

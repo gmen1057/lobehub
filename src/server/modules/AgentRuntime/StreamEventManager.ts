@@ -69,6 +69,8 @@ export interface StreamChunkData {
   reasoning?: string;
   /** Multimodal reasoning parts (text + images) */
   reasoningParts?: Array<{ text: string; type: 'text' } | { image: string; type: 'image' }>;
+  /** `reasoning` holds short titles (one per line) saying what the model is working on */
+  reasoningTitles?: boolean;
   /** Transient runtime phase status (e.g. auto-compression progress) */
   status?: StreamStatusData;
   toolsCalling?: ChatToolPayload[];

@@ -416,6 +416,8 @@ export interface ReasoningTextDeltaEvent extends BaseStreamEvent {
   delta: string;
   item_id: string;
   output_index: number;
+  /** The delta is short titles (one per line) saying what the model is working on */
+  titles?: boolean;
   type: 'response.reasoning_text.delta';
 }
 
