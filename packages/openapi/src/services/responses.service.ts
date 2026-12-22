@@ -1311,6 +1311,7 @@ export class ResponsesService extends BaseService {
                 item_id: `rs_${responseId}`,
                 output_index: currentOutputIndex,
                 sequence_number: seq.n++,
+                ...(chunk.reasoningTitles ? { titles: true } : {}),
                 type: 'response.reasoning_text.delta' as const,
               };
             }

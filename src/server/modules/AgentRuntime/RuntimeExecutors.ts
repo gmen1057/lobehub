@@ -1847,6 +1847,7 @@ export const createRuntimeExecutors = (
           await streamManager.publishStreamChunk(operationId, stepIndex, {
             chunkType: 'reasoning',
             reasoning: delta,
+            ...(claude56 ? { reasoningTitles: true } : {}),
           });
           timing(
             '[%s] flushReasoningBuffer published at %d, took %dms, length: %d',

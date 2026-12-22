@@ -116,3 +116,44 @@ it.each(['claude-opus-5-5', 'claude-haiku-5-5', 'claude-opus-5-6'])(
     expect(chat).toHaveBeenCalledTimes(1);
   },
 );
+
+it.each([
+  ['claude-opus-5-6', true],
+  ['claude-opus-5-5', undefined],
+])('%s marks streamed thinking as titles: %s', async (model, reasoningTitles) => {
+  const state = AgentRuntime.createInitialState({
+    operationId: 'op',
+    metadata: { agentId: 'a', topicId: 't' },
+    status: 'running',
+  });
+  const titles = 'Разбираю условие.\nСчитаю исходы.\n';
+  const chat = vi.fn(async (_payload, options) => {
+    await options.callback.onThinking('Разбираю условие.\n');
+    await options.callback.onThinking('Считаю исходы.\n');
+    await options.callback.onThinkingSignature('sig', false);
+    await options.callback.onText('Ответ');
+    await options.callback.onCompletion({ stopReason: 'end_turn' });
+    return new Response('');
+  });
+  vi.mocked(initModelRuntimeFromDB).mockResolvedValue({ chat } as any);
+  const ctx = createContext(state);
+  const result: any = await createRuntimeExecutors(ctx).call_llm!(
+    {
+      type: 'call_llm',
+      payload: { model, provider: 'anthropic', messages: [], tools: [] },
+    } as any,
+    state,
+  );
+
+  const published = ctx.streamManager.publishStreamChunk.mock.calls
+    .map(([, , chunk]: any[]) => chunk)
+    .filter((chunk: any) => chunk.chunkType === 'reasoning');
+  expect(published.map((chunk: any) => chunk.reasoning).join('')).toBe(titles);
+  expect(published.every((chunk: any) => chunk.reasoningTitles === reasoningTitles)).toBe(true);
+  // The signed block goes back to Claude with the titles exactly as they came.
+  if (reasoningTitles) {
+    expect(result.newState.messages.at(-1).reasoning.claudeHistory.blocks).toEqual([
+      { signature: 'sig', thinking: titles, type: 'thinking' },
+    ]);
+  }
+});
