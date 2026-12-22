@@ -28,7 +28,12 @@ it.each([
     metadata: { agentId: 'a', topicId: 't' },
     status: 'running',
   });
-  const call = { id: 'call-1', type: 'function', function: { name: 'search', arguments: '{}' } };
+  // A real wire name: a bare `search` is treated as a hallucinated tool and renamed in history.
+  const call = {
+    id: 'call-1',
+    type: 'function',
+    function: { name: 'lobe-web-browsing____search____builtin', arguments: '{}' },
+  };
   const chat = vi.fn(async (_payload, options) => {
     if (thought) await options.callback.onThinking(thought);
     await options.callback.onText('Checking');
