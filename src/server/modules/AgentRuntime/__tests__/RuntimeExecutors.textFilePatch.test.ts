@@ -4,8 +4,11 @@ import { TopicReferenceIdentifier } from '@lobechat/builtin-tool-topic-reference
 import { TEXT_FILE_TOOL } from '@lobechat/builtin-tools';
 import { describe, expect, it, vi } from 'vitest';
 
+import { serverMessagesEngine } from '@/server/modules/Mecha/ContextEngineering';
+import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
 import { RECEIPT_PREFIX } from '@/server/services/textFiles/store';
 
+import { buildDefaultAnthropicPayload } from '../../../../../packages/model-runtime/src/core/anthropicCompatibleFactory';
 import { createRuntimeExecutors, type RuntimeExecutorContext } from '../RuntimeExecutors';
 
 vi.mock('@/server/modules/ModelRuntime', () => ({ initModelRuntimeFromDB: vi.fn() }));
@@ -42,6 +45,12 @@ const manifest = (identifier: string, apiName: string) =>
     meta: { title: identifier },
     type: 'builtin',
   }) as any;
+
+// Sizes of a real turn (22.12.2026): result chars of every page read, then the saved patch.
+const PAGES_BEFORE_SAVE = [14_324, 3926, 2660, 24_466, 24_324, 20_204, 20_192, 20_564];
+const PAGES_AFTER_SAVE = [22_902, 9270, 12_967, 11_264, 10_006, 11_653, 12_047];
+const READ_ARGUMENT_CHARS = 143;
+const PATCH = { argumentChars: 866, resultChars: 1177 };
 
 const makeRuntimeCtx = (executeTool: ReturnType<typeof vi.fn>) => {
   const create = vi.fn(async () => ({ id: 'tool_msg_1' }));
@@ -151,14 +160,11 @@ describe('RuntimeExecutors arckep-text-file/patchFile & co-activation', () => {
       // SSE tool_end receives canonical 2-line receipt
       const toolEndCall = publishStreamEvent.mock.calls.find((c) => c[1]?.type === 'tool_end');
       expect(toolEndCall?.[1].data.result.content).toBe(CANONICAL_RECEIPT);
-      // LLM in-memory state keeps FULL diff tail AND folds patchFile edits in compactWriterContext!
+      // LLM in-memory state keeps the full diff tail and, on a short turn, the edits as they were sent
       const toolMsg = newState.messages.find((m: any) => m.role === 'tool');
       expect(toolMsg?.content).toBe(FULL_PATCH_OUTPUT);
       const asstMsg = newState.messages.find((m: any) => m.role === 'assistant');
-      expect(JSON.parse(asstMsg.tool_calls[0].function.arguments)).toEqual({
-        _appliedEditsCount: 1,
-        documentId: '11111111-1111-5111-a111-111111111111',
-      });
+      expect(asstMsg.tool_calls[0].function.arguments).toBe(toolCall.arguments);
     }
 
     // 2. call_tools_batch
@@ -338,10 +344,10 @@ describe('RuntimeExecutors arckep-text-file/patchFile & co-activation', () => {
     expect(batchToolResults.map((r: any) => r.toolCallId)).toEqual(['tc_page_1', 'tc_page_2']);
     // lastToolMessageId follows toolsToExecute order (tc_page_2), not settlement order
     expect((nextContext?.payload as any)?.parentMessageId).toMatch(/^msg_tc_page_2_/);
-    // In compactWriterContext, tc_page_2 is the last page so tc_page_1 is compacted and tc_page_2 is retained in full
+    // No save in this batch, so both pages stay in full
     const toolMessages = newState.messages.filter((m: any) => m.role === 'tool');
     expect(toolMessages.map((m: any) => m.tool_call_id)).toEqual(['tc_page_1', 'tc_page_2']);
-    expect(toolMessages[0].content).toContain('Original source page retained.');
+    expect(toolMessages[0].content).toBe(slowPageContent);
     expect(toolMessages[1].content).toBe(fastPageContent);
   });
 
@@ -509,4 +515,123 @@ describe('RuntimeExecutors arckep-text-file/patchFile & co-activation', () => {
     expect(restoredPatchTool.arguments).toBe(patchArgs);
     expect(JSON.parse(restoredPatchTool.arguments).edits).toHaveLength(2);
   });
+
+  // Provider caches reuse only an identical request start, so every request must begin with the previous one.
+  it.each([
+    { executor: 'call_tool', rewritesExpected: 0, model: 'claude-opus-5-5', promptChars: 400 },
+    { executor: 'call_tools_batch', rewritesExpected: 0, model: 'claude-opus-5-5', promptChars: 400 },
+    // The prompt alone is above the 92K limit of this model on every step.
+    { executor: 'call_tool', rewritesExpected: 1, model: 'claude-haiku-5-5', promptChars: 500_000 },
+  ] as const)(
+    'keeps the sent request start after a file save: $executor, $model, prompt $promptChars',
+    async ({ executor, rewritesExpected, model, promptChars }) => {
+      const engine = await vi.importActual<any>('@/server/modules/Mecha/ContextEngineering');
+      vi.mocked(serverMessagesEngine).mockImplementation(engine.serverMessagesEngine);
+
+      let seq = 0;
+      const makeStep = (resultChars: number, saved = false) => {
+        const id = `tc_${++seq}`;
+        const argument = 'a'.repeat(saved ? PATCH.argumentChars : READ_ARGUMENT_CHARS);
+        const head = saved ? CANONICAL_RECEIPT : JSON.stringify({ startLine: seq });
+        return {
+          call: {
+            apiName: saved ? 'patchFile' : 'getTopicContext',
+            arguments: JSON.stringify(saved ? { edits: argument } : { query: argument }),
+            id,
+            identifier: saved ? TEXT_FILE_TOOL : TopicReferenceIdentifier,
+            type: 'builtin' as const,
+          },
+          result: {
+            content: `${head}\n`.padEnd(resultChars, `${id} `),
+            executionTime: 1,
+            state: saved ? { documentId: 'doc', part: 2, status: 'ready' } : undefined,
+            success: true,
+          },
+        };
+      };
+      type Step = ReturnType<typeof makeStep>;
+
+      const results = new Map<string, Step['result']>();
+      const { ctx } = makeRuntimeCtx(vi.fn(async (call: any) => results.get(call.id)));
+      ctx.agentConfig = { chatConfig: {}, plugins: [], systemRole: 'Agent' } as any;
+      const executors = createRuntimeExecutors(ctx);
+      let state = AgentRuntime.createInitialState({
+        messages: [{ content: 'q'.repeat(promptChars), id: 'request', role: 'user' }] as any,
+        metadata: {
+          agentId: 'agent_1',
+          studioTextFileEnabled: true,
+          studioTextFileRequestId: 'request',
+          topicId: 'topic_1',
+        },
+        modelRuntimeConfig: { model, provider: 'anthropic' },
+        operationId: 'op_cache',
+      });
+
+      // Real call_llm up to the provider call, then the real Anthropic body without moving cache marks.
+      const sentRequest = async (): Promise<string[]> => {
+        const chatPayload = await new Promise<any>((resolve, reject) => {
+          vi.mocked(initModelRuntimeFromDB).mockResolvedValue({
+            chat: (payload: any) => {
+              resolve(payload);
+              return new Promise(() => {});
+            },
+          } as any);
+          const payload = {
+            messages: state.messages,
+            model,
+            parentMessageId: 'p',
+            provider: 'anthropic',
+          };
+          Promise.resolve(executors.call_llm!({ payload, type: 'call_llm' } as any, state)).catch(
+            reject,
+          );
+        });
+        const body: any = await buildDefaultAnthropicPayload(
+          chatPayload,
+          undefined,
+          undefined,
+          true,
+        );
+        return [body.tools, body.system, ...body.messages].map((part) =>
+          JSON.stringify(part, (key, value) => (key === 'cache_control' ? undefined : value)),
+        );
+      };
+
+      const runStep = async (steps: Step[], type: 'call_tool' | 'call_tools_batch') => {
+        for (const { call, result } of steps) results.set(call.id, result);
+        const tool_calls = steps.map(({ call }) => ({
+          function: {
+            arguments: call.arguments,
+            name: `${call.identifier}____${call.apiName}____builtin`,
+          },
+          id: call.id,
+          type: 'function',
+        }));
+        state.messages.push({ content: '', role: 'assistant', tool_calls } as any);
+        const calls = steps.map(({ call }) => call);
+        const payload =
+          type === 'call_tool'
+            ? { parentMessageId: 'a', toolCalling: calls[0] }
+            : { parentMessageId: 'a', toolsCalling: calls };
+        ({ newState: state } = await executors[type]!({ payload, type } as any, state));
+      };
+
+      for (const chars of PAGES_BEFORE_SAVE) await runStep([makeStep(chars)], 'call_tool');
+      const size = executor === 'call_tool' ? 1 : 2;
+      const rest = [makeStep(PATCH.resultChars, true)].concat(
+        PAGES_AFTER_SAVE.map((chars) => makeStep(chars)),
+      );
+      let previous = await sentRequest();
+      let rewrites = 0;
+      while (rest.length > 0) {
+        await runStep(rest.splice(0, size), executor);
+        const current = await sentRequest();
+        if (previous.some((part, index) => part !== current[index])) rewrites++;
+        previous = current;
+      }
+
+      expect(state.metadata?.studioTextFileCheckpoint).toBeDefined();
+      expect(rewrites).toBe(rewritesExpected);
+    },
+  );
 });

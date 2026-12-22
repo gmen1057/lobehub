@@ -15,6 +15,7 @@ import {
   isEmptyAssistantPlaceholder,
   isToolErrorCircuitBreakerTripped,
   resolveAssistantParentId,
+  shouldCompress,
   TOOL_CALL_REPEAT_STOP_MESSAGE,
   TOOL_ERROR_CIRCUIT_BREAKER_FALLBACK_MESSAGE,
   updateToolCallRepeatGuard,
@@ -99,7 +100,7 @@ import { FileService } from '@/server/services/file';
 import { MessageService } from '@/server/services/message';
 import { maskUnmaskedWorkspaceHistoryForSummarizer } from '@/server/services/projectWorkspace';
 import { releaseTransition } from '@/server/services/releaseTransition';
-import { compactWriterContext } from '@/server/services/textFiles/context';
+import { compactSentContext } from '@/server/services/textFiles/context';
 import { stripTextFileReceiptForClient } from '@/server/services/textFiles/store';
 import {
   type ToolExecutionResultResponse,
@@ -124,7 +125,9 @@ import {
 import { closeInterruptedPlaceholder } from './closeInterruptedPlaceholder';
 import {
   DATA_GUARD_COMPRESSION_MODEL,
+  DEFAULT_MID_TURN_CLIFF_EMERGENCY_RATIO,
   isDeepSeekDataGuardProtected,
+  resolveCompressionThresholds,
 } from './compressionThresholds';
 import { assertDeepSeekDocumentsGuardCompatible } from './deepseekDocumentGuard';
 import { classifyLLMError, type LLMErrorKind } from './llmErrorClassification';
@@ -1077,6 +1080,32 @@ const buildUnresolvedToolErrorMessage = (
     return `Tool "${rawName}" is disabled in this conversation and cannot be used.`;
   }
   return `Tool "${rawName}" is not available in this step. Check active tool names (format: identifier____apiName) and try again.`;
+};
+
+const isTextFileSave = (call: ChatToolPayload, result: ToolExecutionResultResponse) =>
+  call.identifier === TEXT_FILE_TOOL && result.success && Boolean(result.state);
+
+/** Shorten a turn that has a saved file: on the save itself or above the mid-turn compression threshold. */
+const compactAfterTools = (state: AgentState, saved: boolean) => {
+  const limits = resolveCompressionThresholds(
+    state.modelRuntimeConfig?.model,
+    state.modelRuntimeConfig?.provider,
+  );
+  const { currentTokenCount, needsCompression } = shouldCompress(state.messages, {
+    maxWindowToken: limits.midTurnWindowToken,
+    thresholdRatio: limits.midTurnThresholdRatio,
+  });
+  if (!saved && !needsCompression) return;
+  // The threshold can sit far below the window (price tiers), and the rest of the turn may stay above it for
+  // many steps. Only a nearly full window forces a rewrite that does not pay off.
+  const fitsWindow =
+    currentTokenCount <=
+    (limits.physicalWindowToken ?? limits.maxWindowToken) * DEFAULT_MID_TURN_CLIFF_EMERGENCY_RATIO;
+  state.messages = compactSentContext(
+    state.messages,
+    state.metadata?.studioTextFileRequestId,
+    fitsWindow,
+  );
 };
 
 // A model can repeat a function name from conversation history even when its schema is absent.
@@ -4307,11 +4336,8 @@ export const createRuntimeExecutors = (
       if (blockedMcpTools.size)
         newState.metadata = { ...newState.metadata, blockedMcpTools: [...blockedMcpTools] };
 
-      if (
-        chatToolPayload.identifier === 'arckep-text-file' &&
-        executionResult.success &&
-        executionResult.state
-      )
+      const saved = isTextFileSave(chatToolPayload, executionResult);
+      if (saved)
         newState.metadata = {
           ...newState.metadata,
           studioTextFileCheckpoint: executionResult.state,
@@ -4343,11 +4369,7 @@ export const createRuntimeExecutors = (
         tool_call_id: chatToolPayload.id,
       });
 
-      if (newState.metadata?.studioTextFileCheckpoint)
-        newState.messages = compactWriterContext(
-          newState.messages,
-          newState.metadata.studioTextFileRequestId,
-        );
+      if (newState.metadata?.studioTextFileCheckpoint) compactAfterTools(newState, saved);
       events.push({ id: chatToolPayload.id, result: executionResult, type: 'tool_result' });
 
       // Get tool unit price
@@ -4864,9 +4886,9 @@ export const createRuntimeExecutors = (
           ...(Object.keys(pluginState).length > 0 ? { pluginState } : {}),
         });
       }
-      newState.messages = compactWriterContext(
-        newState.messages,
-        newState.metadata.studioTextFileRequestId,
+      compactAfterTools(
+        newState,
+        toolResults.some(({ data, toolCall }) => isTextFileSave(toolCall, data)),
       );
     } else if (toolMessageIds.length === 0 && toolResults.some((r) => r.synthetic)) {
       // Purely synthetic unresolved batch: no DB tool rows were written, keep in-memory messages intact

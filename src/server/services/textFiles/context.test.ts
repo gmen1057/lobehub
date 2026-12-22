@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 
-import { compactWriterContext } from './context';
+import { compactSentContext, compactWriterContext } from './context';
 
 it('bounds 165k+ source arguments and preserves a mixed tool call and fresh source read', () => {
   const msg = (id: string, doc: string, part: number) => ({
@@ -476,4 +476,45 @@ it('extracts cursor from long getTopicContext first-line headers with 50 matches
   expect(compacted[1].content).toContain('"nextOffset":15000');
   expect(compacted[1].content).not.toContain(' {}');
   expect(compacted[3].content).toBe(messages[3].content);
+});
+
+const step = (id: string, name: string, args: object, content: string) => [
+  {
+    content: '',
+    role: 'assistant',
+    tool_calls: [{ function: { arguments: JSON.stringify(args), name }, id }],
+  },
+  { content, role: 'tool', tool_call_id: id },
+];
+const read = (id: string, chars = 20_000) =>
+  step(id, 'lobe-topic-reference____getTopicContext____builtin', { id }, '{}\n'.padEnd(chars, id));
+const save = (chars: number) =>
+  step(
+    'save',
+    'arckep-text-file____writePart____builtin',
+    { final: true, text: 'x'.repeat(chars) },
+    'ARCKEP_TEXT_FILE_V1\n' + JSON.stringify({ documentId: 'doc', part: 1 }),
+  );
+const request = { content: 'Fix the file', id: 'request', role: 'user' };
+
+it.each([
+  // One old page hidden, the last page sent again: about 1x.
+  { fits: true, messages: [request, ...read('a'), ...read('b'), ...save(100)], rewritten: false },
+  { fits: false, messages: [request, ...read('a'), ...read('b'), ...save(100)], rewritten: true },
+  { fits: true, messages: [request, ...read('a'), ...save(165_000)], rewritten: true },
+])('rewrites sent messages only when it pays off or nothing fits: $rewritten, $fits', (c) => {
+  const result = compactSentContext(c.messages, 'request', c.fits);
+  if (c.rewritten) expect(result).toEqual(compactWriterContext(c.messages, 'request'));
+  else expect(result).toBe(c.messages);
+});
+
+it('rewrites once per several pages while the context stays above the threshold', () => {
+  let messages: any[] = [request, ...read('p0')];
+  const rewrittenAt: number[] = [];
+  for (let i = 1; i <= 12; i++) {
+    const next = [...messages, ...read('p' + i)];
+    messages = compactSentContext(next, 'request', true);
+    if (messages !== next) rewrittenAt.push(i);
+  }
+  expect(rewrittenAt).toEqual([5, 10]);
 });
