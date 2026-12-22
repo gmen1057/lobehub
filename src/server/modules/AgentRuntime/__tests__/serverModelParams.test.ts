@@ -1,4 +1,3 @@
-import type * as ModelBankModule from 'model-bank';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ARCKEP_REASONING_LEVEL_KEY } from '../reasoningLevels';
@@ -8,44 +7,41 @@ import {
   resolveServerModelParams,
 } from '../serverModelParams';
 
-vi.mock('model-bank', async (importOriginal) => {
-  const actual = await importOriginal<typeof ModelBankModule>();
-  return {
-    ...actual,
-    LOBE_DEFAULT_MODEL_LIST: [
-      {
-        id: 'gemini-flash',
-        providerId: 'google',
-        settings: { extendParams: ['thinkingLevel3', 'urlContext'] },
+// Only the card list is read. Loading the real bank ate most of the first test's 5s timeout.
+vi.mock('model-bank', () => ({
+  LOBE_DEFAULT_MODEL_LIST: [
+    {
+      id: 'gemini-flash',
+      providerId: 'google',
+      settings: { extendParams: ['thinkingLevel3', 'urlContext'] },
+    },
+    {
+      id: 'claude-sonnet',
+      providerId: 'anthropic',
+      settings: {
+        extendParams: ['disableContextCaching', 'enableReasoning', 'reasoningBudgetToken'],
       },
-      {
-        id: 'claude-sonnet',
-        providerId: 'anthropic',
-        settings: {
-          extendParams: ['disableContextCaching', 'enableReasoning', 'reasoningBudgetToken'],
-        },
+    },
+    {
+      id: 'claude-legacy',
+      providerId: 'anthropic',
+      settings: {
+        extendParams: [
+          'enableAdaptiveThinking',
+          'enableReasoning',
+          'reasoningBudgetToken',
+          'effort',
+        ],
       },
-      {
-        id: 'claude-legacy',
-        providerId: 'anthropic',
-        settings: {
-          extendParams: [
-            'enableAdaptiveThinking',
-            'enableReasoning',
-            'reasoningBudgetToken',
-            'effort',
-          ],
-        },
-      },
-      {
-        id: 'gpt-card',
-        providerId: 'openai',
-        settings: { extendParams: ['gpt5_2ReasoningEffort'] },
-      },
-      { id: 'plain-model', providerId: 'openai' },
-    ],
-  };
-});
+    },
+    {
+      id: 'gpt-card',
+      providerId: 'openai',
+      settings: { extendParams: ['gpt5_2ReasoningEffort'] },
+    },
+    { id: 'plain-model', providerId: 'openai' },
+  ],
+}));
 
 describe('resolveExtendParams (arckep: порт клиентского резолвера)', () => {
   it('без extendParams — ничего', () => {
