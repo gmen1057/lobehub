@@ -306,6 +306,37 @@ describe('POST /api/v1/topics/:id/compact', () => {
     expect(mockUpsertRollingCompressionGroup).not.toHaveBeenCalled();
   });
 
+  it('2d. вопрос, на который Claude отказался отвечать, в сводку не попадает, а без других сообщений сводки нет', async () => {
+    const declined = [
+      makeMsg({ content: 'Отклонённый вопрос', id: 'msg_u2', role: 'user' }),
+      makeMsg({
+        content: 'Claude отказался',
+        id: 'msg_a2',
+        metadata: { finishReason: 'refusal' } as any,
+        role: 'assistant',
+      }),
+    ];
+    mockQueryWithWhere.mockResolvedValueOnce(declined);
+    expect((await (await postCompact('tpc_1', {})).json()).data.compacted).toBe(false);
+    expect(mockChat).not.toHaveBeenCalled();
+
+    mockQueryWithWhere.mockResolvedValueOnce([
+      makeMsg({ content: 'Обычный вопрос', id: 'msg_u1', role: 'user' }),
+      makeMsg({ content: 'Обычный ответ', id: 'msg_a1', role: 'assistant' }),
+      ...declined,
+    ]);
+    expect((await (await postCompact('tpc_1', {})).json()).data.compacted).toBe(true);
+    const prompt = JSON.stringify(mockChat.mock.calls[0][0].messages);
+    expect(prompt).toContain('Обычный вопрос');
+    expect(prompt).not.toContain('Отклонённый вопрос');
+    expect(mockUpsertRollingCompressionGroup.mock.calls[0][1]).toEqual([
+      'msg_u1',
+      'msg_a1',
+      'msg_u2',
+      'msg_a2',
+    ]);
+  });
+
   it('3. beforeMessageId сжимает строго до границы и безопасно откатывает границу перед assistant(tool_calls) → tool → assistant', async () => {
     // 3a. Обычный beforeMessageId на user-сообщении (сценарий 413)
     mockQueryWithWhere.mockResolvedValueOnce([

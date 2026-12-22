@@ -2524,6 +2524,75 @@ describe('ENG-2A: RuntimeExecutors.compress_context cache disable & LOADING_FLAT
     });
   });
 
+  it('folds a turn Claude declined without passing it to the summarizer', async () => {
+    const dbMessages = [
+      { content: 'Turn 1 question', id: 'msg-u1', role: 'user' },
+      { content: 'Turn 1 reply', id: 'msg-a1', role: 'assistant' },
+      { content: 'Declined question', id: 'msg-u2', role: 'user' },
+      {
+        content: 'Declined',
+        id: 'msg-a2',
+        metadata: { finishReason: 'refusal' },
+        model: 'claude-opus-5-6',
+        role: 'assistant',
+      },
+      { content: 'Current question', id: 'msg-u3', role: 'user' },
+    ];
+    const upsertRollingCompressionGroup = vi.fn(async () => ({
+      messageGroupId: 'grp',
+      messages: [{ content: 'Summary', id: 'grp', role: 'compressedGroup' }, dbMessages[4]],
+    }));
+    vi.mocked(MessageService).mockImplementationOnce(function () {
+      return { upsertRollingCompressionGroup } as unknown as MessageService;
+    });
+    vi.mocked(initModelRuntimeFromDB).mockResolvedValueOnce({
+      chat: vi.fn(async (_payload: ChatStreamPayload, options: any) => {
+        await options.callback.onText('Summary');
+        return new Response('');
+      }),
+    } as any);
+    const state = AgentRuntime.createInitialState({
+      messages: dbMessages as any,
+      metadata: { agentId: 'agent', topicId: 'topic' },
+      modelRuntimeConfig: {
+        compressionModel: { model: 'deepseek-flash', provider: 'deepseek' },
+        model: 'claude-opus-5-6',
+        provider: 'anthropic',
+      },
+      operationId: 'op',
+      status: 'running',
+    });
+    const ctx: any = {
+      messageModel: { create: vi.fn(), query: vi.fn(async () => dbMessages), update: vi.fn() },
+      operationId: 'op',
+      serverDB: {},
+      stepIndex: 1,
+      streamManager: { publishStreamChunk: vi.fn(), publishStreamEvent: vi.fn() },
+      toolExecutionService: { executeTool: vi.fn() },
+      userId: 'user',
+    };
+    vi.mocked(chainCompressContext).mockClear();
+    await createRuntimeExecutors(ctx).compress_context!(
+      {
+        payload: {
+          currentTokenCount: 315_000,
+          messages: state.messages,
+          parentMessageId: 'msg-u3',
+        },
+        type: 'compress_context',
+      },
+      state,
+    );
+
+    expect(vi.mocked(chainCompressContext).mock.calls[0][0]).toEqual(dbMessages.slice(0, 2));
+    expect(upsertRollingCompressionGroup).toHaveBeenCalledWith(
+      'topic',
+      ['msg-u1', 'msg-a1', 'msg-u2', 'msg-a2'],
+      expect.anything(),
+      'Summary',
+    );
+  });
+
   it('does not preserve an oversized recent turn exceeding the fresh-tail budget and keeps mid-turn compression compressing all prior turns', async () => {
     const hugeReply = 'Большой отчёт с подробными строками данных и цифрами. '.repeat(2000);
     const dbMessages = [
