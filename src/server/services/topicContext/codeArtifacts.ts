@@ -85,6 +85,8 @@ export async function readCodeArtifacts(
     const rows = await db
       .select({
         createdAt: files.createdAt,
+        // Without it a saved version looks like a copy of the attachment it was made from.
+        editedFromFileId: sql<string | null>`${files.metadata}->'textFile'->>'rootSourceFileId'`,
         fileId: files.id,
         identifier: sql<string>`coalesce(${files.metadata}->'codeArtifact'->>'identifier', ${files.metadata}->'textFile'->>'documentId')`,
         language: sql<string>`${files.metadata}->'codeArtifact'->>'language'`,
