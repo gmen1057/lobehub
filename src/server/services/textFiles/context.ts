@@ -185,3 +185,34 @@ export function compactWriterContext(messages: any[], requestId?: string): any[]
     return [{ ...message, tool_calls: calls.length ? calls : undefined }];
   });
 }
+
+/**
+ * Our estimate from a few real turns (22.12.2026), not a provider limit. A re-sent token is a cache write
+ * (1.25x input), a kept one is a cache read (0.05x) per step, i.e. 24 steps of keeping. About 6 steps follow
+ * a save, so compaction must remove 24 / 6 = 4 times more than it makes us send again.
+ */
+const MIN_REMOVED_PER_RESENT = 4;
+
+const sentChars = (messages: any[]) =>
+  messages.reduce(
+    (sum, m) => sum + JSON.stringify([m.content, m.tool_calls, m.tools, m.children]).length,
+    0,
+  );
+
+/**
+ * Provider prompt caches reuse only an identical request start, so messages that were already sent stay as
+ * they are unless compaction pays off or the context no longer fits the model window.
+ */
+export function compactSentContext(
+  messages: any[],
+  requestId: string | undefined,
+  fitsWindow: boolean,
+): any[] {
+  const compacted = compactWriterContext(messages, requestId);
+  if (!fitsWindow) return compacted;
+  const firstChange = compacted.findIndex((message, index) => message !== messages[index]);
+  if (firstChange < 0) return messages;
+  const resent = sentChars(compacted.slice(firstChange));
+  const removed = sentChars(messages.slice(firstChange)) - resent;
+  return removed >= resent * MIN_REMOVED_PER_RESENT ? compacted : messages;
+}
