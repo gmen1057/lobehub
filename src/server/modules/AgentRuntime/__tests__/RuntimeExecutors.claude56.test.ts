@@ -81,6 +81,9 @@ it.each([
       { data: 'opaque', type: 'redacted_thinking' },
     ]);
     expect(ctx.messageModel.update.mock.calls.at(-1)[1].reasoning).toEqual(message.reasoning);
+    expect(ctx.messageModel.update.mock.calls.at(-1)[1].metadata?.finishReason).toBe(
+      stopReason === 'refusal' ? 'refusal' : undefined,
+    );
     expect(ctx.toolExecutionService.executeTool).not.toHaveBeenCalled();
   },
 );
@@ -113,9 +116,83 @@ it.each(['claude-opus-5-5', 'claude-haiku-5-5', 'claude-opus-5-6'])(
       chunkType: 'text',
       content: refusalNotice,
     });
+    expect(ctx.messageModel.update.mock.calls.at(-1)[1].metadata.finishReason).toBe('refusal');
     expect(chat).toHaveBeenCalledTimes(1);
   },
 );
+
+it('sends the next question without the declined turn', async () => {
+  const state = AgentRuntime.createInitialState({
+    operationId: 'op',
+    metadata: { agentId: 'a', topicId: 't' },
+    status: 'running',
+  });
+  const chat = vi.fn(async (_payload: any, options: any) => {
+    await options.callback.onText('Ответ');
+    await options.callback.onCompletion({ stopReason: 'end_turn' });
+    return new Response('');
+  });
+  vi.mocked(initModelRuntimeFromDB).mockResolvedValue({ chat } as any);
+  const model = 'claude-opus-5-6';
+  await createRuntimeExecutors(createContext(state)).call_llm!(
+    {
+      type: 'call_llm',
+      payload: {
+        messages: [
+          { content: 'first', id: 'u1', role: 'user' },
+          { content: 'answer', id: 'a1', model, role: 'assistant' },
+          { content: 'declined question', id: 'u2', role: 'user' },
+          {
+            content: refusalNotice,
+            id: 'a2',
+            metadata: { finishReason: 'refusal' },
+            model,
+            role: 'assistant',
+          },
+          { content: 'next', id: 'u3', role: 'user' },
+        ],
+        model,
+        provider: 'anthropic',
+        tools: [],
+      },
+    } as any,
+    state,
+  );
+  expect(chat.mock.calls[0][0].messages.map((m: any) => m.content)).toEqual([
+    'first',
+    'answer',
+    'next',
+  ]);
+});
+
+it.each([
+  ['refusal', undefined],
+  ['end_turn', expect.any(String)],
+])('after %s a broken page asks for a repair: %s', async (stopReason, repair) => {
+  const state = AgentRuntime.createInitialState({
+    operationId: 'op',
+    metadata: { agentId: 'a', topicId: 't' },
+    status: 'running',
+  });
+  const page =
+    '<lobeArtifact identifier="p" type="text/html" title="P"><!DOCTYPE html><html><body><script>const a = ;</script></body></html></lobeArtifact>';
+  const chat = vi.fn(async (_payload: any, options: any) => {
+    await options.callback.onText(page);
+    await options.callback.onCompletion({ stopReason });
+    return new Response('');
+  });
+  vi.mocked(initModelRuntimeFromDB).mockResolvedValue({ chat } as any);
+  const result: any = await createRuntimeExecutors(createContext(state)).call_llm!(
+    {
+      type: 'call_llm',
+      payload: { model: 'claude-opus-5-6', provider: 'anthropic', messages: [], tools: [] },
+    } as any,
+    state,
+  );
+  expect(result.nextContext.payload.htmlArtifactSyntaxError).toEqual(repair);
+  if (stopReason === 'refusal')
+    expect(result.newState.messages.at(-1).content.trim()).toBe(refusalNotice);
+});
 
 it.each([
   ['claude-opus-5-6', true],
