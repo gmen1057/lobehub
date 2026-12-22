@@ -2200,7 +2200,7 @@ export const createRuntimeExecutors = (
                   await flushTextBuffer();
                 }
 
-                if (resolvedPayload.length > 0 && !budgetRun && !claude56) {
+                if (resolvedPayload.length > 0 && !budgetRun && provider !== 'anthropic') {
                   await streamManager.publishStreamChunk(operationId, stepIndex, {
                     chunkType: 'tools_calling',
                     toolsCalling: resolvedPayload.map((call) =>
@@ -2481,7 +2481,7 @@ export const createRuntimeExecutors = (
             content += safeNotice;
             textBuffer += safeNotice;
           }
-          if ((budgetRun || claude56) && resolvedToolCalls.length > 0) {
+          if ((budgetRun || provider === 'anthropic') && resolvedToolCalls.length > 0) {
             await streamManager.publishStreamChunk(operationId, stepIndex, {
               chunkType: 'tools_calling',
               toolsCalling: resolvedToolCalls.map((call) =>
