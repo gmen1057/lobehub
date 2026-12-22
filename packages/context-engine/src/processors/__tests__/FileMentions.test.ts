@@ -82,6 +82,49 @@ describe('attachments of one studio message', () => {
     expect(JSON.stringify(plain)).toContain('doc.pdf');
   });
 
+  it('gives the model the character card and the name of the picture, the stored text stays as typed', async () => {
+    const vera = {
+      card: 'Характер: говорит коротко. Неизменные приметы: шрам на брови.',
+      character_id: 7,
+      file_id: 'sheet',
+      look_id: 9,
+      tag: '@Вера',
+    };
+    const message = {
+      content: 'Нарисуй @Вера в кафе с @Фото1',
+      imageList: ['cafe', 'sheet'].map((id) => ({
+        alt: id,
+        id,
+        url: 'https://test.invalid/' + id,
+      })),
+      metadata: {
+        attachmentOrder: ['cafe', 'sheet'],
+        studioCharacters: [vera],
+        studioFiles: [
+          { ids: ['cafe'], tag: '@Фото1' },
+          { ids: ['sheet'], tag: '@Вера' },
+        ],
+      },
+    };
+    const parts = (await processMessage(message as unknown as UIChatMessage)) as any[];
+    expect(parts[0].text).toContain('Нарисуй @Вера в кафе с @Фото1');
+    expect(parts[0].text).toContain('@Вера\n' + vera.card);
+    expect(parts.slice(1).map((p) => p.text || p.image_url?.url.split('/').pop())).toEqual([
+      '@Фото1',
+      'cafe',
+      '@Вера',
+      'sheet',
+    ]);
+    expect(message.content).toBe('Нарисуй @Вера в кафе с @Фото1');
+    // Модель без зрения и персонаж без картинки: остаётся карточка.
+    expect(
+      await processMessage({
+        content: 'Ответь как @Вера',
+        metadata: { studioCharacters: [{ ...vera, file_id: null }] },
+      } as unknown as UIChatMessage),
+    ).toContain('говорит коротко');
+  });
+
   it('keeps plain text unchanged and identifies parsed documents separately', async () => {
     const metadata = { deepseek_documents: [{ id: 'first' }, { id: 'second' }] };
     expect(await processMessage({ content: 'a@b.com', metadata } as unknown as UIChatMessage)).toBe(

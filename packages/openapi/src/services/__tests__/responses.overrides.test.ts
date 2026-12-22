@@ -110,6 +110,16 @@ it('keeps parsed document display metadata beside replay handles', () => {
   ).toMatchObject({ deepseekDocumentIds: ['arkdoc_owned'], deepseekDocuments: deepseek_documents });
 });
 
+it('passes the character cards of this message to the run', () => {
+  const studio_characters = [
+    { card: 'Приметы: шрам', character_id: 7, file_id: 'file_1', look_id: 9, tag: '@Вера' },
+  ];
+  expect(buildExecOverrides({ ...base, studio_characters })).toMatchObject({
+    studioCharacters: studio_characters,
+  });
+  expect(buildExecOverrides(base)).not.toHaveProperty('studioCharacters');
+});
+
 describe('Studio one-page consent', () => {
   const page = {
     ...base,

@@ -67,6 +67,13 @@ export interface ExecOverrides {
   model?: string;
   paramsOverride?: Record<string, unknown>;
   provider?: string;
+  studioCharacters?: Array<{
+    card: string;
+    character_id: number;
+    file_id?: string | null;
+    look_id: number;
+    tag: string;
+  }>;
 }
 
 export const buildExecOverrides = (params: CreateResponseRequest): ExecOverrides => {
@@ -100,6 +107,7 @@ export const buildExecOverrides = (params: CreateResponseRequest): ExecOverrides
     chatConfig.deepseekSafetyCheck = params.safety_check;
   if (params.deepseek_document_ids?.length) out.deepseekDocumentIds = params.deepseek_document_ids;
   if (params.deepseek_documents?.length) out.deepseekDocuments = params.deepseek_documents;
+  if (params.studio_characters?.length) out.studioCharacters = params.studio_characters;
   if (Object.keys(chatConfig).length > 0) out.chatConfigOverride = chatConfig;
 
   const callParams: Record<string, unknown> = {};

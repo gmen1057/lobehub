@@ -396,6 +396,14 @@ interface InternalExecAgentParams extends ExecAgentParams {
    * Defaults to true. Set to false for non-streaming scenarios (e.g., bot integrations).
    */
   stream?: boolean;
+  /** arckep: персонажи человека в этом сообщении: ссылка из текста, карточка и файл с картинкой */
+  studioCharacters?: Array<{
+    card: string;
+    character_id: number;
+    file_id?: string | null;
+    look_id: number;
+    tag: string;
+  }>;
   studioCodeFileContinueId?: string;
   /** Only set by the authenticated Studio chat streaming route. */
   studioTextFilesEnabled?: boolean;
@@ -712,6 +720,7 @@ export class AiAgentService {
       existingMessageIds = [],
       deepseekDocumentIds,
       deepseekDocuments,
+      studioCharacters,
       files,
       functionTools,
       hooks,
@@ -1535,7 +1544,13 @@ export class AiAgentService {
               ids: fileIds.slice(firstPart),
               name: sourceName,
               source,
-              tag: '@' + kind + ++counts[kind],
+              // Картинка персонажа зовётся его именем и номера «@Фото» не занимает. Чат студии шлёт картинки
+              // адресом: номер исходного файла тогда известен только после разбора (`source`).
+              tag:
+                studioCharacters?.find(
+                  (item) =>
+                    item.file_id && (item.file_id === file.fileId || item.file_id === source),
+                )?.tag ?? '@' + kind + ++counts[kind],
             });
           }
         }
@@ -2261,8 +2276,12 @@ export class AiAgentService {
           content: prompt,
           files: fileIds,
           metadata:
-            attachmentRefs.length > 0 || deepseekDocumentIds?.length || workspaceDelta
+            attachmentRefs.length > 0 ||
+            deepseekDocumentIds?.length ||
+            studioCharacters?.length ||
+            workspaceDelta
               ? {
+                  ...(studioCharacters?.length ? { studioCharacters } : {}),
                   ...(attachmentRefs.length > 0 ? { attachments: attachmentRefs } : {}),
                   ...(officeFileIds.length ? { officeFileIds } : {}),
                   ...(studioFiles.length ? { studioFiles } : {}),
@@ -2311,9 +2330,11 @@ export class AiAgentService {
         attachmentRefs.length > 0 ||
         pdfLayouts.length > 0 ||
         deepseekDocumentIds?.length ||
+        studioCharacters?.length ||
         workspaceDelta ||
         (fileIds && fileIds.length > 1)
           ? {
+              ...(studioCharacters?.length ? { studioCharacters } : {}),
               ...(deepseekDocumentIds?.length
                 ? {
                     deepseek_document_ids: deepseekDocumentIds,

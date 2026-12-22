@@ -211,6 +211,19 @@ export const CreateResponseRequestSchema = z
       )
       .max(20)
       .nullish(),
+    // arckep (22.12.2026): персонажи человека в этом сообщении — карточка текстом и файл с их картинкой
+    studio_characters: z
+      .array(
+        z.object({
+          card: z.string().min(1).max(8000),
+          character_id: z.number().int(),
+          file_id: z.string().max(64).nullish(),
+          look_id: z.number().int(),
+          tag: z.string().min(2).max(140),
+        }),
+      )
+      .max(10)
+      .nullish(),
     read_url: z.boolean().nullish(),
     studioTextFilesEnabled: z.boolean().optional(),
     studioCodeFileContinueId: z.string().uuid().optional(),
