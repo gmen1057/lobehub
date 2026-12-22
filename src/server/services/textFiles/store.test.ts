@@ -16,7 +16,10 @@ import {
   users,
 } from '@/database/schemas';
 import { topicReferenceRuntime } from '@/server/services/toolExecution/serverRuntimes/topicReference';
-import { isTrustedPrivateCodeFile } from '@/server/services/topicContext/codeArtifacts';
+import {
+  isTrustedPrivateCodeFile,
+  readCodeArtifacts,
+} from '@/server/services/topicContext/codeArtifacts';
 
 import { FileUploadService } from '../../../../packages/openapi/src/services/file.service';
 import {
@@ -43,6 +46,21 @@ const storage = {
 const owner = 'owner';
 const topic = 'one';
 const store = (user = owner, id = topic) => new TextFileStore(db, user, id, storage);
+const savedText = (fileId: string) =>
+  blobs.get(`files/${owner}/code-artifacts/${topic}/${fileId}/source.txt`)!.toString('utf8');
+const attachText = async (id: string, content: string) => {
+  const url = `files/${owner}/uploads/${id}/source.py`;
+  blobs.set(url, Buffer.from(content));
+  const size = Buffer.byteLength(content);
+  await db
+    .insert(files)
+    .values({ fileType: 'text/plain', id, name: `${id}.py`, size, url, userId: owner });
+  const messageId = `msg_${id}`;
+  await db
+    .insert(messages)
+    .values({ content: 'Edit', id: messageId, role: 'user', topicId: topic, userId: owner });
+  await db.insert(messagesFiles).values({ fileId: id, messageId, userId: owner });
+};
 beforeAll(async () => {
   await db.insert(users).values([{ id: owner }, { id: 'other' }]);
   await db.insert(topics).values([
@@ -716,53 +734,67 @@ describe('TextFileStore.patch & resolveReadableSourceFile', () => {
       p2.receipt,
     ]);
 
-    // Scenario 1b: Passing an OUTDATED snapshot fileId (p1 when p2 exists) rejects with part_conflict + hint
-    await expect(
-      store().patch(
-        'op-lin-stale',
-        {
-          edits: [{ newText: '    z = 30', oldText: '    z = 3' }],
-          sourceFileId: p1.receipt.fileId,
-        },
-        { toolCallId: 'tc_lin_stale' },
-      ),
-    ).rejects.toMatchObject({
-      code: 'part_conflict',
-      detailsMessage: expect.stringContaining(`documentId="${p1.receipt.documentId}"`),
-    });
-    await expect(
-      store().patch(
-        'op-lin-stale',
-        {
-          edits: [{ newText: '    z = 30', oldText: '    z = 3' }],
-          sourceFileId: p1.receipt.fileId,
-        },
-        { toolCallId: 'tc_lin_stale_2' },
-      ),
-    ).rejects.toMatchObject({
-      code: 'part_conflict',
-      detailsMessage: expect.stringContaining(`latest fileId="${p2.receipt.fileId}"`),
+    // Scenario 1b: an OUTDATED snapshot fileId (p1 when p2 exists) continues the latest version (part 3)
+    const p3 = await store().patch(
+      'op-lin-stale',
+      {
+        edits: [{ newText: '    z = 30', oldText: '    z = 3' }],
+        sourceFileId: p1.receipt.fileId,
+      },
+      { toolCallId: 'tc_lin_stale' },
+    );
+    expect(p3).toMatchObject({
+      movedToLatest: true,
+      receipt: { documentId: p1.receipt.documentId, part: 3, status: 'ready' },
     });
 
-    // Scenario 2: Re-patching the original attachment sourceFileId on a new step/turn with a new toolCallId
-    // rejects with part_conflict pointing to existing documentId + latest fileId (never loses edits or duplicates cards!)
+    // Scenario 2: the original attachment patched again on a new turn also continues the latest version (part 4)
+    const again = {
+      edits: [{ newText: 'Sub RunAll()', oldText: 'Sub Run()' }],
+      sourceFileId: srcId,
+    };
+    const p4 = await store().patch('op-lin-3', again, { toolCallId: 'tc_lin_dup_source' });
+    expect(p4).toMatchObject({
+      movedToLatest: true,
+      receipt: { documentId: p1.receipt.documentId, part: 4, status: 'ready' },
+    });
+    expect(p4.diffSummary).toContain('Earlier edits are kept');
+    expect(savedText(p4.receipt.fileId)).toBe(
+      'Sub RunAll()\n    x = 10\n    y = 20\n    z = 30\nEnd Sub\n',
+    );
+    // The previous version stays intact, and a retry of the same call adds no version.
+    expect(savedText(p3.receipt.fileId)).toContain('Sub Run()\n');
+    const retried = await store().patch('op-lin-3', again, { toolCallId: 'tc_lin_dup_source' });
+    expect(retried).toMatchObject({ receipt: p4.receipt, replayed: true });
+
+    // Scenario 2a: `x = 1` still occurs once, but inside `x = 10`: refuse instead of writing `x = 50`
+    storage.uploadBuffer.mockClear();
     await expect(
       store().patch(
-        'op-lin-3',
-        {
-          edits: [{ newText: '    z = 30', oldText: '    z = 3' }],
-          sourceFileId: srcId,
-        },
-        { toolCallId: 'tc_lin_dup_source' },
+        'op-lin-changed',
+        { edits: [{ newText: '    x = 5', oldText: '    x = 1' }], sourceFileId: srcId },
+        { toolCallId: 'tc_lin_changed' },
       ),
     ).rejects.toMatchObject({
       code: 'part_conflict',
       detailsMessage: expect.stringMatching(
         new RegExp(
-          `documentId="${p1.receipt.documentId}"[\\s\\S]*latest fileId="${p2.receipt.fileId}"`,
+          `documentId="${p1.receipt.documentId}"[\\s\\S]*latest fileId="${p4.receipt.fileId}"`,
         ),
       ),
+      diagnostics: [{ code: 'not_found', index: 0 }],
     });
+    expect(storage.uploadBuffer).not.toHaveBeenCalled();
+
+    // The link "attachment -> latest version" is visible only to this owner in this topic
+    const link = { ...p4.receipt, sourceFileId: srcId };
+    expect(await store().listEditedSources()).toContainEqual(link);
+    expect(await store('other', topic).listEditedSources()).toEqual([]);
+    expect(await store(owner, 'two').listEditedSources()).toEqual([]);
+    const { content } = await readCodeArtifacts(db, owner, { topicId: topic });
+    expect(JSON.parse(content).versions).toContainEqual(
+      expect.objectContaining({ editedFromFileId: srcId, fileId: p4.receipt.fileId }),
+    );
 
     // Scenario 3: Confusing snapshot fileId with documentId returns not_found with exact documentId hint
     await expect(
@@ -816,4 +848,90 @@ describe('TextFileStore.patch & resolveReadableSourceFile', () => {
     expect(rejected.reason).toMatchObject({ code: 'part_conflict' });
     expect((await store().list()).filter((r) => r.fileName === 'Race.bas')).toHaveLength(1);
   });
+
+  // Sizes and places of a real rejected call (#bug-265), texts are made up:
+  // [line in the source, lines in oldText, lines in newText]
+  const REJECTED_CALL = [
+    [2, 3, 25],
+    [26, 4, 5],
+    [1227, 1, 4],
+    [1238, 4, 7],
+    [1262, 3, 8],
+    [1277, 1, 1],
+    [1292, 2, 14],
+    [1402, 1, 2],
+    [1414, 2, 10],
+    [1436, 3, 7],
+    [1455, 2, 12],
+    [1467, 2, 2],
+    [1471, 1, 1],
+    [1478, 1, 1],
+    [1487, 2, 4],
+    [1492, 1, 1],
+    [1500, 1, 1],
+    [1507, 1, 2],
+    [1540, 1, 1],
+    [2314, 1, 3],
+    [2428, 2, 131],
+    [2430, 2, 3],
+    [2482, 2, 19],
+    [2517, 4, 15],
+    [2539, 1, 3],
+    [2564, 1, 3],
+  ];
+
+  it('rejects the whole batch and names the places changed by an earlier edit', async () => {
+    const sourceFileId = 'file_rejected_call';
+    const lines = Array.from({ length: 2580 }, (_, i) => `row_${i + 1} = "text ${i + 1}"`);
+    await attachText(sourceFileId, lines.join('\n') + '\n');
+    const earlier = await store().patch(
+      'op-earlier',
+      {
+        edits: [2, 2430].map((line) => ({ newText: `new_${line} = 1`, oldText: lines[line - 1] })),
+        sourceFileId,
+      },
+      { toolCallId: 'tc_earlier' },
+    );
+
+    storage.uploadBuffer.mockClear();
+    const edits = REJECTED_CALL.map(([line, oldLines, newLines], index) => ({
+      newText: Array.from({ length: newLines }, (_, i) => `edit_${index}_${i} = 1`).join('\n'),
+      oldText: lines.slice(line - 1, line - 1 + oldLines).join('\n'),
+    }));
+    await expect(
+      store().patch('op-resent', { edits, sourceFileId }, { toolCallId: 'tc_resent' }),
+    ).rejects.toMatchObject({
+      code: 'part_conflict',
+      detailsMessage: expect.stringContaining('2 of 26 edits do not fit'),
+      diagnostics: [{ index: 0 }, { index: 21 }],
+    });
+    expect(storage.uploadBuffer).not.toHaveBeenCalled();
+    expect(await store().list()).toContainEqual(earlier.receipt);
+  });
+
+  it.each([
+    ['source', 'a = 1\nmark\nmark\n', { newText: 'a = 1\nchanged\n', oldText: 'a = 1\nmark\n' }, 3],
+    ['latest', 'a = 1\nmark\n', { newText: 'a = 1\nmark', oldText: 'a = 1' }, 2],
+  ])(
+    'refuses to guess when a fragment repeats in the %s version',
+    async (version, content, earlier, startLine) => {
+      const sourceFileId = `file_repeats_${version}`;
+      await attachText(sourceFileId, content);
+      await store().patch(
+        'op-1',
+        { edits: [earlier], sourceFileId },
+        { toolCallId: `tc_1_${version}` },
+      );
+      await expect(
+        store().patch(
+          'op-2',
+          { edits: [{ newText: 'new', oldText: 'mark', startLine }], sourceFileId },
+          { toolCallId: `tc_2_${version}` },
+        ),
+      ).rejects.toMatchObject({
+        code: 'part_conflict',
+        diagnostics: [{ code: 'ambiguous_match', index: 0 }],
+      });
+    },
+  );
 });

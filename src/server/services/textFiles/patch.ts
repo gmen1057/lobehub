@@ -1089,3 +1089,53 @@ export function applyAtomicPatch(
     ok: true,
   };
 }
+
+/** Finds a fragment and the full lines it sits on; `lines` is set only for a single match. */
+const locateFragment = (text: string, fragment: string): { count: 0 | 1 | 2; lines?: string } => {
+  const start = text.indexOf(fragment);
+  if (start < 0) return { count: 0 };
+  if (text.lastIndexOf(fragment) !== start) return { count: 2 };
+  const lineStart = start === 0 ? 0 : text.lastIndexOf('\n', start - 1) + 1;
+  // A fragment that ends with a line break already covers its last line.
+  const lineEnd = text.indexOf('\n', start + fragment.length - 1);
+  return { count: 1, lines: text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd) };
+};
+
+/**
+ * Applies edits written against an older text (`base`) to the `latest` version of the same file.
+ * The batch moves only when every fragment has one possible place: exactly one exact match in
+ * `latest`, at most one in `base`, and the same full lines around it in both. Without the last
+ * check `x = 1` would still match inside `x = 10`. Line numbers of the older text are ignored.
+ */
+export function applyPatchToLatest(
+  base: string,
+  latest: string,
+  edits: PatchEdit[],
+  options: ApplyAtomicPatchOptions = {},
+): ApplyAtomicPatchResult {
+  const baseText = normalizeNewlines(base);
+  const latestText = normalizeNewlines(latest);
+
+  const diagnostics = edits.flatMap((edit, index): PatchEditDiagnostic[] => {
+    const fragment = normalizeNewlines(edit.oldText);
+    const before = locateFragment(baseText, fragment);
+    const now = locateFragment(latestText, fragment);
+    if (now.count === 0 || (now.count === 1 && before.count === 1 && now.lines !== before.lines)) {
+      const message = 'oldText does not match the latest version: these lines differ there.';
+      return [{ code: 'not_found', index, message, ok: false }];
+    }
+    if (now.count > 1 || before.count > 1) {
+      const message = 'oldText has more than one possible place. Add more surrounding context.';
+      return [{ code: 'ambiguous_match', index, message, ok: false }];
+    }
+    return [];
+  });
+  if (diagnostics.length > 0) {
+    const failures = diagnostics.map(({ index, message }) => `edit[${index}]: ${message}`);
+    const error = `${diagnostics.length} of ${edits.length} edits do not fit:\n${failures.join('\n')}`;
+    return { code: 'patch_failed', diagnostics, error, ok: false };
+  }
+
+  const movedEdits = edits.map(({ newText, oldText }) => ({ newText, oldText }));
+  return applyAtomicPatch(latest, movedEdits, options);
+}

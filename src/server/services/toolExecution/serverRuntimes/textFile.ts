@@ -47,6 +47,7 @@ export const textFileRuntime: ServerRuntimeRegistration = {
           appliedEdits: result.appliedEdits,
           documentId: result.receipt.documentId,
           lastPart: result.receipt.part,
+          movedToLatest: result.movedToLatest ?? false,
           replayed: result.replayed ?? false,
           stage: result.receipt.status,
         });
