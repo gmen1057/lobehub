@@ -1011,4 +1011,60 @@ describe('ToolNameResolver', () => {
       expect(diag.repairedNames).not.toHaveProperty('call_exact_long_hashed');
     });
   });
+
+  // #bug-281: a free OpenRouter model sent complete tool arguments as {"arguments": "<JSON string>"}
+  describe('arguments envelope', () => {
+    const inner = '{"title": "Пример \\"в кавычках\\"", "content": "<p>\\n</p>"}';
+    const envelope = JSON.stringify({ arguments: inner });
+    const longApiName = 'save-document-with-a-name-that-does-not-fit-into-the-limit';
+    const known = { properties: { content: {}, title: {} }, type: 'object' };
+
+    const resolveCall = (args: string, parameters: any, name?: string, apiName = 'save') => {
+      const toolCall = {
+        function: { arguments: args, name: name ?? resolver.generate('docs', apiName, 'mcp') },
+        id: 'call_1',
+        type: 'function' as const,
+      };
+      const diag = resolver.resolveWithDiagnostics([toolCall], {
+        docs: {
+          api: [{ description: '', name: apiName, parameters }],
+          identifier: 'docs',
+          meta: {},
+          type: 'mcp' as const,
+        },
+      });
+      expect(diag.resolved).toHaveLength(1);
+      return {
+        apiName: diag.resolved[0].apiName,
+        payload: diag.resolved[0].arguments,
+        repaired: diag.repairedArguments.get(toolCall),
+      };
+    };
+
+    it.each([
+      ['a standard name', undefined, 'save'],
+      ['a repaired separator', 'docs.save', 'save'],
+      ['an MD5-hashed name', undefined, longApiName],
+    ])('should unwrap the inner JSON byte for byte for %s', (_, name, apiName) => {
+      expect(resolveCall(envelope, known, name, apiName)).toEqual({
+        apiName,
+        payload: inner,
+        repaired: inner,
+      });
+    });
+
+    it.each([
+      ['the schema declares arguments', envelope, { properties: { arguments: {} } }],
+      ['the schema is unknown', envelope, undefined],
+      ['the schema has no properties', envelope, { properties: {}, type: 'object' }],
+      ['the stream is not complete yet', envelope.slice(0, -2), known],
+      ['the inner JSON is not an object', '{"arguments":"[1]"}', known],
+    ])('should keep the arguments when %s', (_, args, parameters) => {
+      expect(resolveCall(args, parameters)).toEqual({
+        apiName: 'save',
+        payload: args,
+        repaired: undefined,
+      });
+    });
+  });
 });

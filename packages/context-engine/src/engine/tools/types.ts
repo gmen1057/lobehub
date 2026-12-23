@@ -198,6 +198,8 @@ export interface ResolveToolCallsOptions {
 }
 
 export interface ToolResolveDiagnostics {
+  /** Unwrapped arguments by the call itself: parallel calls can share an id. */
+  repairedArguments: Map<MessageToolCall, string>;
   repairedNames: Record<string, string>;
   resolved: ChatToolPayload[];
   unresolved: UnresolvedToolCall[];

@@ -2206,13 +2206,15 @@ export const createRuntimeExecutors = (
                 });
 
                 const repairedRaw = raw.map((tc) => {
-                  const repaired = diagnostics.repairedNames[tc.id];
-                  if (repaired && tc.function) {
+                  const name = diagnostics.repairedNames[tc.id];
+                  const args = diagnostics.repairedArguments.get(tc);
+                  if ((name || args) && tc.function) {
                     return {
                       ...tc,
                       function: {
                         ...tc.function,
-                        name: repaired,
+                        ...(name && { name }),
+                        ...(args && { arguments: args }),
                       },
                     };
                   }
