@@ -2,6 +2,7 @@ import { Md5 } from 'ts-md5';
 
 import type { ChatToolPayload, MessageToolCall } from '@/types/index';
 
+import { unwrapArgumentsEnvelope } from './ToolArgumentsRepairer';
 import type {
   LobeChatPluginApi,
   LobeToolManifest,
@@ -93,9 +94,26 @@ export class ToolNameResolver {
     );
     const enforceActiveManifests = Boolean(options?.enforceActiveManifests);
 
+    const pendingArgumentIndices = new Set<number>();
+    const repairedArguments = new Map<MessageToolCall, string>();
     const repairedNames: Record<string, string> = {};
     const resolved: ChatToolPayload[] = [];
     const unresolved: UnresolvedToolCall[] = [];
+
+    const addResolved = (
+      toolCall: MessageToolCall,
+      payload: ChatToolPayload,
+      api?: LobeChatPluginApi,
+    ) => {
+      const unwrapped = unwrapArgumentsEnvelope(payload.arguments, api?.parameters);
+      if (unwrapped === undefined) {
+        pendingArgumentIndices.add(resolved.length);
+      } else if (unwrapped !== payload.arguments) {
+        payload.arguments = unwrapped;
+        repairedArguments.set(toolCall, unwrapped);
+      }
+      resolved.push(payload);
+    };
 
     for (const toolCall of toolCalls) {
       const rawName = typeof toolCall?.function?.name === 'string' ? toolCall.function.name : '';
@@ -178,7 +196,11 @@ export class ToolNameResolver {
           repairedNames[toolCall.id] = canonicalName;
         }
 
-        resolved.push(payload);
+        addResolved(
+          toolCall,
+          payload,
+          manifests[identifier]?.api?.find((item) => item.name === payload.apiName),
+        );
         continue;
       }
 
@@ -192,17 +214,23 @@ export class ToolNameResolver {
 
       const { api, identifier, resolvedType } = repairResult.candidate;
       repairedNames[toolCall.id] = this.generate(identifier, api.name, resolvedType);
-      resolved.push({
-        apiName: api.name,
-        arguments: toolCall.function.arguments,
-        id: toolCall.id,
-        identifier,
-        thoughtSignature: toolCall.thoughtSignature,
-        type: resolvedType as any,
-      });
+      addResolved(
+        toolCall,
+        {
+          apiName: api.name,
+          arguments: toolCall.function.arguments,
+          id: toolCall.id,
+          identifier,
+          thoughtSignature: toolCall.thoughtSignature,
+          type: resolvedType as any,
+        },
+        api,
+      );
     }
 
     return {
+      pendingArgumentIndices,
+      repairedArguments,
       repairedNames,
       resolved,
       unresolved,
