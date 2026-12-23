@@ -12,13 +12,19 @@ interface HttpRequestTrackEntry {
 
 interface ResponseExecutionTrackEntry {
   cancelled: boolean;
+  /** «Стоп» пришёл, пока ход ещё готовился: операции не было, строки сообщений могли быть не записаны. */
+  cancelledInPreparation: boolean;
   id: number;
   isResumeFlow: boolean;
   operationId?: string;
+  settled: Promise<void>;
   startedAt: number;
   topicId?: string;
   userId: string;
 }
+
+/** Сколько новый ход ждёт отменённую подготовку той же темы (на бою подготовка длилась до 8,4 с). */
+export const CANCELLED_PREPARATION_WAIT_MS = 10_000;
 
 interface EngineSlotActivityState {
   als: AsyncLocalStorage<HttpRequestTrackEntry>;
@@ -99,7 +105,15 @@ export const engineSlotHttpActivityMiddleware = async (c: Context, next: Next) =
 
 export interface ResponseExecutionTracker {
   finish: () => void;
+  /** «Стоп» пришёл в этот ход (в том числе до появления операции). */
+  isCancelled: () => boolean;
   setOperation: (operationId?: string | null, topicId?: string | null) => void;
+  /**
+   * #bug-274: дождаться, пока более ранние отменённые подготовки этой темы допишут свои строки, иначе
+   * они лягут в переписку после строк нового хода. `undefined` — ждать нечего. По истечении
+   * `timeoutMs` ход продолжается: порядок строк менее важен, чем ответ на новое сообщение.
+   */
+  waitForCancelledPreparations: (timeoutMs?: number) => Promise<void> | undefined;
 }
 
 /**
@@ -113,10 +127,16 @@ export const beginResponseExecution = (params: {
 }): ResponseExecutionTracker => {
   const state = getState();
   const id = ++state.seq;
+  let settle!: () => void;
+  const settled = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
   const entry: ResponseExecutionTrackEntry = {
     cancelled: false,
+    cancelledInPreparation: false,
     id,
     isResumeFlow: Boolean(params.isResumeFlow),
+    settled,
     startedAt: Date.now(),
     topicId: params.initialTopicId || undefined,
     userId: params.userId,
@@ -134,11 +154,34 @@ export const beginResponseExecution = (params: {
       if (finished) return;
       finished = true;
       state.responseExecutions.delete(id);
+      settle();
     },
+    isCancelled: () => entry.cancelled,
     setOperation: (operationId?: string | null, topicId?: string | null) => {
       if (finished) return;
       if (operationId) entry.operationId = operationId;
       if (topicId) entry.topicId = topicId;
+    },
+    waitForCancelledPreparations: (timeoutMs = CANCELLED_PREPARATION_WAIT_MS) => {
+      // Только более ранние ходы: два ждущих хода не могут ждать друг друга.
+      const pending = [...state.responseExecutions.values()]
+        .filter(
+          (other) =>
+            other.id < id &&
+            other.cancelledInPreparation &&
+            other.userId === entry.userId &&
+            other.topicId === entry.topicId,
+        )
+        .map((other) => other.settled);
+      if (!entry.topicId || pending.length === 0) return undefined;
+
+      return new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, timeoutMs);
+        void Promise.all(pending).then(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
     },
   };
 };
@@ -150,6 +193,7 @@ export const markResponseExecutionCancelled = (userId: string, topicId: string):
   for (const entry of state.responseExecutions.values()) {
     if (entry.userId === userId && entry.topicId === topicId && !entry.cancelled) {
       entry.cancelled = true;
+      entry.cancelledInPreparation = !entry.operationId;
       count += 1;
     }
   }

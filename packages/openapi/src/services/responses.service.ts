@@ -5,6 +5,7 @@ import { HTTPException } from 'hono/http-exception';
 
 import { FileModel } from '@/database/models/file';
 import { messages } from '@/database/schemas';
+import { closeInterruptedPlaceholder } from '@/server/modules/AgentRuntime/closeInterruptedPlaceholder';
 import {
   STUDIO_CHAT_HOURLY_LIMIT,
   studioChatHourlyLimitError,
@@ -140,6 +141,16 @@ const knownModelError = (state?: AgentState): ResponseError | undefined => {
   if (isProviderFailureCode(code)) return providerModelFailure(code);
 };
 
+const userCancelledState = (): AgentState =>
+  ({
+    interruption: {
+      canResume: false,
+      interruptedAt: new Date().toISOString(),
+      reason: 'user_cancelled',
+    },
+    status: 'interrupted',
+  }) as unknown as AgentState;
+
 const notFound = (message: string): Error => {
   const error = new Error(message);
   error.name = 'NotFoundError';
@@ -212,6 +223,10 @@ export class ResponsesService extends BaseService {
    * arckep (chat-next-redesign, E2): остановить ответ. Id ответа кодирует тему, у темы может
    * быть незавершённая операция — она помечается прерванной, активный LLM-поток обрывается по
    * AbortSignal, а тема сразу снимается с блокировки новых сообщений.
+   *
+   * #bug-274: пока ход готовится (перенос вложений, список инструментов), операции ещё нет. Поэтому
+   * отметка ставится и на запись хода, её проверяет `createStreamingResponse` до вызова модели. Ходы и
+   * операция выбираются до первого `await`: запоздалый «Стоп» не должен задеть следующий ход темы.
    */
   async cancelResponse(responseId: string): Promise<{ cancelled: number; id: string }> {
     const topicId = this.extractTopicIdFromResponseId(responseId);
@@ -220,22 +235,30 @@ export class ResponsesService extends BaseService {
       queueService: null,
       streamEventManager: responsesStreamHub,
     });
-    const interrupted = await agentRuntimeService.interruptTopicOperations(topicId);
     const localOp = responsesStreamHub.findByTopic(this.userId, topicId);
+    const cancelledExecutions = markResponseExecutionCancelled(this.userId, topicId);
+    const interrupted = await agentRuntimeService.interruptTopicOperations(topicId);
     const localCancelled =
       localOp && !localOp.done ? responsesStreamHub.requestCancel(localOp.operationId) : false;
-    if (interrupted > 0 || localCancelled || localOp?.cancelRequested) {
-      markResponseExecutionCancelled(this.userId, topicId);
-    }
-    const cancelled = interrupted > 0 ? interrupted : localCancelled ? 1 : 0;
+    const cancelled = interrupted > 0 ? interrupted : localCancelled || cancelledExecutions ? 1 : 0;
     this.log('info', 'Response cancel requested', {
       cancelled,
+      cancelledExecutions,
       interrupted,
       localCancelled,
       responseId,
       topicId,
     });
     return { cancelled, id: responseId };
+  }
+
+  /**
+   * #bug-274: ход остановлен человеком до первого слова — его пустая заготовка ответа закрывается как
+   * остановленная, а не ждёт сборщика сирот. Условный UPDATE: начатый ответ не меняется.
+   */
+  private async closeStoppedPlaceholder(state: AgentState, assistantMessageId?: string) {
+    if (state.status !== 'interrupted' || state.interruption?.reason !== 'user_cancelled') return;
+    await closeInterruptedPlaceholder({ assistantMessageId, db: this.db, userId: this.userId });
   }
 
   /**
@@ -733,6 +756,9 @@ export class ResponsesService extends BaseService {
     let backgroundExecutionStarted = false;
 
     try {
+      const cancelledPreparations = execTracker.waitForCancelledPreparations();
+      if (cancelledPreparations) await cancelledPreparations;
+
       if (previousTopicId && !responsesStreamHub.hasTopic(previousTopicId, { activeOnly: true })) {
         try {
           await new AgentRuntimeService(this.db, this.userId, {
@@ -835,15 +861,27 @@ export class ResponsesService extends BaseService {
         status: 'in_progress',
       });
 
+      // #bug-274: «Стоп» пришёл во время подготовки — модель не вызываем.
+      const stopBeforeStart = async (): Promise<AgentState> => {
+        responsesStreamHub.requestCancel(operationId);
+        await agentRuntimeService.interruptOperation(operationId);
+        return userCancelledState();
+      };
+
       backgroundExecutionStarted = true;
-      void agentRuntimeService
-        .executeSync(operationId)
+      // Между проверкой отметки и запуском нет `await`: более поздний «Стоп» уже найдёт операцию в реестре.
+      const execution = execTracker.isCancelled()
+        ? stopBeforeStart()
+        : agentRuntimeService.executeSync(operationId);
+      void execution
         .then(
           async (state) => {
             let effectiveState = state;
             if (responsesStreamHub.isShuttingDown()) {
               const overrideState = await finalizeOnServerShutdown('SIGTERM', op, state);
               if (overrideState) effectiveState = overrideState;
+            } else {
+              await this.closeStoppedPlaceholder(state, execResult.assistantMessageId);
             }
             responsesStreamHub.markDone(operationId, effectiveState);
           },
@@ -854,18 +892,13 @@ export class ResponsesService extends BaseService {
               this.log('error', 'Streaming execution failed', { error: err, responseId });
             }
             let effectiveState: AgentState = wasCancelled
-              ? ({
-                  interruption: {
-                    canResume: false,
-                    interruptedAt: new Date().toISOString(),
-                    reason: 'user_cancelled',
-                  },
-                  status: 'interrupted',
-                } as unknown as AgentState)
+              ? userCancelledState()
               : ({ status: 'error' } as AgentState);
             if (responsesStreamHub.isShuttingDown()) {
               const overrideState = await finalizeOnServerShutdown('SIGTERM', op, effectiveState);
               if (overrideState) effectiveState = overrideState;
+            } else {
+              await this.closeStoppedPlaceholder(effectiveState, execResult.assistantMessageId);
             }
             responsesStreamHub.markDone(operationId, effectiveState);
           },

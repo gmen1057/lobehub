@@ -8,6 +8,7 @@ import {
 
 import {
   beginResponseExecution,
+  CANCELLED_PREPARATION_WAIT_MS,
   hasInFlightResponseTopic,
   resetEngineSlotActivityForTests,
 } from '../engineSlotActivity';
@@ -157,5 +158,69 @@ describe('ResponsesService.cancelResponse (arckep: кнопка «стоп»)', 
       unregister();
     }
     expect(hasLocalOperationAbortController(opId)).toBe(false);
+  });
+
+  // #bug-274: 21 и 22.12.2026 «Стоп» пришёл во время подготовки хода и вернул cancelled: 0.
+  it('«Стоп» до появления операции отменяет готовящийся ход и не задевает следующий', async () => {
+    mockInterruptTopic.mockResolvedValue(0);
+    const preparing = beginResponseExecution({ initialTopicId: 'tpc_prep', userId: 'user-1' });
+
+    expect(await service.cancelResponse('tpc_prep')).toEqual({ cancelled: 1, id: 'tpc_prep' });
+    expect(preparing.isCancelled()).toBe(true);
+    expect(await service.cancelResponse('tpc_prep')).toEqual({ cancelled: 0, id: 'tpc_prep' });
+
+    const next = beginResponseExecution({ initialTopicId: 'tpc_prep', userId: 'user-1' });
+    expect(next.isCancelled()).toBe(false);
+  });
+
+  it('запоздалый «Стоп» не отменяет ход, начатый, пока он обрабатывался', async () => {
+    const stopped = beginResponseExecution({ initialTopicId: 'tpc_late', userId: 'user-1' });
+    let next!: ReturnType<typeof beginResponseExecution>;
+    mockInterruptTopic.mockImplementation(async () => {
+      next = beginResponseExecution({ initialTopicId: 'tpc_late', userId: 'user-1' });
+      next.setOperation('op_next', 'tpc_late');
+      responsesStreamHub.register({
+        operationId: 'op_next',
+        params: { input: 'следующее сообщение', model: 'agt_1', stream: true } as any,
+        responseId: 'tpc_late',
+        topicId: 'tpc_late',
+        userId: 'user-1',
+      });
+      return 0;
+    });
+
+    await service.cancelResponse('tpc_late');
+
+    expect(stopped.isCancelled()).toBe(true);
+    expect(next.isCancelled()).toBe(false);
+    expect(responsesStreamHub.get('op_next')?.cancelRequested).toBe(false);
+  });
+
+  it('новый ход ждёт только отменённую подготовку своей темы и не дольше предела', async () => {
+    vi.useFakeTimers();
+    try {
+      mockInterruptTopic.mockResolvedValue(0);
+      const begin = (topic: string) =>
+        beginResponseExecution({ initialTopicId: topic, userId: 'user-1' });
+
+      begin('tpc_wait');
+      expect(begin('tpc_wait').waitForCancelledPreparations()).toBeUndefined();
+
+      await service.cancelResponse('tpc_wait');
+      expect(begin('tpc_other').waitForCancelledPreparations()).toBeUndefined();
+
+      let released = false;
+      const waiting = begin('tpc_wait').waitForCancelledPreparations();
+      expect(waiting).toBeInstanceOf(Promise);
+      void waiting!.then(() => {
+        released = true;
+      });
+      await vi.advanceTimersByTimeAsync(CANCELLED_PREPARATION_WAIT_MS - 1);
+      expect(released).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(released).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
