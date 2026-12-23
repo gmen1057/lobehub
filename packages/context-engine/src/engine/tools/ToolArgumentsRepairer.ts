@@ -36,12 +36,18 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
  * Unwrap complete tool arguments that a model sent as `{"arguments": "<JSON object string>"}`.
  *
  * Only for a known schema without its own `arguments` field. Returns the inner string byte for
- * byte, or `raw` as is. Call it before any permission check, so that the check, the execution and
- * the history all see the same arguments.
+ * byte, or `raw` as is. An undecided prefix returns undefined: keep it in the payload but don't
+ * publish it to an append-only stream until we know which string to send.
  */
-export const unwrapArgumentsEnvelope = (raw: string, schema?: ToolParameterSchema): string => {
-  // Runs on every stream chunk: do not parse ordinary long arguments.
-  if (typeof raw !== 'string' || !/^\s*\{\s*"arguments"\s*:/.test(raw)) return raw;
+export const unwrapArgumentsEnvelope = (
+  raw: string,
+  schema?: ToolParameterSchema,
+): string | undefined => {
+  if (typeof raw !== 'string' || !raw) return raw;
+  const start = raw.trimStart();
+  if (start && !start.startsWith('{')) return raw;
+  const firstKey = start.slice(1).trimStart();
+  if (!'"arguments"'.startsWith(firstKey) && !firstKey.startsWith('"arguments"')) return raw;
 
   const properties = schema?.properties;
   if (
@@ -51,13 +57,15 @@ export const unwrapArgumentsEnvelope = (raw: string, schema?: ToolParameterSchem
   )
     return raw;
 
+  // Avoid parsing the growing document on each delta. A closing brace may still be inside it.
+  if (!raw.trimEnd().endsWith('}')) return;
   try {
     const outer = JSON.parse(raw);
     if (Object.keys(outer).length !== 1 || typeof outer.arguments !== 'string') return raw;
     return isPlainObject(JSON.parse(outer.arguments)) ? outer.arguments : raw;
   } catch {
-    // The stream is not complete yet, or the inner text is not JSON.
-    return raw;
+    // An unfinished envelope (or invalid JSON) is forwarded as-is at the end of the stream.
+    return;
   }
 };
 

@@ -94,6 +94,7 @@ export class ToolNameResolver {
     );
     const enforceActiveManifests = Boolean(options?.enforceActiveManifests);
 
+    const pendingArgumentIndices = new Set<number>();
     const repairedArguments = new Map<MessageToolCall, string>();
     const repairedNames: Record<string, string> = {};
     const resolved: ChatToolPayload[] = [];
@@ -105,7 +106,9 @@ export class ToolNameResolver {
       api?: LobeChatPluginApi,
     ) => {
       const unwrapped = unwrapArgumentsEnvelope(payload.arguments, api?.parameters);
-      if (unwrapped !== payload.arguments) {
+      if (unwrapped === undefined) {
+        pendingArgumentIndices.add(resolved.length);
+      } else if (unwrapped !== payload.arguments) {
         payload.arguments = unwrapped;
         repairedArguments.set(toolCall, unwrapped);
       }
@@ -226,6 +229,7 @@ export class ToolNameResolver {
     }
 
     return {
+      pendingArgumentIndices,
       repairedArguments,
       repairedNames,
       resolved,

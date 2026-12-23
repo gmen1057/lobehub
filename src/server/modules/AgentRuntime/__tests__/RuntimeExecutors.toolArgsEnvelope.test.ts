@@ -162,10 +162,22 @@ describe('RuntimeExecutors — tool arguments envelope (#bug-281)', () => {
 
   const persistedTools = () => messageModel.update.mock.calls.at(-1)[1].tools;
   const wireToolCalls = (state: AgentState) => state.messages.at(-1)!.tool_calls;
+  const streamedArguments = (): string[] =>
+    vi
+      .mocked(ctx.streamManager.publishStreamChunk)
+      .mock.calls.flatMap(([, , chunk]) =>
+        chunk.chunkType === 'tools_calling'
+          ? (chunk.toolsCalling ?? []).map((t) => t.arguments)
+          : [],
+      );
 
   it.each(envelopes)('saves a complete $name document on the first call', async (envelope) => {
     const inner: string = JSON.parse(envelope.arguments).arguments;
-    const pieces = envelope.arguments.match(/[\S\s]{1,500}/g)!;
+    // The first delta may end in the middle of the key, before we know it is an envelope.
+    const pieces = [
+      envelope.arguments.slice(0, 5),
+      ...envelope.arguments.slice(5).match(/[\S\s]{1,500}/g)!,
+    ];
 
     const { executors, result } = await callLLM(
       pieces.map((piece, i) => [
@@ -200,6 +212,24 @@ describe('RuntimeExecutors — tool arguments envelope (#bug-281)', () => {
       .map(([message]: any) => message)
       .find((message: any) => message.role === 'tool');
     expect(toolMessage.plugin.arguments).toBe(inner);
+
+    // Responses streams only append deltas. A prefix of the envelope cannot be retracted.
+    const snapshots = streamedArguments();
+    expect(snapshots.every((args) => inner.startsWith(args))).toBe(true);
+    expect(snapshots.at(-1)).toBe(inner);
+  });
+
+  it.each([
+    ['another field rules out an envelope', ',"title":"Example"}'],
+    ['the stream stops before the closing brace', ' '],
+  ])('flushes the original arguments when %s', async (_, tail) => {
+    const prefix = '{"arguments":"{}"';
+    await callLLM([
+      [{ function: { arguments: prefix, name: TOOL_NAME }, id: 'call_1', index: 0 }],
+      [{ function: { arguments: tail }, index: 0 }],
+    ]);
+    expect(streamedArguments().at(-1)).toBe(prefix + tail);
+    expect(persistedTools()).toMatchObject([{ arguments: prefix + tail }]);
   });
 
   // openai.ts gives a parallel call without an id the id of the first one, and parseToolCalls

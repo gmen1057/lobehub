@@ -198,6 +198,8 @@ export interface ResolveToolCallsOptions {
 }
 
 export interface ToolResolveDiagnostics {
+  /** Positions in resolved whose arguments may still be an incomplete envelope. */
+  pendingArgumentIndices: Set<number>;
   /** Unwrapped arguments by the call itself: parallel calls can share an id. */
   repairedArguments: Map<MessageToolCall, string>;
   repairedNames: Record<string, string>;

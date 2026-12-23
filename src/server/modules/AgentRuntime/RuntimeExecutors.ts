@@ -1910,6 +1910,7 @@ export const createRuntimeExecutors = (
         let rawContent = '';
         let toolsCalling: ChatToolPayload[] = [];
         let tool_calls: MessageToolCall[] = [];
+        let hasPendingArguments = false;
         let resolvedToolCalls: ChatToolPayload[] = [];
         let unresolvedToolCalls: UnresolvedToolCallItem[] = [];
         let thinkingContent = '';
@@ -2237,11 +2238,17 @@ export const createRuntimeExecutors = (
                 }
 
                 if (resolvedPayload.length > 0 && !budgetRun && provider !== 'anthropic') {
+                  // Responses emits append-only deltas. Show the tool immediately, but don't
+                  // send an envelope prefix that a later chunk would have to retract.
+                  const { pendingArgumentIndices } = diagnostics;
+                  hasPendingArguments = pendingArgumentIndices.size > 0;
                   await streamManager.publishStreamChunk(operationId, stepIndex, {
                     chunkType: 'tools_calling',
-                    toolsCalling: resolvedPayload.map((call) =>
-                      call.identifier === 'arckep-text-file' ? { ...call, arguments: '{}' } : call,
-                    ),
+                    toolsCalling: resolvedPayload.map((call, index) => {
+                      if (call.identifier === 'arckep-text-file')
+                        return { ...call, arguments: '{}' };
+                      return pendingArgumentIndices.has(index) ? { ...call, arguments: '' } : call;
+                    }),
                   });
                 }
               },
@@ -2518,7 +2525,10 @@ export const createRuntimeExecutors = (
             content += safeNotice;
             textBuffer += safeNotice;
           }
-          if ((budgetRun || provider === 'anthropic') && resolvedToolCalls.length > 0) {
+          if (
+            (budgetRun || provider === 'anthropic' || hasPendingArguments) &&
+            resolvedToolCalls.length > 0
+          ) {
             await streamManager.publishStreamChunk(operationId, stepIndex, {
               chunkType: 'tools_calling',
               toolsCalling: resolvedToolCalls.map((call) =>
