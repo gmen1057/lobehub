@@ -69,7 +69,7 @@ import type { MessagesEngineParams, MessagesEngineResult } from './types';
 const log = debug('context-engine:MessagesEngine');
 
 const DATA_GUARD_MASKED_TOOL_CONTENT =
-  '[Содержимое незащищённого файла проекта скрыто в защищённом режиме]';
+  '[Содержимое незащищённого файла помощника скрыто в защищённом режиме]';
 const WORKSPACE_IDENTIFIER = 'arckep-workspace';
 const WORKSPACE_ID_MD5_TOKEN = `MD5HASH_${Md5.hashStr(WORKSPACE_IDENTIFIER).toString().slice(0, 12)}`;
 const SEARCH_KB_API = 'searchKnowledgeBase';

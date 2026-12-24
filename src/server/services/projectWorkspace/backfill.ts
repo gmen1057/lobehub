@@ -411,7 +411,7 @@ export async function backfillProjectWorkspaces(
   }
 
   // =========================================================================
-  // PASS 2: Single-agent Knowledge Bases named `Файлы проекта «%»` (M-2)
+  // PASS 2: Single-agent Knowledge Bases named `Файлы помощника «%»` (and legacy `Файлы проекта «%»`) (M-2)
   // =========================================================================
   const candidateKbs = await db
     .select()
@@ -419,6 +419,7 @@ export async function backfillProjectWorkspaces(
     .where(
       and(
         or(
+          like(knowledgeBases.name, 'Файлы помощника «%'),
           like(knowledgeBases.name, 'Файлы проекта «%'),
           eq(knowledgeBases.type, 'project_workspace'),
         ),
@@ -851,7 +852,7 @@ export async function backfillProjectWorkspaces(
             if (!existingManagedKb) {
               await tx.insert(knowledgeBases).values({
                 id: kbId,
-                name: `Файлы проекта «${agent.title?.trim() || 'Проект'}»`,
+                name: `Файлы помощника «${agent.title?.trim() || 'Помощник'}»`,
                 settings: { managedByAgentId: agent.id },
                 type: 'project_workspace',
                 userId: af.userId,
@@ -1058,7 +1059,7 @@ export async function backfillProjectWorkspaces(
           if (!existingManagedKb) {
             await tx.insert(knowledgeBases).values({
               id: kbId,
-              name: `Файлы проекта «${agent.title?.trim() || 'Проект'}»`,
+              name: `Файлы помощника «${agent.title?.trim() || 'Помощник'}»`,
               settings: { managedByAgentId: agent.id },
               type: 'project_workspace',
               userId: af.userId,

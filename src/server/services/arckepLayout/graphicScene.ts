@@ -700,16 +700,16 @@ export const prepareWorkspaceRenderStand = (params: {
     if (Object.keys(scripts).length >= MAX_VIRTUAL_SCRIPTS) break;
     const matched = findWorkspaceFileEntry(wsFiles, reqPath);
     if (!matched) {
-      throw new Error(`файл проекта «${reqPath}» не найден в воркспейсе`);
+      throw new Error(`файл помощника «${reqPath}» не найден в воркспейсе`);
     }
     if (matched.kind === 'html') {
       throw new Error(
-        `файл проекта «${reqPath}» является HTML-страницей, а не JS/CSS-библиотекой — для рендера HTML-стенда передай его в workspacePath, а в workspaceFiles указывай только JS/CSS-модули`,
+        `файл помощника «${reqPath}» является HTML-страницей, а не JS/CSS-библиотекой — для рендера HTML-стенда передай его в workspacePath, а в workspaceFiles указывай только JS/CSS-модули`,
       );
     }
     if (matched.kind === 'prose') {
       throw new Error(
-        `файл проекта «${reqPath}» является текстовым Markdown-документом, а не JS/CSS-модулем`,
+        `файл помощника «${reqPath}» является текстовым Markdown-документом, а не JS/CSS-модулем`,
       );
     }
 

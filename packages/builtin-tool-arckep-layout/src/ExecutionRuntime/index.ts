@@ -244,7 +244,7 @@ export class ArckepLayoutExecutionRuntime {
     if (!hasIdentifier && !hasHtml && !hasWorkspacePath) {
       return {
         content:
-          'renderArtifact: нужен identifier артефакта темы, workspacePath файла проекта или html проверочного стенда.',
+          'renderArtifact: нужен identifier артефакта темы, workspacePath файла помощника или html проверочного стенда.',
         success: false,
       };
     }
@@ -255,7 +255,7 @@ export class ArckepLayoutExecutionRuntime {
         const limit = result.limit ?? 3;
         const shownAttempt = Math.min(result.attempt ?? limit, limit);
         const tail = result.ephemeral
-          ? 'Больше не вызывай renderArtifact в этом ответе — завершай работу по файлам проекта и НЕ публикуй лишний тег <lobeArtifact> в чат.'
+          ? 'Больше не вызывай renderArtifact в этом ответе — завершай работу по файлам помощника и НЕ публикуй лишний тег <lobeArtifact> в чат.'
           : `Больше не вызывай renderArtifact в этом ответе — покажи пользователю текущую версию HTML-артефакта «${result.title}» (${result.identifier}) и никогда не скрывай уже созданный артефакт.`;
         return {
           content: `Лимит визуальных проверок renderArtifact в этом ответе исчерпан (${shownAttempt} из ${limit}). ${tail}`,
@@ -266,7 +266,7 @@ export class ArckepLayoutExecutionRuntime {
 
       if (result.status === 'unavailable') {
         const tail = result.ephemeral
-          ? 'Файлы проекта не изменялись — честно сообщи, что визуальная проверка стенда не выполнена, повторно renderArtifact в этом ответе не вызывай и НЕ публикуй лишний тег <lobeArtifact> в чат.'
+          ? 'Файлы помощника не изменялись — честно сообщи, что визуальная проверка стенда не выполнена, повторно renderArtifact в этом ответе не вызывай и НЕ публикуй лишний тег <lobeArtifact> в чат.'
           : 'HTML-артефакт сохранён и не изменялся — покажи пользователю уже созданный артефакт и честно сообщи, что визуальная проверка не выполнена; повторно renderArtifact в этом ответе не вызывай.';
         return {
           content:
@@ -307,7 +307,7 @@ export class ArckepLayoutExecutionRuntime {
       }
       if (result.workspaceFilesLoaded && result.workspaceFilesLoaded.length > 0) {
         lines.push(
-          `Подключены файлы проекта (${result.workspaceFilesLoaded.length}): ${result.workspaceFilesLoaded.join(', ')}.`,
+          `Подключены файлы помощника (${result.workspaceFilesLoaded.length}): ${result.workspaceFilesLoaded.join(', ')}.`,
         );
       }
 
@@ -448,7 +448,7 @@ export class ArckepLayoutExecutionRuntime {
           `Снимок рендера (${result.screenshot.width}×${result.screenshot.height} px` +
             `${result.screenshot.scaled ? ', уменьшен со всей страницы' : ''}) приложен следующим сообщением для визуального осмотра. ` +
             (result.ephemeral
-              ? 'Это внутренний превью-снимок стенда проекта для проверки графики.'
+              ? 'Это внутренний превью-снимок проверочного стенда для проверки графики.'
               : 'Это внутренний превью-снимок для проверки, а не замена HTML-артефакту.'),
         );
       } else {
@@ -459,8 +459,8 @@ export class ArckepLayoutExecutionRuntime {
 
       if (result.ephemeral) {
         lines.push(
-          'Если обнаружены дефекты (ошибки JS, обрезка viewBox, пустой холст, неверные координаты, позы или предметы) — исправь файлы проекта через patchProjectFile / writeProjectFile и при необходимости перепроверь (не более 1–2 раз). ' +
-            'НЕ публикуй лишний тег <lobeArtifact> в чат, если пользователь работает с файлами проекта.',
+          'Если обнаружены дефекты (ошибки JS, обрезка viewBox, пустой холст, неверные координаты, позы или предметы) — исправь файлы помощника через patchProjectFile / writeProjectFile и при необходимости перепроверь (не более 1–2 раз). ' +
+            'НЕ публикуй лишний тег <lobeArtifact> в чат, если пользователь работает с файлами помощника.',
         );
       } else {
         lines.push(

@@ -785,7 +785,7 @@ describe('Project Workspace integration: execAgent, RuntimeExecutors, projectWor
       ]);
 
       const deltaText =
-        'Изменения файлов проекта с прошлого хода:\n- src/calc.py: updated (v1 -> v2)';
+        'Изменения файлов помощника с прошлого хода:\n- src/calc.py: updated (v1 -> v2)';
       mockResolveTopicWorkspaceSnapshot.mockResolvedValue(
         makeSnapshot({
           compressionSignature: `cg-42:${compressedUpdated.toISOString()}`,

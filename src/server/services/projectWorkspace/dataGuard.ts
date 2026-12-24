@@ -6,7 +6,7 @@ import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { agents, projectWorkspaceFiles } from '@/database/schemas';
 
 export const DATA_GUARD_MASKED_WORKSPACE_CONTENT =
-  '[Содержимое незащищённого файла проекта скрыто в защищённом режиме]';
+  '[Содержимое незащищённого файла помощника скрыто в защищённом режиме]';
 export const DATA_GUARD_MASKED_TOOL_ARGUMENTS = '{"masked":"[Data Guard]"}';
 
 const WORKSPACE_IDENTIFIER = 'arckep-workspace';

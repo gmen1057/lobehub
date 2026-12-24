@@ -17,9 +17,9 @@ import type { ServerRuntimeRegistration } from './types';
 export const DATA_GUARD_SEARCH_BLOCKED_MESSAGE =
   '[Поиск по незащищённым базам знаний отключён в защищённом режиме]';
 export const DATA_GUARD_EMPTY_PROTECTED_KB_MESSAGE =
-  'В защищённом проекте пока нет проиндексированных документов.';
+  'У защищённого помощника пока нет проиндексированных документов.';
 export const DATA_GUARD_FILE_MASKED_CONTENT =
-  '[Содержимое незащищённого файла проекта скрыто в защищённом режиме]';
+  '[Содержимое незащищённого файла помощника скрыто в защищённом режиме]';
 
 export const knowledgeBaseRuntime: ServerRuntimeRegistration = {
   factory: async (context) => {

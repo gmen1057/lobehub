@@ -306,8 +306,8 @@ export const ProjectWorkspaceManifest: BuiltinToolManifest = {
   meta: {
     avatar: '🗂️',
     description:
-      'Чтение, поиск, создание и точечная правка постоянных файлов и правил рабочего пространства проекта',
-    title: 'Файлы проекта',
+      'Чтение, поиск, создание и точечная правка постоянных файлов и правил рабочего пространства помощника',
+    title: 'Файлы помощника',
   },
   systemRole:
     'Manage persistent files in the current project workspace. Read on-demand files via readProjectFile or searchProjectFiles before editing: batch independent readProjectFile/searchProjectFiles calls in parallel in the same turn, and read large pages (250-500 lines, or omit maxLines for default 250) rather than small 30-60 line nibbles. Prefer patchProjectFile with baseRevision for existing text files; use writeProjectFile for new files or full rewrites <= 64 KiB, and writeProjectFilePart in sequential <= 64 KiB chunks for larger text files (> 64 KiB up to 2 MiB). Writes/deletes on protected files (AGENTS.md, rules/**, pinned, or locked) create a pending_user_approval proposal without changing the active version — do not retry submitting the same proposal.',

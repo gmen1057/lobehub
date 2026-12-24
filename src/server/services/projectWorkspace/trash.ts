@@ -208,7 +208,7 @@ export async function restoreDeletedFile(
     if (isProtectedProject && row.dataGuardStatus !== 'scrubbed') {
       throw new WorkspaceError(
         'DATA_GUARD_SCRUB_REQUIRED',
-        'Нельзя восстановить незащищённый файл из корзины в защищённом проекте',
+        'Нельзя восстановить незащищённый файл из корзины у защищённого помощника',
         409,
       );
     }

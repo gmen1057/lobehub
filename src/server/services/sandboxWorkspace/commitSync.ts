@@ -218,10 +218,10 @@ const formatProjectFallbackNotice = (params: {
       return `Конфликт версий ${subPath}: файл был изменён вне песочницы, ваш вариант из песочницы сохранён в файлы этой переписки: ${link}`;
     }
     case 'binary_or_disallowed_ext': {
-      return `project/${subPath} сохранён в файлы этой переписки: папка проекта хранит текстовые исходники, а результат доступен для скачивания в чате: ${link}`;
+      return `project/${subPath} сохранён в файлы этой переписки: в файлах помощника хранятся только текстовые исходники, а результат доступен для скачивания в чате: ${link}`;
     }
     case 'too_large': {
-      return `project/${subPath} сохранён в файлы этой переписки: папка проекта хранит текстовые исходники до 2 МБ, а результат доступен для скачивания в чате: ${link}`;
+      return `project/${subPath} сохранён в файлы этой переписки: в файлах помощника хранятся только текстовые исходники до 2 МБ, а результат доступен для скачивания в чате: ${link}`;
     }
     case 'protected_readonly_doc': {
       return `project/${subPath} является справочным документом только для чтения — вариант из песочницы сохранён в файлы этой переписки: ${link}`;
@@ -230,7 +230,7 @@ const formatProjectFallbackNotice = (params: {
       return `project/${subPath} сохранён в файлы этой переписки (режим защиты данных): ${link}`;
     }
     case 'quota_exceeded': {
-      return `Квота рабочего пространства проекта исчерпана — project/${subPath} сохранён в файлы этой переписки: ${link}`;
+      return `Квота рабочего пространства помощника исчерпана — project/${subPath} сохранён в файлы этой переписки: ${link}`;
     }
     default: {
       return `project/${subPath} сохранён в файлы этой переписки: ${link}`;
@@ -567,7 +567,7 @@ export async function commitSandboxSync(
             error,
           );
           return {
-            message: (error as Error).message || 'Ошибка сохранения в проект',
+            message: (error as Error).message || 'Ошибка сохранения в файлы помощника',
             outcome: 'fallback_to_topic',
             reason: 'workspace_disabled',
           };
@@ -577,8 +577,8 @@ export async function commitSandboxSync(
           await storage.deleteFile(s3Key).catch(() => {});
           noticeLines.push(
             projectRes.outcome === 'created'
-              ? `Создан файл проекта: ${projectRes.path} (v${projectRes.revision})`
-              : `Обновлён файл проекта: ${projectRes.path} (v${projectRes.prevRevision ?? 0} → v${projectRes.revision})`,
+              ? `Создан файл помощника: ${projectRes.path} (v${projectRes.revision})`
+              : `Обновлён файл помощника: ${projectRes.path} (v${projectRes.prevRevision ?? 0} → v${projectRes.revision})`,
           );
           markerLines.push(
             `ARCKEP_WORKSPACE_CHANGE ${serializeOrderedJson([
@@ -599,7 +599,7 @@ export async function commitSandboxSync(
         if (projectRes.outcome === 'proposal_created') {
           await storage.deleteFile(s3Key).catch(() => {});
           noticeLines.push(
-            `Создано предложение правки защищённого файла проекта: ${projectRes.targetPath} (ожидает подтверждения)`,
+            `Создано предложение правки защищённого файла помощника: ${projectRes.targetPath} (ожидает подтверждения)`,
           );
           markerLines.push(
             `ARCKEP_WORKSPACE_PROPOSAL ${serializeOrderedJson([
