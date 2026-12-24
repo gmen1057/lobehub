@@ -659,7 +659,7 @@ describe('ответ модели после renderArtifact (vision vs text-only
     expect(out.success).toBe(true);
     expect(out.content).toContain('t=2 с');
     expect(out.content).toContain('окно 1920×1080 px');
-    expect(out.content).toContain('Подключены файлы проекта (2): lib_world.md, lib_hero.md.');
+    expect(out.content).toContain('Подключены файлы помощника (2): lib_world.md, lib_hero.md.');
     expect(out.content).toContain('⚠️ Ошибки выполнения JS (1):');
     expect(out.content).toContain('TypeError: Cannot read properties of undefined');
     expect(out.content).toContain(

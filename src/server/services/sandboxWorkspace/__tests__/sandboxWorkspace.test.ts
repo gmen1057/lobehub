@@ -852,7 +852,7 @@ describe('STRAT-4B Engine Sandbox Bridge', () => {
           userId: 'u1',
         }),
       ).toEqual({
-        message: 'Рабочее пространство проекта выключено',
+        message: 'Рабочее пространство помощника выключено',
         outcome: 'fallback_to_topic',
         reason: 'workspace_disabled',
       });
@@ -994,7 +994,7 @@ describe('STRAT-4B Engine Sandbox Bridge', () => {
       ]);
 
       expect(res.receiptFooter).toContain('Конфликт версий src/conflict.py');
-      expect(res.receiptFooter).toContain('папка проекта хранит текстовые исходники');
+      expect(res.receiptFooter).toContain('в файлах помощника хранятся только текстовые исходники');
       expect(res.receiptFooter).toContain('до 2 МБ');
 
       expect(res.markerLines[0]).toBe(

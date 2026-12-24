@@ -932,7 +932,7 @@ export class ProjectWorkspaceStore {
     if (!existingId) {
       await tx.insert(knowledgeBases).values({
         id: kbId,
-        name: `Файлы проекта «${agentTitle?.trim() || 'Проект'}»`,
+        name: `Файлы помощника «${agentTitle?.trim() || 'Помощник'}»`,
         settings: { managedByAgentId: agentId },
         type: 'project_workspace',
         userId: this.userId,
@@ -3585,7 +3585,7 @@ export class ProjectWorkspaceStore {
         if (row.dataGuardStatus !== 'scrubbed') {
           throw new WorkspaceError(
             'DATA_GUARD_SCRUB_REQUIRED',
-            'Нельзя откатить незащищённый файл в защищённом проекте',
+            'Нельзя откатить незащищённый файл у защищённого помощника',
             409,
           );
         }
@@ -3599,7 +3599,7 @@ export class ProjectWorkspaceStore {
           ) {
             throw new WorkspaceError(
               'DATA_GUARD_SCRUB_REQUIRED',
-              'Нельзя откатить файл к ревизии, созданной до включения защиты проекта',
+              'Нельзя откатить файл к ревизии, созданной до включения защиты помощника',
               409,
             );
           }

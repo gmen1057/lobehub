@@ -29,7 +29,7 @@ const TEXT_FILE_RECEIPT_PREFIX = 'ARCKEP_TEXT_FILE_V1\n';
 const WORKSPACE_CHANGE_PREFIX = 'ARCKEP_WORKSPACE_CHANGE ';
 const WORKSPACE_PROPOSAL_PREFIX = 'ARCKEP_WORKSPACE_PROPOSAL ';
 const DATA_GUARD_MASKED_TOOL_CONTENT =
-  '[Содержимое незащищённого файла проекта скрыто в защищённом режиме]';
+  '[Содержимое незащищённого файла помощника скрыто в защищённом режиме]';
 const WORKSPACE_WRITE_ARG_COMPACT_CHARS = 600;
 const WORKSPACE_SEARCH_OLD_COMPACT_CHARS = 800;
 const LOADING_FLAT = '...';

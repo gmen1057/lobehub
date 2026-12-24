@@ -84,7 +84,7 @@ export interface ProjectWorkspaceSandboxBridge {
 }
 
 const WORKSPACE_DISABLED_RESULT: SandboxProjectSyncResult = {
-  message: 'Рабочее пространство проекта выключено',
+  message: 'Рабочее пространство помощника выключено',
   outcome: 'fallback_to_topic',
   reason: 'workspace_disabled',
 };

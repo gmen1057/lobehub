@@ -150,7 +150,7 @@ vi.mock('@/server/services/projectWorkspace/store', async (importOriginal) => {
 });
 
 const defaultMaskImpl = <T extends Record<string, any>>(msgs: T[]): T[] => {
-  const MASKED_BODY = '[Содержимое незащищённого файла проекта скрыто в защищённом режиме]';
+  const MASKED_BODY = '[Содержимое незащищённого файла помощника скрыто в защищённом режиме]';
   const MASKED_ARGS = '{"masked":"[Data Guard]"}';
   const sensitiveIds = new Set<string>();
 

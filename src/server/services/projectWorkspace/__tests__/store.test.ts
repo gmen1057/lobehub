@@ -1020,7 +1020,7 @@ describe('ProjectWorkspace core (1A-2)', () => {
       const sharedKbId = idGenerator('knowledgeBases');
       await db.insert(knowledgeBases).values({
         id: sharedKbId,
-        name: 'Файлы проекта «Общая база»',
+        name: 'Файлы помощника «Общая база»',
         userId,
       });
       await db.insert(agentsKnowledgeBases).values([

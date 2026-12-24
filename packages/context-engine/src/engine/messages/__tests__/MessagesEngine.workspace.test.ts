@@ -446,7 +446,7 @@ describe('MessagesEngine Project Workspace & Data Guard invariants', () => {
     // Dynamic system append still works in Data Guard mode
     expect(result.messages[0].content).toContain('Protected mode dynamic instruction');
 
-    const expectedMask = '[Содержимое незащищённого файла проекта скрыто в защищённом режиме]';
+    const expectedMask = '[Содержимое незащищённого файла помощника скрыто в защищённом режиме]';
     const wsToolMsg = result.messages.find(
       (m) => m.role === 'tool' && m.tool_call_id === 'tc-ws-read',
     );

@@ -7,7 +7,7 @@ import { MessagesEngine } from '../../engine/messages/MessagesEngine';
 import { formatProjectRulesBlock, formatProjectWorkspaceIndexBlock } from '../../providers';
 import { ArckepToolResultTrimProcessor } from '../ArckepToolResultTrim';
 
-const DATA_GUARD_MASK = '[Содержимое незащищённого файла проекта скрыто в защищённом режиме]';
+const DATA_GUARD_MASK = '[Содержимое незащищённого файла помощника скрыто в защищённом режиме]';
 const MASKED_ARGS = '{"masked":"[Data Guard]"}';
 
 const makeMultipartTurn = (params: {

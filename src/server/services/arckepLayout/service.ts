@@ -621,7 +621,7 @@ export class ArckepLayoutService {
 
     if (!rawHtml && !rawWorkspacePath && !rawIdentifier) {
       throw new LayoutToolError(
-        'renderArtifact: укажи identifier артефакта темы, workspacePath файла проекта или html проверочного стенда.',
+        'renderArtifact: укажи identifier артефакта темы, workspacePath файла помощника или html проверочного стенда.',
       );
     }
 
@@ -658,8 +658,8 @@ export class ArckepLayoutService {
           const available = Object.keys(wsFiles).slice(0, 15);
           throw new LayoutToolError(
             available.length > 0
-              ? `в файлах проекта не найден «${rawWorkspacePath}». Доступны: ${available.map((p) => `«${p}»`).join(', ')}.`
-              : `в файлах проекта не найден «${rawWorkspacePath}».`,
+              ? `в файлах помощника не найден «${rawWorkspacePath}». Доступны: ${available.map((p) => `«${p}»`).join(', ')}.`
+              : `в файлах помощника не найден «${rawWorkspacePath}».`,
           );
         }
         baseHtml = entry.content;
@@ -671,7 +671,7 @@ export class ArckepLayoutService {
       if (Object.keys(wsFiles).length > 0 || requestedWsFiles.length > 0) {
         if (Object.keys(wsFiles).length === 0 && requestedWsFiles.length > 0) {
           throw new LayoutToolError(
-            `файлы проекта (${requestedWsFiles.join(', ')}) не найдены в воркспейсе текущего проекта.`,
+            `файлы помощника (${requestedWsFiles.join(', ')}) не найдены в воркспейсе текущего помощника.`,
           );
         }
         try {
@@ -743,7 +743,7 @@ export class ArckepLayoutService {
         images: [],
         lines: [],
         status: 'unavailable',
-        unavailableReason: `суммарный объём стенда и скриптов проекта превышает лимит отрисовки (${MAX_RENDER_SCRIPTS_CHARS} / ${MAX_RENDER_TOTAL_CHARS} знаков)`,
+        unavailableReason: `суммарный объём стенда и скриптов помощника превышает лимит отрисовки (${MAX_RENDER_SCRIPTS_CHARS} / ${MAX_RENDER_TOTAL_CHARS} знаков)`,
       };
     }
 

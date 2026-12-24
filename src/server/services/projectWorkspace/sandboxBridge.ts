@@ -158,7 +158,7 @@ export async function applySandboxProjectFileSync(
 ): Promise<SandboxProjectSyncResult> {
   if (!isWorkspaceEnabled()) {
     return {
-      message: 'Рабочее пространство проекта выключено — файл сохранён в текущей теме.',
+      message: 'Рабочее пространство помощника выключено — файл сохранён в текущей теме.',
       outcome: 'fallback_to_topic',
       reason: 'workspace_disabled',
     };
@@ -227,7 +227,7 @@ export async function applySandboxProjectFileSync(
 
   if (params.bytes.byteLength > MAX_WORKSPACE_TEXT_BYTES) {
     return {
-      message: `Размер файла «${normalizedPath}» превышает лимит 2 МБ для текстовых файлов проекта — сохранён в теме.`,
+      message: `Размер файла «${normalizedPath}» превышает лимит 2 МБ для текстовых файлов помощника — сохранён в теме.`,
       outcome: 'fallback_to_topic',
       reason: 'too_large',
     };
@@ -235,7 +235,7 @@ export async function applySandboxProjectFileSync(
 
   if (!isAllowedWorkspaceTextPath(normalizedPath)) {
     return {
-      message: `Расширение файла «${normalizedPath}» не входит в список текстовых файлов проекта — сохранён в теме.`,
+      message: `Расширение файла «${normalizedPath}» не входит в список текстовых файлов помощника — сохранён в теме.`,
       outcome: 'fallback_to_topic',
       reason: 'binary_or_disallowed_ext',
     };
