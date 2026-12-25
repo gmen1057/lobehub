@@ -69,6 +69,7 @@ export interface OpenAIChatMessage {
     content?: string;
     duration?: number;
     encrypted_content?: string;
+    openaiHistory?: { items: { [key: string]: unknown; type: string }[]; model: string };
   };
   role: LLMRoleType;
   tool_call_id?: string;
@@ -356,6 +357,11 @@ export interface ChatStreamCallbacks {
    * Used for models that return structured reasoning with mixed text and images.
    */
   onReasoningPart?: (data: ContentPartData) => Promise<void> | void;
+  /**
+   * arckep `onResponseItem`: a finished OpenAI Responses output item (reasoning, web_search_call, message)
+   * that the next step has to send back unchanged.
+   */
+  onResponseItem?: (item: { [key: string]: unknown; type: string }) => Promise<void> | void;
   /** `onStart`: Called once when the stream is initialized. */
   onStart?: () => Promise<void> | void;
   /** `onText`: Called for each text chunk. */

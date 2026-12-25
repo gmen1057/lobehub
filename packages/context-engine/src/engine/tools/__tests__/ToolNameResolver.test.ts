@@ -1053,7 +1053,17 @@ describe('ToolNameResolver', () => {
       });
     });
 
+    it.each(['parameters', 'params'])('should unwrap an envelope named %s', (field) => {
+      const { payload } = resolveCall(JSON.stringify({ [field]: inner }), known);
+      expect(payload).toBe(inner);
+    });
+
     it.each([
+      [
+        'the schema declares params',
+        JSON.stringify({ params: inner }),
+        { properties: { params: {} } },
+      ],
       ['the schema declares arguments', envelope, { properties: { arguments: {} } }],
       ['the schema is unknown', envelope, undefined],
       ['the schema has no properties', envelope, { properties: {}, type: 'object' }],

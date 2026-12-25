@@ -16,6 +16,8 @@ export type ExtendedChatCompletionContentPart = {
 type ConvertMessageContentOptions = {
   forceImageBase64?: boolean;
   forceVideoBase64?: boolean;
+  /** arckep: the OpenAI model whose own output items may be replayed. */
+  replayModel?: string;
   strictToolPairing?: boolean;
 };
 
@@ -150,7 +152,28 @@ export const convertOpenAIResponseInputs = async (
 
       // if message has reasoning, add it as a separate reasoning item
       const encryptedContent = message.reasoning?.encrypted_content;
-      if (message.reasoning?.content || encryptedContent) {
+      // arckep: the step comes back as OpenAI returned it. A text edited since then is not replayed.
+      const history = message.role === 'assistant' ? message.reasoning?.openaiHistory : undefined;
+      const replay = history && history.model === options?.replayModel ? history.items : undefined;
+      if (replay?.length) {
+        const said = replay
+          .filter((item) => item.type === 'message')
+          .flatMap((item) => (Array.isArray(item.content) ? item.content : []))
+          .map((part: any) => part?.text ?? '')
+          .join('');
+        const sameText =
+          typeof message.content === 'string' && message.content.trim() === said.trim();
+        const kept = replay.filter((item) => item.type !== 'message' || sameText);
+        // OpenAI refuses a reasoning item with nothing after it (an interrupted step, a call without a result).
+        const callFollows = message.tool_calls?.some(
+          (tool) => !strictToolPairing || (!!tool.id && pairedToolOutputIds.has(tool.id)),
+        );
+        while (!callFollows && kept.at(-1)?.type === 'reasoning') kept.pop();
+        items.push(...(kept as any[]));
+        if (sameText && !message.tool_calls?.length) return items;
+        if (!sameText && message.tool_calls?.length && message.content)
+          items.push({ content: message.content, role: 'assistant' } as any);
+      } else if (message.reasoning?.content || encryptedContent) {
         items.push({
           ...(encryptedContent ? { encrypted_content: encryptedContent } : {}),
           summary: message.reasoning?.content

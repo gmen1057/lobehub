@@ -98,6 +98,8 @@ export interface StreamProtocolChunk {
     | 'reasoning'
     // opaque encrypted reasoning payload (OpenAI / xAI Responses API)
     | 'reasoning_encrypted'
+    // arckep: a finished OpenAI Responses output item to replay in the next step
+    | 'response_item'
     // use for reasoning signature, maybe only anthropic
     | 'reasoning_signature'
     // flagged reasoning signature
@@ -564,6 +566,11 @@ export function createCallbacksTransformer(cb: ChatStreamCallbacks | undefined) 
             if (typeof data === 'string' && data.length > 0) {
               await callbacks.onReasoningEncrypted?.(data);
             }
+            break;
+          }
+
+          case 'response_item': {
+            if (typeof data === 'object' && data) await callbacks.onResponseItem?.(data as any);
             break;
           }
 
