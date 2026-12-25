@@ -108,15 +108,15 @@ describe.each([
     expect(prompt).toContain('`mcp-arckep-studio-images` `create_image`');
   });
 
-  it('estimate_* for pictures, 3D, speech and decks only when the user asks the price', () => {
-    expect(prompt).toContain('Pictures, 3D, speech, decks');
+  it('estimate_* for pictures, 3D and speech only when the user asks the price', () => {
+    expect(prompt).toContain('Pictures, 3D, speech: call `create_*` right away');
     expect(prompt).toContain('`estimate_*` only if the user asks the price');
   });
 
-  it('video and documents are the exceptions: price first, then confirmation', () => {
+  it('video, documents and decks are the exceptions: price first, then confirmation', () => {
     expect(prompt).toContain('are the exceptions');
     expect(prompt).toContain(
-      'A new document: `estimate_document` first, tell the usual price and wait for a yes',
+      'A new document or deck: `estimate_document` / `estimate_presentation` first, tell the usual price and wait for a yes',
     );
     expect(prompt).toContain('mcp-arckep-studio-video');
     expect(prompt).toContain('mcp-arckep-studio-higgsfield');
