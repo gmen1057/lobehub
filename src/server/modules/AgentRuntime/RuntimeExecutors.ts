@@ -1356,9 +1356,10 @@ export const createRuntimeExecutors = (
 
     const claude56 = /^claude-(?:opus|sonnet)-5-6$/.test(model ?? '');
     if (claude56 && provider !== 'anthropic') throw new Error('Invalid Claude 5.6 provider');
-    // Claude 5.5 also reads its earlier thinking: https://platform.claude.com/docs/en/build-with-claude/preserved-thinking
+    // Claude 5.5 and Fable 5.2 also read their earlier thinking: https://platform.claude.com/docs/en/build-with-claude/preserved-thinking
     const keepsThinking =
-      provider === 'anthropic' && /^claude-(?:opus|sonnet|haiku)-5-[56]$/.test(model ?? '');
+      provider === 'anthropic' &&
+      /^claude-(?:(?:opus|sonnet|haiku)-5-[56]|fable-5-2)$/.test(model ?? '');
     if (!model || !provider) {
       throw new Error('Model and provider are required for call_llm instruction');
     }

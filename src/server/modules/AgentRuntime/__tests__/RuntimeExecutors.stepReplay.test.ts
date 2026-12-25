@@ -20,25 +20,29 @@ vi.mock('../llmTrace', () => ({
 
 const search = { id: 'ws_1', status: 'completed', type: 'web_search_call' };
 
+const claudeHistory = (model: string) => ({
+  claudeHistory: { blocks: [{ signature: 'sig', thinking: '', type: 'thinking' }], model },
+});
+
+const cases: { kept?: object; model: string; provider: string }[] = [
+  {
+    kept: { openaiHistory: { items: [search], model: 'gpt-6.3-astra' } },
+    model: 'gpt-6.3-astra',
+    provider: 'openai',
+  },
+  { model: 'grok-4.3', provider: 'xai' },
+  ...[
+    'claude-sonnet-5-5',
+    'claude-opus-5-5',
+    'claude-haiku-5-5',
+    'claude-fable-5-2',
+    'claude-opus-5-6',
+  ].map((model) => ({ kept: claudeHistory(model), model, provider: 'anthropic' })),
+  { model: 'claude-sonnet-5', provider: 'anthropic' },
+];
+
 // What the next step gets back, in the running state and in the saved message.
-it.each([
-  ['openai', 'gpt-6.3-astra', { openaiHistory: { items: [search], model: 'gpt-6.3-astra' } }],
-  ['xai', 'grok-4.3', undefined],
-  ...['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-opus-5-6'].map(
-    (model) =>
-      [
-        'anthropic',
-        model,
-        {
-          claudeHistory: {
-            blocks: [{ signature: 'sig', thinking: '', type: 'thinking' }],
-            model,
-          },
-        },
-      ] as const,
-  ),
-  ['anthropic', 'claude-sonnet-5', undefined],
-])('%s %s keeps its own step for the next one', async (provider, model, kept) => {
+it.each(cases)('$provider $model keeps its own step', async ({ kept, model, provider }) => {
   const state = AgentRuntime.createInitialState({
     metadata: { agentId: 'a', topicId: 't' },
     operationId: 'op',
