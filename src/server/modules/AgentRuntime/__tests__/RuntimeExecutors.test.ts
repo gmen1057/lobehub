@@ -1920,7 +1920,7 @@ describe('RuntimeExecutors', () => {
         ['other client', false],
         ['other topic', false],
         ['no topic', false],
-        ['OpenAI video_read', false],
+        ['GPT-6.3 Astra', true],
       ] as const)(
         'binds Studio video arguments only to usable native parts (%s)',
         async (scenario, allowed) => {
@@ -1977,7 +1977,7 @@ describe('RuntimeExecutors', () => {
             },
             {
               messages,
-              ...(scenario === 'OpenAI video_read'
+              ...(scenario === 'GPT-6.3 Astra'
                 ? { model: 'gpt-6.3-astra' }
                 : { model: 'gemini-3.8-flash', provider: 'google' }),
             },

@@ -33,12 +33,15 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
- * Unwrap complete tool arguments that a model sent as `{"arguments": "<JSON object string>"}`.
+ * Unwrap complete tool arguments that a model sent as `{"arguments": "<JSON object string>"}`, or under
+ * `parameters` / `params` (#chat-review-1225: free models use all three).
  *
- * Only for a known schema without its own `arguments` field. Returns the inner string byte for
+ * Only for a known schema without its own field of that name. Returns the inner string byte for
  * byte, or `raw` as is. An undecided prefix returns undefined: keep it in the payload but don't
  * publish it to an append-only stream until we know which string to send.
  */
+const ENVELOPE_KEYS = ['arguments', 'parameters', 'params'];
+
 export const unwrapArgumentsEnvelope = (
   raw: string,
   schema?: ToolParameterSchema,
@@ -47,13 +50,17 @@ export const unwrapArgumentsEnvelope = (
   const start = raw.trimStart();
   if (start && !start.startsWith('{')) return raw;
   const firstKey = start.slice(1).trimStart();
-  if (!'"arguments"'.startsWith(firstKey) && !firstKey.startsWith('"arguments"')) return raw;
+  // Several names fit while the first key is still being typed: `"param` may become either of two.
+  const names = ENVELOPE_KEYS.filter(
+    (name) => `"${name}"`.startsWith(firstKey) || firstKey.startsWith(`"${name}"`),
+  );
+  if (names.length === 0) return raw;
 
   const properties = schema?.properties;
   if (
     !isPlainObject(properties) ||
     Object.keys(properties).length === 0 ||
-    Object.hasOwn(properties, 'arguments')
+    names.every((name) => Object.hasOwn(properties, name))
   )
     return raw;
 
@@ -61,8 +68,11 @@ export const unwrapArgumentsEnvelope = (
   if (!raw.trimEnd().endsWith('}')) return;
   try {
     const outer = JSON.parse(raw);
-    if (Object.keys(outer).length !== 1 || typeof outer.arguments !== 'string') return raw;
-    return isPlainObject(JSON.parse(outer.arguments)) ? outer.arguments : raw;
+    const [name, ...rest] = Object.keys(outer);
+    if (rest.length > 0 || !names.includes(name) || Object.hasOwn(properties, name)) return raw;
+    const inner = outer[name];
+    if (typeof inner !== 'string') return raw;
+    return isPlainObject(JSON.parse(inner)) ? inner : raw;
   } catch {
     // An unfinished envelope (or invalid JSON) is forwarded as-is at the end of the stream.
     return;

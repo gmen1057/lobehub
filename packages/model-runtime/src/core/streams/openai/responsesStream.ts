@@ -25,6 +25,17 @@ import { budgetReason, finishBudgetFrame, type OpenAIStreamOptions } from './ope
 const isVideoRead = (item: { type: string }) =>
   item?.type === 'video_read_call' || item?.type === 'video_read_call_output';
 
+// arckep: with `store: false` OpenAI keeps nothing between steps. Unless these items come back in the next
+// request, the model loses the pages it has found and its own notes, and searches again (#chat-review-1225).
+const replayItem = (item: any, provider?: string): StreamProtocolChunk[] => {
+  if (provider !== 'openai') return [];
+  const keep =
+    item?.type === 'web_search_call' ||
+    item?.type === 'message' ||
+    (item?.type === 'reasoning' && !!item.encrypted_content);
+  return keep ? [{ data: item, id: item.id, type: 'response_item' }] : [];
+};
+
 const transformOpenAIStream = (
   chunk:
     | OpenAI.Responses.ResponseStreamEvent
@@ -180,23 +191,26 @@ const transformOpenAIStream = (
           const encryptedContent = (chunk.item as { encrypted_content?: unknown })
             .encrypted_content;
           if (typeof encryptedContent === 'string' && encryptedContent.length > 0) {
-            return {
-              data: encryptedContent,
-              id: chunk.item.id,
-              type: 'reasoning_encrypted',
-            };
+            return [
+              { data: encryptedContent, id: chunk.item.id, type: 'reasoning_encrypted' },
+              ...replayItem(chunk.item, payload?.provider),
+            ];
           }
         }
 
         if (streamContext.returnedCitationArray?.length) {
-          return {
-            data: { citations: streamContext.returnedCitationArray },
-            id: chunk.item.id,
-            type: 'grounding',
-          };
+          return [
+            {
+              data: { citations: streamContext.returnedCitationArray },
+              id: chunk.item.id,
+              type: 'grounding',
+            },
+            ...replayItem(chunk.item, payload?.provider),
+          ];
         }
 
-        return { data: null, id: chunk.item.id, type: 'text' };
+        const replay = replayItem(chunk.item, payload?.provider);
+        return replay.length ? replay : { data: null, id: chunk.item.id, type: 'text' };
       }
 
       case 'response.incomplete':

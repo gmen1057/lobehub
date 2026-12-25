@@ -1356,6 +1356,10 @@ export const createRuntimeExecutors = (
 
     const claude56 = /^claude-(?:opus|sonnet)-5-6$/.test(model ?? '');
     if (claude56 && provider !== 'anthropic') throw new Error('Invalid Claude 5.6 provider');
+    // Claude 5.5 and Fable 5.2 also read their earlier thinking: https://platform.claude.com/docs/en/build-with-claude/preserved-thinking
+    const keepsThinking =
+      provider === 'anthropic' &&
+      /^claude-(?:(?:opus|sonnet|haiku)-5-[56]|fable-5-2)$/.test(model ?? '');
     if (!model || !provider) {
       throw new Error('Model and provider are required for call_llm instruction');
     }
@@ -1920,6 +1924,9 @@ export const createRuntimeExecutors = (
         )[] = [];
         let signedThrough = 0;
         let reasoningEncryptedContent = '';
+        const openaiItems: { [key: string]: unknown; type: string }[] = [];
+        const openaiHistory = () =>
+          openaiItems.length ? { openaiHistory: { items: openaiItems, model } } : {};
         const imageList: any[] = [];
         let grounding: any = null;
         let currentStepUsage: any = undefined;
@@ -2039,8 +2046,9 @@ export const createRuntimeExecutors = (
                     claudeHistory: { blocks: signedBlocks, model },
                     content: thinkingContent,
                   }
-                : thinkingContent || reasoningEncryptedContent
+                : thinkingContent || reasoningEncryptedContent || openaiItems.length
                   ? {
+                      ...openaiHistory(),
                       content: thinkingContent || '',
                       ...(reasoningEncryptedContent
                         ? { encrypted_content: reasoningEncryptedContent }
@@ -2151,7 +2159,7 @@ export const createRuntimeExecutors = (
                 }
               },
               onThinkingSignature: (signature, redacted) => {
-                if (!claude56) return;
+                if (!keepsThinking) return;
                 signedBlocks.push(
                   redacted
                     ? { data: signature, type: 'redacted_thinking' }
@@ -2162,6 +2170,9 @@ export const createRuntimeExecutors = (
                       },
                 );
                 signedThrough = thinkingContent.length;
+              },
+              onResponseItem: (item) => {
+                if (provider === 'openai') openaiItems.push(item);
               },
               onReasoningEncrypted: async (encrypted) => {
                 if (typeof encrypted === 'string' && encrypted.length > 0) {
@@ -2941,9 +2952,10 @@ export const createRuntimeExecutors = (
               claudeHistory: { blocks: signedBlocks, model },
               content: thinkingContent,
             };
-          } else if (thinkingContent || reasoningEncryptedContent) {
+          } else if (thinkingContent || reasoningEncryptedContent || openaiItems.length) {
             // Has text from reasoning and/or encrypted reasoning content (e.g. xAI Responses API)
             finalReasoning = {
+              ...openaiHistory(),
               content: thinkingContent || '',
               ...(reasoningEncryptedContent
                 ? { encrypted_content: reasoningEncryptedContent }
@@ -3145,7 +3157,8 @@ export const createRuntimeExecutors = (
             newState.messages.push({
               content,
               createdAt: Date.now(),
-              ...((reasoningEncryptedContent || signedBlocks.length) && finalReasoning
+              ...((reasoningEncryptedContent || signedBlocks.length || openaiItems.length) &&
+              finalReasoning
                 ? { reasoning: finalReasoning }
                 : {}),
               ...(inlineReasoningContent !== undefined

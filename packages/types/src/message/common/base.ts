@@ -53,6 +53,15 @@ const ClaudeHistory = z.object({
   model: z.string(),
 });
 
+/**
+ * arckep: output items of one OpenAI Responses step (reasoning, web_search_call, message) in their original order.
+ * With `store: false` OpenAI finds the pages of an earlier search only through its `web_search_call` item.
+ */
+const OpenAIHistory = z.object({
+  items: z.array(z.object({ type: z.string() }).passthrough()),
+  model: z.string(),
+});
+
 export interface ModelReasoning {
   claudeHistory?: z.infer<typeof ClaudeHistory>;
   /**
@@ -68,6 +77,7 @@ export interface ModelReasoning {
    * Flag indicating if content is multimodal (serialized MessageContentPart[])
    */
   isMultimodal?: boolean;
+  openaiHistory?: z.infer<typeof OpenAIHistory>;
   signature?: string;
   tempDisplayContent?: MessageContentPart[];
 }
@@ -78,5 +88,6 @@ export const ModelReasoningSchema = z.object({
   duration: z.number().optional(),
   encrypted_content: z.string().optional(),
   isMultimodal: z.boolean().optional(),
+  openaiHistory: OpenAIHistory.optional(),
   signature: z.string().optional(),
 });

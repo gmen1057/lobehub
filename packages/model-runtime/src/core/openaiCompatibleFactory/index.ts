@@ -1139,6 +1139,7 @@ export const createOpenAICompatibleRuntime = <T extends Record<string, any> = an
       const baseInput = await convertOpenAIResponseInputs(messages as any, {
         forceImageBase64: chatCompletion?.forceImageBase64,
         forceVideoBase64: chatCompletion?.forceVideoBase64,
+        replayModel: this.id === ModelProvider.OpenAI ? payload.model : undefined,
         strictToolPairing: true,
       });
       // `additional_tools` is an OpenAI Responses extension. Other providers

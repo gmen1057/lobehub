@@ -231,22 +231,6 @@ export class MessageContentProcessor extends BaseProcessor {
     );
 
     const studioVideo = this.config.fileContext?.studioVideo;
-    // Studio's OpenAI proxy removes all MCP tools when any native video needs server video_read.
-    const serverVideo =
-      studioVideo &&
-      this.config.provider === 'openai' &&
-      clonedContext.messages.some(
-        (msg) =>
-          msg.role === 'user' &&
-          (msg.videoList?.some((file: MediaAttachment) =>
-            file.url?.startsWith('arckep-media://'),
-          ) ||
-            msg.fileList?.some(
-              (file: MediaAttachment) =>
-                (file.fileType || file.mimeType)?.startsWith('video/') &&
-                file.url?.startsWith('arckep-media://'),
-            )),
-      );
 
     for (let i = clonedContext.messages.length - 1; i >= 0; i--) {
       const message = clonedContext.messages[i];
@@ -258,7 +242,7 @@ export class MessageContentProcessor extends BaseProcessor {
           updatedMessage = await this.processUserMessage(
             message,
             fileLimitsByMessage[i],
-            serverVideo ? undefined : studioVideo,
+            studioVideo,
           );
           if (updatedMessage !== message) {
             userMessagesProcessed++;

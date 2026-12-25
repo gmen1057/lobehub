@@ -113,8 +113,11 @@ describe.each([
     expect(prompt).toContain('`estimate_*` only if the user asks the price');
   });
 
-  it('video and Higgsfield are the only exception: estimate first, above 20 ₽ confirm', () => {
-    expect(prompt).toContain('is the only exception');
+  it('video and documents are the exceptions: price first, then confirmation', () => {
+    expect(prompt).toContain('are the exceptions');
+    expect(prompt).toContain(
+      'A new document: `estimate_document` first, tell the usual price and wait for a yes',
+    );
     expect(prompt).toContain('mcp-arckep-studio-video');
     expect(prompt).toContain('mcp-arckep-studio-higgsfield');
     expect(prompt).toContain('`estimate_video`');
