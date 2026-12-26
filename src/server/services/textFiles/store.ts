@@ -49,6 +49,10 @@ const fileNameSchema = z.string().min(1).max(255).refine(isValidFileName);
 
 const partSchema = z
   .object({
+    // The engine itself puts these two fields into a shortened saved call in the history (context.ts).
+    // A model copying that shape is a probable, not proven, cause of refusals. Only `text` is saved.
+    _continuationTailReadOnly: z.unknown().optional(),
+    _savedChars: z.unknown().optional(),
     documentId: z.string().uuid().optional(),
     fileName: fileNameSchema,
     final: z.boolean(),
@@ -58,6 +62,29 @@ const partSchema = z
       .refine((s) => !s.includes('\0') && isExactUtf8(s) && Buffer.byteLength(s) <= MAX_PART_BYTES),
   })
   .strict();
+
+// No limits like 512 here: classifyToolError reads a number from 400 to 599 as an HTTP status and may retry.
+const PART_FIELD_RULES: Record<string, string> = {
+  documentId: 'documentId must be the UUID from the result of part 1, or omitted',
+  fileName: 'fileName must be a plain file name without folders or special characters',
+  final: 'final must be true or false',
+  part: 'part must be a positive integer',
+  text: `text must contain the new source itself, up to ${MAX_PART_BYTES} bytes`,
+};
+
+/** Tells the model what to fix. Also goes to the log, so it never quotes values of the call. */
+const invalidPartMessage = ({ issues }: z.ZodError): string => {
+  const fixes = new Set<string>();
+  for (const issue of issues) {
+    if (issue.code === 'unrecognized_keys') {
+      const names = issue.keys.filter((key) => /^\w{1,40}$/.test(key));
+      fixes.add(['remove unknown fields', ...names].join(' '));
+    } else {
+      fixes.add(PART_FIELD_RULES[issue.path[0]] ?? 'arguments must be an object');
+    }
+  }
+  return `Nothing was saved. Fix the call: ${[...fixes].join('; ')}.`;
+};
 
 const patchEditSchema = z
   .object({
@@ -573,17 +600,18 @@ export class TextFileStore {
 
   async write(parent: string, raw: unknown, requestMessageId?: string): Promise<TextFileReceipt> {
     const parsed = partSchema.safeParse(raw);
-    if (
-      !parsed.success ||
-      !parent ||
-      !/^[\w-]{1,100}$/.test(this.userId) ||
-      !/^[\w-]{1,100}$/.test(this.topicId)
-    )
+    if (!parsed.success) throw new TextFileError('invalid_part', invalidPartMessage(parsed.error));
+    if (!parent || !/^[\w-]{1,100}$/.test(this.userId) || !/^[\w-]{1,100}$/.test(this.topicId))
       throw new TextFileError('invalid_part');
     const { documentId: requested, fileName, final, part, text } = parsed.data;
-    if ((!requested && part !== 1) || (!final && !text.length))
-      throw new TextFileError('invalid_part');
+    if (!final && !text.length)
+      throw new TextFileError(
+        'invalid_part',
+        'Nothing was saved. Fix the call: text is empty, only the final part may be empty.',
+      );
     if (!(await this.ownsTopic())) throw new TextFileError('not_found');
+    // A model that writes several parts in one answer cannot know documentId yet. Without it a part belongs
+    // to the file with exactly this name started in the same turn (parent), never to an older one.
     const documentId =
       requested ?? scopedId('document', this.userId, this.topicId, parent, fileName);
     const hash = digest(text);
@@ -599,7 +627,15 @@ export class TextFileStore {
     let bytes = Buffer.from(text);
     if (part > 1) {
       const previous = await this.latest(documentId, part - 1);
-      if (!previous) throw new TextFileError('not_found');
+      if (!previous) {
+        const last = (await this.latest(documentId))?.checkpoint.part;
+        throw new TextFileError(
+          'not_found',
+          last
+            ? `Nothing was saved: part ${part - 1} is not saved yet. The last saved part of documentId="${documentId}" is ${last}. Send part ${last + 1} next with this documentId.`
+            : `Nothing was saved: there is no saved part 1 for ${requested ? 'this documentId in this conversation' : 'this fileName in the current turn'}. Pass documentId from the result of part 1, or start the file with part 1 without documentId.`,
+        );
+      }
       if (previous.checkpoint.status !== 'draft' || previous.checkpoint.fileName !== fileName)
         throw new TextFileError('part_conflict');
       requestMessageId = previous.checkpoint.requestMessageId;
