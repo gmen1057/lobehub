@@ -30,6 +30,48 @@ const annotations = [
   },
 ];
 const payload = { model: 'deepseek-flash', provider: 'deepseek' };
+
+/**
+ * #bug-333: форма реального запроса чата, который DeepSeek отклонил 26.12.2026 (HTTP 400,
+ * invalid_request_error) вместе с `{ type: 'deepseek_web_search' }` в конце `tools`:
+ * «tools: client tools can only be used together with `deepseek_web_search` in thinking mode».
+ * Состав и порядок инструментов — как ушли; описания, схемы и сообщения убраны.
+ */
+const rejectedRequest = {
+  frequency_penalty: 0,
+  model: 'deepseek-flash',
+  presence_penalty: 0,
+  stream: true,
+  temperature: 1,
+  thinking: { type: 'disabled' },
+  tools: [
+    'arckep-workspace____listProjectFiles____builtin',
+    'arckep-workspace____searchProjectFiles____builtin',
+    'arckep-workspace____readProjectFile____builtin',
+    'arckep-workspace____patchProjectFile____builtin',
+    'arckep-workspace____writeProjectFile____builtin',
+    'arckep-workspace____writeProjectFilePart____builtin',
+    'arckep-workspace____deleteProjectFile____builtin',
+    'lobe-activator____activateTools____builtin',
+    'lobe-activator____activateSkill____builtin',
+    'lobe-knowledge-base____searchKnowledgeBase____builtin',
+    'lobe-knowledge-base____readKnowledge____builtin',
+    'lobe-calculator____calculate____builtin',
+    'lobe-calculator____evaluate____builtin',
+    'lobe-calculator____sort____builtin',
+    'lobe-calculator____base____builtin',
+    'lobe-calculator____differentiate____builtin',
+    'lobe-calculator____defintegrate____builtin',
+    'lobe-calculator____integrate____builtin',
+    'lobe-calculator____execute____builtin',
+    'lobe-calculator____limit____builtin',
+    'lobe-calculator____solve____builtin',
+  ].map((name) => ({
+    function: { name, parameters: { properties: {}, type: 'object' } },
+    type: 'function',
+  })),
+  top_p: 1,
+};
 const chunk = (delta: any, extra = {}) => ({ id: 'ds', choices: [{ index: 0, delta, ...extra }] });
 const consume = async (stream: ReadableStream) => {
   for await (const _ of stream as any) {
@@ -57,6 +99,24 @@ describe('DeepSeek application tools', () => {
     });
     expect(() => handle({ model: 'deepseek-v4-pro', read_url: true })).toThrow();
     expect(handle({ model: 'deepseek-v4-pro', enabledSearch: true }).tools).toBeUndefined();
+
+    // #bug-333: без размышлений встроенный поиск и функции вместе не уходят, функции остаются все.
+    const { tools } = rejectedRequest;
+    const search = { type: 'deepseek_web_search' };
+    const noThinking = handle({ ...rejectedRequest, enabledSearch: true });
+    expect(noThinking.tools).toEqual(tools);
+    expect(noThinking.thinking).toEqual({ type: 'disabled' });
+    // Без функций клиента поиск разрешён и при выключенных размышлениях.
+    expect(handle({ ...rejectedRequest, enabledSearch: true, tools: undefined }).tools).toEqual([
+      search,
+    ]);
+    // С размышлениями (явно и по умолчанию) бесплатный поиск и функции идут вместе, как раньше.
+    for (const thinking of [{ type: 'enabled' }, undefined]) {
+      expect(handle({ ...rejectedRequest, enabledSearch: true, thinking }).tools).toEqual([
+        ...tools,
+        search,
+      ]);
+    }
   });
 
   it('keeps complete signed steps, Unicode citation offsets and progress through stream and history conversion', async () => {
