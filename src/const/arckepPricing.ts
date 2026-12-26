@@ -1,18 +1,22 @@
 /**
- * arckep: shared pricing constants for stats display.
- *
- * LobeChat stores `messages.metadata.cost` in USD (computed from tokens ×
- * upstream model pricing). Our billing-proxy charges the user in RUB at our
- * own rate (custom per-model, typically ×1.1 markup over upstream). The stats
- * page wouldn't match actual balance deductions if we kept dollars.
- *
- * This constant is what we multiply LobeChat's stored USD cost by when
- * rendering the `/settings/stats` page so it matches user expectations and
- * balance widget. It's a display-only conversion — real billing happens in
- * our FastAPI billing_proxy with per-model precision.
+ * The legacy /settings/stats page estimates RUB from messages.metadata.cost (USD).
+ * Studio shows actual charges and refunds from its balance ledger.
  */
-export const ARCKEP_RUB_PER_USD = 110;
+export const ARCKEP_RUB_PER_USD = 125;
 export const ARCKEP_CURRENCY_SYMBOL = '₽';
+
+// Mirror image-studio app.data.sell_pricing.chat_rate_at. Use the first whole millisecond
+// at or after each production cutover (including the five-minute grace for 125).
+const RATE_115_FROM = Date.parse('2026-11-10T00:00:00+03:00');
+const RATE_120_FROM = Date.parse('2026-11-23T02:14:39.467Z');
+const RATE_125_FROM = Date.parse('2026-12-26T04:17:19.908Z');
+
+const chatRateAt = (at: number): number => {
+  if (at < RATE_115_FROM) return 110;
+  if (at < RATE_120_FROM) return 115;
+  if (at < RATE_125_FROM) return 120;
+  return ARCKEP_RUB_PER_USD;
+};
 
 /**
  * A request that goes through OpenRouter is charged 5.5% more (OpenRouter's card
@@ -50,8 +54,9 @@ export const isOpenRouterRoute = (provider?: string | null, model?: string | nul
   return OPENROUTER_PREFIXES.has(model.split('/')[0]);
 };
 
-/** Convert USD → RUB at arckep display rate. */
-export const usdToRub = (usd: number): number => usd * ARCKEP_RUB_PER_USD;
+/** Undated estimates use the current rate. */
+export const usdToRub = (usd: number, at = Number.POSITIVE_INFINITY): number =>
+  usd * chatRateAt(at);
 
 interface SpendRecord {
   createdAt?: Date | string | number | null;
@@ -60,19 +65,14 @@ interface SpendRecord {
   spend?: number | null;
 }
 
-// A request without a date is treated as a current one.
-const chargedWithFee = (createdAt: SpendRecord['createdAt']): boolean => {
-  if (createdAt === null || createdAt === undefined) return true;
-  const at = new Date(createdAt).getTime();
-  return Number.isNaN(at) || at >= ARCKEP_OPENROUTER_FEE_FROM;
+/** Apply both the base rate and the OpenRouter fee in effect at the time of the request. */
+export const spendToRub = (usd: number, record: Omit<SpendRecord, 'spend'>): number => {
+  const timestamp = new Date(record.createdAt ?? Number.NaN).getTime();
+  const at = Number.isNaN(timestamp) ? Number.POSITIVE_INFINITY : timestamp;
+  const withFee =
+    at >= ARCKEP_OPENROUTER_FEE_FROM && isOpenRouterRoute(record.provider, record.model);
+  return usdToRub(usd, at) * (withFee ? ARCKEP_OPENROUTER_FEE : 1);
 };
-
-/** USD → RUB of one request, as charged: ×1.055 when it went through OpenRouter after the switch. */
-export const spendToRub = (usd: number, record: Omit<SpendRecord, 'spend'>): number =>
-  usdToRub(usd) *
-  (isOpenRouterRoute(record.provider, record.model) && chargedWithFee(record.createdAt)
-    ? ARCKEP_OPENROUTER_FEE
-    : 1);
 
 /** RUB total of several requests, each at its own route rate. */
 export const recordsSpendRub = (records?: SpendRecord[] | null): number =>
