@@ -1,3 +1,6 @@
+import { levelFromCallParams } from './reasoningLevels';
+import { resolveServerModelParams } from './serverModelParams';
+
 /**
  * arckep (19.10.2026): поиск в интернете в чате студии — две ветки.
  *
@@ -9,7 +12,8 @@
  *    список провайдеров брался из model-bank (DEFAULT_MODEL_PROVIDER_LIST), но индекс model-bank его не
  *    экспортирует: список был пуст, и поиск включался только у моделей с пометкой в карточке (21 из 48).
  * 2. «Поиск Arckep» (подключение студии mcp-arckep-studio-web → публичный API /tools/search и
- *    /tools/fetch, платный по вызову) — моделям без встроенного поиска: OpenRouter и DeepSeek Pro напрямую; Flash использует native tools.
+ *    /tools/fetch, платный по вызову) — моделям без встроенного поиска: OpenRouter и DeepSeek Pro напрямую; Flash использует native tools,
+ *    а с выключенными размышлениями — тоже «Поиск Arckep» (см. isFlashThinkingDisabled).
  *    OpenRouter `:online` не подходит: он ищет в каждом сообщении (не по выбору модели), стоит ≈0,007 $
  *    вне цены ответа (проба 19.10: usage.cost 0,0072 $ при ответе на копейки). Раньше такие модели
  *    искали через песочницу с кодом — 11–55 с и 34–71 тыс. входных токенов.
@@ -40,6 +44,7 @@ export const ARCKEP_WEB_SEARCH_CONNECTOR = 'mcp-arckep-studio-web';
 
 type SearchChatConfig =
   | {
+      arckepReasoningLevel?: string;
       deepseekDataGuardProtected?: boolean;
       searchMode?: string;
       useModelBuiltinSearch?: boolean;
@@ -106,8 +111,30 @@ export const resolveServerEnabledSearch = async (
 };
 
 /**
+ * arckep (26.12.2026, #bug-333): DeepSeek Flash с выключенными размышлениями не принимает встроенный поиск
+ * рядом с инструментами чата — HTTP 400 «tools: client tools can only be used together with
+ * `deepseek_web_search` in thinking mode». Смотрим на те же итоговые параметры, что уйдут в вызов
+ * (`call_llm` → resolveServerModelParams); 'none' здесь — то же условие, по которому deepseek/index.ts
+ * (handlePayload) не добавляет встроенный поиск.
+ */
+const isFlashThinkingDisabled = async (
+  agentConfig: { chatConfig?: SearchChatConfig } | undefined,
+  model: string,
+  provider: string,
+): Promise<boolean> => {
+  if (provider !== 'deepseek' || model !== 'deepseek-flash') return false;
+  const callParams = await resolveServerModelParams(
+    agentConfig as Parameters<typeof resolveServerModelParams>[0],
+    model,
+    provider,
+  );
+  return levelFromCallParams(callParams) === 'none';
+};
+
+/**
  * Какое подключение «Поиск Arckep» включить сразу (не по activateTools) на этот вызов: поиск не выключен, а
- * встроенного поиска у модели нет или человек от него отказался. Пусто — ничего добавлять не надо.
+ * встроенного поиска у модели нет, человек от него отказался или провайдер не примет его в этом режиме
+ * (isFlashThinkingDisabled). Пусто — ничего добавлять не надо.
  * Если подключение у человека не установлено (удалил на странице «Подключения»), движок инструмента не найдёт и
  * просто пойдёт без него.
  */
@@ -118,7 +145,11 @@ export const resolveArckepSearchPluginIds = async (
 ): Promise<string[]> => {
   if (!model || !provider) return [];
   if (isSearchOff(agentConfig?.chatConfig)) return [];
-  if (await resolveServerEnabledSearch(agentConfig, model, provider)) return [];
+  if (
+    (await resolveServerEnabledSearch(agentConfig, model, provider)) &&
+    !(await isFlashThinkingDisabled(agentConfig, model, provider))
+  )
+    return [];
   return [ARCKEP_WEB_SEARCH_CONNECTOR];
 };
 

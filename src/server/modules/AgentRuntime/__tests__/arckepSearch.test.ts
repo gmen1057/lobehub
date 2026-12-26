@@ -164,6 +164,21 @@ it('gives only direct DeepSeek Flash native search, retaining Pro/OpenRouter fal
   ]);
 });
 
+// #bug-333: без размышлений DeepSeek отклоняет встроенный поиск рядом с инструментами чата (HTTP 400).
+it.each([
+  { chatConfig: { arckepReasoningLevel: 'none' }, expected: [ARCKEP_WEB_SEARCH_CONNECTOR] },
+  { chatConfig: { arckepReasoningLevel: 'high' }, expected: [] },
+  { chatConfig: {}, expected: [] },
+  { chatConfig: { arckepReasoningLevel: 'none', searchMode: 'off' }, expected: [] },
+])(
+  'gives DeepSeek Flash the Arckep search only when thinking is off: $chatConfig',
+  async ({ chatConfig, expected }) => {
+    expect(
+      await resolveArckepSearchPluginIds({ chatConfig }, 'deepseek-flash', 'deepseek'),
+    ).toEqual(expected);
+  },
+);
+
 describe('Gemini 4 routing away from Google native googleSearch to mcp-arckep-studio-web', () => {
   const gemini4Models = [
     'gemini-4-carbon',

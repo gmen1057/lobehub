@@ -55,7 +55,18 @@ export const params = {
       if (!native && (read_url || safety_check))
         throw new Error('DeepSeek application tools require deepseek-flash');
       const tools: any[] = [...(payload.tools ?? [])];
-      if (native && enabledSearch && !tools.some((tool) => tool.type === 'deepseek_web_search'))
+      // arckep (26.12.2026, #bug-333): без размышлений DeepSeek не принимает встроенный поиск рядом с
+      // функциями клиента — HTTP 400 «tools: client tools can only be used together with
+      // `deepseek_web_search` in thinking mode» (ответ API 26.12.2026, в справке запрета нет). Без функций
+      // поиск разрешён: https://api-docs.deepseek.com/guides/web_tools. В чате взамен подключается
+      // «Поиск Arckep» — resolveArckepSearchPluginIds, условие «размышления выключены» там то же.
+      const searchRejected = isThinkingDisabled && tools.some((tool) => tool.type === 'function');
+      if (
+        native &&
+        enabledSearch &&
+        !searchRejected &&
+        !tools.some((tool) => tool.type === 'deepseek_web_search')
+      )
         tools.push({ type: 'deepseek_web_search' });
       if (native && read_url && !tools.some((tool) => tool.type === 'deepseek_read_url'))
         tools.push({ type: 'deepseek_read_url' });
