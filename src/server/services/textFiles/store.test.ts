@@ -22,6 +22,7 @@ import {
 } from '@/server/services/topicContext/codeArtifacts';
 
 import { FileUploadService } from '../../../../packages/openapi/src/services/file.service';
+import { compactWriterContext } from './context';
 import {
   MAX_SOURCE_BYTES,
   parseTextFileReceipt,
@@ -236,6 +237,59 @@ describe('durable source parts', () => {
     await expect(store().write('p', { fileName, final: true, part: 1, text: 'x' })).rejects.toThrow(
       'invalid_part',
     );
+  });
+
+  // Reconstruction, not a recorded call: the arguments of that refusal were lost. The shape comes from
+  // the engine's own shortened history, which the model probably copied.
+  it('ignores the engine notes of a shortened call and saves only the text', async () => {
+    const part1 = { fileName: 'notes.ts', final: false, part: 1, text: 'a'.repeat(6000) };
+    const first = await store().write('notes', part1);
+    const [shortened] = compactWriterContext([
+      {
+        role: 'assistant',
+        tool_calls: [
+          {
+            function: {
+              arguments: JSON.stringify(part1),
+              name: 'arckep-text-file____writePart____builtin',
+            },
+            id: 'call',
+          },
+        ],
+      },
+      { content: RECEIPT_PREFIX + JSON.stringify(first), role: 'tool', tool_call_id: 'call' },
+    ]);
+    const copied = {
+      ...JSON.parse(shortened.tool_calls[0].function.arguments),
+      documentId: first.documentId,
+      part: 2,
+    };
+    expect(copied).toHaveProperty('_continuationTailReadOnly');
+
+    await expect(store().write('notes', copied)).rejects.toThrow(/invalid_part.*text must contain/);
+    await expect(store().write('notes', { ...copied, extra: 1, text: 'b' })).rejects.toThrow(
+      /invalid_part.*remove unknown fields extra\.$/,
+    );
+    const second = await store().write('notes', { ...copied, text: 'b' });
+    expect(savedText(second.fileId)).toBe(part1.text + 'b');
+  });
+
+  it('names wrong fields without quoting their values', async () => {
+    const error = await store()
+      .write('p', { documentId: '', fileName: 'secret/a.ts', final: false, part: 1, text: 'x' })
+      .catch((error_) => error_);
+    expect(error.code).toBe('invalid_part');
+    expect(error.detailsMessage).toMatch(/documentId must be.*fileName must be/);
+    expect(error.detailsMessage).not.toContain('secret');
+  });
+
+  it('never attaches a part without documentId to a file of another turn', async () => {
+    const input = { fileName: 'same.ts', final: false, part: 1, text: 'old' };
+    const old = await store().write('turn-1', input);
+    await expect(store().write('turn-2', { ...input, part: 2, text: 'new' })).rejects.toThrow(
+      /not_found.*no saved part 1 for this fileName in the current turn/,
+    );
+    expect((await store().list()).filter(({ fileName }) => fileName === 'same.ts')).toEqual([old]);
   });
 });
 

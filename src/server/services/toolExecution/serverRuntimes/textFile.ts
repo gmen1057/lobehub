@@ -111,9 +111,11 @@ export const textFileRuntime: ServerRuntimeRegistration = {
         if (isTextFileError && error.detailsMessage) {
           errorPayload.message = error.detailsMessage;
         }
-        console.warn('[text-file]', { ...fields, stage: 'write_failed', reason });
+        // The database does not keep the arguments, so this message is the only lasting trace of the reason.
+        console.warn('[text-file]', { ...fields, stage: 'write_failed', ...errorPayload });
         return {
           content: 'ARCKEP_TEXT_FILE_ERROR_V1\n' + JSON.stringify(errorPayload),
+          ...(isTextFileError ? { error: { code: 'INVALID_ARGUMENT', message: reason } } : {}),
           success: false,
         };
       }
