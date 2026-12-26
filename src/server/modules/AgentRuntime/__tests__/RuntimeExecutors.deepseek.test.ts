@@ -80,60 +80,66 @@ it('withdraws refused partial text and thinking from persisted message, state an
   expect(chat).toHaveBeenCalledOnce();
 });
 
-it('preserves deepseek-v4-pro reasoning_content in agent state across single-tool steps', async () => {
-  const state = AgentRuntime.createInitialState({
-    operationId: 'op-v4-pro',
-    metadata: { agentId: 'a', topicId: 't' },
-    status: 'running',
-  });
-  const call = {
-    id: 'call_00_activate',
-    type: 'function',
-    function: {
-      name: 'lobe-activator____activateTools____builtin',
-      arguments: '{"identifiers":["mcp-arckep-e2b-sandbox"]}',
-    },
-  };
-  const chat = vi.fn(async (_payload, options) => {
-    await options.callback.onThinking('Need to activate sandbox before reading anchors.');
-    await options.callback.onText('Активирую песочницу.');
-    await options.callback.onToolsCalling({ toolsCalling: [call] });
-    return new Response('');
-  });
-  vi.mocked(initModelRuntimeFromDB).mockResolvedValue({ chat } as any);
-  const ctx: any = {
-    operationId: 'op-v4-pro',
-    stepIndex: 0,
-    userId: 'user',
-    messageModel: {
-      create: vi.fn(async () => ({ id: 'assistant-1' })),
-      query: vi.fn(async () => []),
-      update: vi.fn(),
-    },
-    streamManager: { publishStreamEvent: vi.fn(), publishStreamChunk: vi.fn() },
-    toolExecutionService: { executeTool: vi.fn() },
-    loadAgentState: vi.fn(async () => state),
-  };
+it.each([
+  ['deepseek-v4-pro', 'deepseek'],
+  ['moonshotai/kimi-k3.2-flash', 'openrouter'],
+])(
+  'preserves %s reasoning_content in agent state across single-tool steps',
+  async (model, provider) => {
+    const state = AgentRuntime.createInitialState({
+      operationId: 'op-v4-pro',
+      metadata: { agentId: 'a', topicId: 't' },
+      status: 'running',
+    });
+    const call = {
+      id: 'call_00_activate',
+      type: 'function',
+      function: {
+        name: 'lobe-activator____activateTools____builtin',
+        arguments: '{"identifiers":["mcp-arckep-e2b-sandbox"]}',
+      },
+    };
+    const chat = vi.fn(async (_payload, options) => {
+      await options.callback.onThinking('Need to activate sandbox before reading anchors.');
+      await options.callback.onText('Активирую песочницу.');
+      await options.callback.onToolsCalling({ toolsCalling: [call] });
+      return new Response('');
+    });
+    vi.mocked(initModelRuntimeFromDB).mockResolvedValue({ chat } as any);
+    const ctx: any = {
+      operationId: 'op-v4-pro',
+      stepIndex: 0,
+      userId: 'user',
+      messageModel: {
+        create: vi.fn(async () => ({ id: 'assistant-1' })),
+        query: vi.fn(async () => []),
+        update: vi.fn(),
+      },
+      streamManager: { publishStreamEvent: vi.fn(), publishStreamChunk: vi.fn() },
+      toolExecutionService: { executeTool: vi.fn() },
+      loadAgentState: vi.fn(async () => state),
+    };
 
-  const result: any = await createRuntimeExecutors(ctx).call_llm!(
-    {
-      type: 'call_llm',
-      payload: { model: 'deepseek-v4-pro', provider: 'deepseek', messages: [], tools: [] },
-    } as any,
-    state,
-  );
+    const result: any = await createRuntimeExecutors(ctx).call_llm!(
+      {
+        type: 'call_llm',
+        payload: { model, provider, messages: [], tools: [] },
+      } as any,
+      state,
+    );
 
-  const message = result.newState.messages.at(-1);
-  expect(message).toMatchObject({
-    content: 'Активирую песочницу.',
-    reasoning_content: 'Need to activate sandbox before reading anchors.',
-    role: 'assistant',
-    tool_calls: [call],
-  });
-  expect(ctx.messageModel.update.mock.calls.at(-1)[1].reasoning).toEqual({
-    content: 'Need to activate sandbox before reading anchors.',
-  });
-});
+    const message = result.newState.messages.at(-1);
+    expect(message).toMatchObject({
+      content: 'Активирую песочницу.',
+      reasoning_content: 'Need to activate sandbox before reading anchors.',
+      role: 'assistant',
+      tool_calls: [call],
+    });
+    expect(ctx.messageModel.update.mock.calls.at(-1)[1].reasoning).toEqual({
+      content: 'Need to activate sandbox before reading anchors.',
+    });
+  },
+);
 
 it('prefers deepseek-flash grounding final-step reasoning_content, falling back to thinkingContent when grounding omits it', async () => {
   const runFlash = async (groundingData: any, thought: string) => {

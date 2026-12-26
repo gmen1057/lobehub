@@ -100,6 +100,41 @@ describe('LobeOpenRouterAI - custom features', () => {
   });
 
   describe('handlePayload', () => {
+    it.each(['low', 'medium', 'high', 'xhigh', 'max'] as const)(
+      'keeps Kimi Flash %s, tool reasoning and the owned video marker',
+      async (effort) => {
+        const video = { type: 'video_url', video_url: { url: 'arckep-media://' + 'b'.repeat(32) } };
+        await instance.chat({
+          messages: [
+            { content: [video], role: 'user' },
+            {
+              content: '',
+              reasoning_content: 'read',
+              role: 'assistant',
+              tool_calls: [
+                { function: { arguments: '{}', name: 'read' }, id: 'a', type: 'function' },
+              ],
+            },
+            { content: '42', role: 'tool', tool_call_id: 'a' },
+          ] as any,
+          model: 'moonshotai/kimi-k3.2-flash',
+          reasoning_effort: effort,
+          stream: true,
+        });
+        expect(instance['client'].chat.completions.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            messages: expect.arrayContaining([
+              expect.objectContaining({ content: expect.arrayContaining([video]) }),
+              expect.objectContaining({ reasoning_content: 'read', role: 'assistant' }),
+              expect.objectContaining({ role: 'tool', tool_call_id: 'a' }),
+            ]),
+            reasoning: { effort },
+          }),
+          expect.anything(),
+        );
+      },
+    );
+
     it('should default stream to true', async () => {
       await instance.chat({
         messages: [{ content: 'Hello', role: 'user' }],

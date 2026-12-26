@@ -159,7 +159,11 @@ export const params = {
             max_tokens: thinking?.budget_tokens,
           };
         } else if (reasoning_effort) {
-          reasoning = { effort: reasoning_effort === 'max' ? 'xhigh' : reasoning_effort };
+          // K3.2 Flash distinguishes xhigh and max. Keep the existing encoding for other routes.
+          const supportsMax = model === 'moonshotai/kimi-k3.2-flash';
+          reasoning = {
+            effort: reasoning_effort === 'max' && !supportsMax ? 'xhigh' : reasoning_effort,
+          };
         } else if (thinkingLevel) {
           reasoning = { effort: thinkingLevel };
         }

@@ -28,7 +28,7 @@ export interface ArckepStudioReasoningSpec {
   levels: readonly ArckepReasoningLevel[];
 }
 
-export const ARCKEP_STUDIO_MODEL_COUNT = 39;
+export const ARCKEP_STUDIO_MODEL_COUNT = 40;
 
 type StudioCard = AIChatModelCard & { abilities?: { audio?: boolean } };
 export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCard[]> = {
@@ -613,6 +613,30 @@ export const ARCKEP_STUDIO_MODEL_CARDS: Record<ArckepStudioProviderId, StudioCar
         functionCall: true,
         reasoning: true,
         search: false,
+        structuredOutput: true,
+        video: true,
+        vision: true,
+      },
+      contextWindowTokens: 1_048_576,
+      description:
+        'Сравнивает снимки экрана, разбирает видео и находит нужные фрагменты в длинных текстах и коде.',
+      displayName: 'Kimi K3.2 Flash',
+      enabled: true,
+      id: 'moonshotai/kimi-k3.2-flash',
+      maxOutput: 943_718,
+      pricing: {
+        units: [
+          { name: 'textInput', rate: 0.3, strategy: 'fixed', unit: 'millionTokens' },
+          { name: 'textOutput', rate: 1.2, strategy: 'fixed', unit: 'millionTokens' },
+        ],
+      },
+      type: 'chat',
+    },
+    {
+      abilities: {
+        functionCall: true,
+        reasoning: true,
+        search: false,
         structuredOutput: false,
         video: true,
         vision: true,
@@ -1118,6 +1142,7 @@ export const ARCKEP_STUDIO_CHAT_MODEL_STRINGS: Record<ArckepStudioProviderId, re
   openrouter: [
     '+openrouter/free=Бесплатные модели<200000:fc:vision>',
     '+meta/muse-wonder=Meta Muse Wonder<1048576:fc:vision:reasoning>',
+    '+moonshotai/kimi-k3.2-flash=Kimi K3.2 Flash<1048576:fc:vision:reasoning>',
     '+moonshotai/kimi-k3.1-pro=Kimi K3.1 Pro<1048576:fc:vision:reasoning>',
     '+moonshotai/kimi-k2.7-code=Kimi K2.7 Code<262144:fc:vision:reasoning>',
     '+mistralai/mistral-large-4-0=Mistral Large 4<1048576:fc:vision:reasoning>',
@@ -1263,6 +1288,11 @@ export const ARCKEP_STUDIO_REASONING_SPECS: Record<
       auto: 'auto',
       kind: 'reasoningEffort',
       levels: ['low', 'high', 'max'],
+    },
+    'moonshotai/kimi-k3.2-flash': {
+      auto: 'auto',
+      kind: 'reasoningEffort',
+      levels: ['low', 'medium', 'high', 'xhigh', 'max'],
     },
     'openrouter/free': { auto: null, kind: null, levels: [] },
     'tencent/hy4': { auto: 'high', kind: 'reasoningEffort', levels: ['none', 'low', 'high'] },
