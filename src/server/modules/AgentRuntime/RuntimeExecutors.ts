@@ -3149,7 +3149,9 @@ export const createRuntimeExecutors = (
             const inlineReasoningContent =
               typeof deepseekGroundingReasoning === 'string'
                 ? deepseekGroundingReasoning
-                : (provider === 'deepseek' || (provider === 'qwen' && model === 'qwen4-max')) &&
+                : (provider === 'deepseek' ||
+                      (provider === 'qwen' && model === 'qwen4-max') ||
+                      (provider === 'openrouter' && model === 'moonshotai/kimi-k3.2-flash')) &&
                     thinkingContent
                   ? thinkingContent
                   : undefined;

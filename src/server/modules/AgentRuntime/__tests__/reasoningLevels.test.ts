@@ -255,6 +255,11 @@ describe('resolveReasoningProfile (arckep: ступени модели)', () => 
       expect(reasoningCallParams(m4Profile!, 'high'), id).toEqual({ reasoning_effort: 'high' });
     }
 
+    expect(resolveReasoningProfile('moonshotai/kimi-k3.2-flash', 'openrouter', [])).toEqual({
+      kind: 'reasoningEffort',
+      levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    });
+
     expect(resolveReasoningProfile('moonshotai/kimi-k3.1-pro', 'openrouter', [])).toEqual({
       kind: 'reasoningEffort',
       levels: ['low', 'high', 'max'],
