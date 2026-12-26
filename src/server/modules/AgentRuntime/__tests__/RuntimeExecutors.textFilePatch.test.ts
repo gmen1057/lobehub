@@ -1,20 +1,35 @@
 // @vitest-environment node
+import type { AgentState } from '@lobechat/agent-runtime';
 import { AgentRuntime } from '@lobechat/agent-runtime';
 import { TopicReferenceIdentifier } from '@lobechat/builtin-tool-topic-reference';
 import { TEXT_FILE_TOOL } from '@lobechat/builtin-tools';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { getTestDB } from '@/database/core/getTestDB';
+import { topics, users } from '@/database/schemas';
 import { serverMessagesEngine } from '@/server/modules/Mecha/ContextEngineering';
 import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
-import { RECEIPT_PREFIX } from '@/server/services/textFiles/store';
+import { parseTextFileReceipt, RECEIPT_PREFIX } from '@/server/services/textFiles/store';
+import { ToolExecutionService } from '@/server/services/toolExecution';
+import { BuiltinToolsExecutor } from '@/server/services/toolExecution/builtin';
 
 import { buildDefaultAnthropicPayload } from '../../../../../packages/model-runtime/src/core/anthropicCompatibleFactory';
 import { createRuntimeExecutors, type RuntimeExecutorContext } from '../RuntimeExecutors';
 
+const { blobs } = vi.hoisted(() => ({ blobs: new Map<string, Buffer>() }));
+
 vi.mock('@/server/modules/ModelRuntime', () => ({ initModelRuntimeFromDB: vi.fn() }));
 vi.mock('@/server/modules/Mecha/ContextEngineering', () => ({ serverMessagesEngine: vi.fn() }));
 vi.mock('@/server/services/message', () => ({ MessageService: class {} }));
-vi.mock('@/server/services/file', () => ({ FileService: class {} }));
+vi.mock('@/server/services/file', () => ({
+  FileService: class {
+    getFileByteArray = async (key: string) => blobs.get(key);
+    uploadBuffer = async (key: string, data: Buffer) => {
+      blobs.set(key, data);
+      return { key };
+    };
+  },
+}));
 vi.mock('@/envs/file', () => ({ fileEnv: { NEXT_PUBLIC_S3_FILE_PATH: 'files' } }));
 vi.mock('@/server/services/agentDocuments', () => ({ AgentDocumentsService: vi.fn() }));
 vi.mock('../arckepSearch', () => ({ resolveServerEnabledSearch: vi.fn(async () => false) }));
@@ -519,7 +534,12 @@ describe('RuntimeExecutors arckep-text-file/patchFile & co-activation', () => {
   // Provider caches reuse only an identical request start, so every request must begin with the previous one.
   it.each([
     { executor: 'call_tool', rewritesExpected: 0, model: 'claude-opus-5-5', promptChars: 400 },
-    { executor: 'call_tools_batch', rewritesExpected: 0, model: 'claude-opus-5-5', promptChars: 400 },
+    {
+      executor: 'call_tools_batch',
+      rewritesExpected: 0,
+      model: 'claude-opus-5-5',
+      promptChars: 400,
+    },
     // The prompt alone is above the 92K limit of this model on every step.
     { executor: 'call_tool', rewritesExpected: 1, model: 'claude-haiku-5-5', promptChars: 500_000 },
   ] as const)(
@@ -634,4 +654,230 @@ describe('RuntimeExecutors arckep-text-file/patchFile & co-activation', () => {
       expect(rewrites).toBe(rewritesExpected);
     },
   );
+});
+
+describe('RuntimeExecutors arckep-text-file/writePart parts of one answer (#bug-332)', () => {
+  const userId = 'user_1';
+  const topicId = 'topic_1';
+  let serverDB: Awaited<ReturnType<typeof getTestDB>>;
+
+  beforeAll(async () => {
+    serverDB = await getTestDB();
+    await serverDB.insert(users).values({ id: userId });
+    await serverDB.insert(topics).values({ id: topicId, userId });
+  });
+
+  // Taken from the refused calls of a real turn: call order, fields, types and sizes. The text is synthetic.
+  const REAL_PARTS = [
+    { bytes: 5636, chars: 3388, final: false },
+    { bytes: 7046, chars: 3956, final: false },
+    { bytes: 645, chars: 397, final: true },
+  ].map(({ bytes, chars, final }, index) => ({
+    final,
+    part: index + 1,
+    text: 'я'.repeat(bytes - chars) + 'x'.repeat(2 * chars - bytes),
+  }));
+
+  const writePart = (args: object, id: string) => ({
+    apiName: 'writePart',
+    arguments: JSON.stringify(args),
+    id,
+    identifier: TEXT_FILE_TOOL,
+    type: 'builtin' as const,
+  });
+
+  const makeState = (operationId: string) => {
+    const state = AgentRuntime.createInitialState({
+      messages: [{ content: 'Write a file', id: 'request', role: 'user' }] as any,
+      metadata: {
+        agentId: 'agent_1',
+        studioTextFileEnabled: true,
+        studioTextFileRequestId: 'request',
+        topicId,
+      },
+      operationId,
+    });
+    state.operationToolSet = {
+      enabledToolIds: [TEXT_FILE_TOOL],
+      manifestMap: { [TEXT_FILE_TOOL]: manifest(TEXT_FILE_TOOL, 'writePart') },
+      sourceMap: {},
+      tools: [],
+    };
+    return state;
+  };
+
+  const runAnswer = async (
+    ctx: RuntimeExecutorContext,
+    state: AgentState,
+    toolsCalling: { id: string }[],
+  ) => {
+    const payload = { parentMessageId: 'assistant', toolsCalling };
+    const { newState, nextContext } = await createRuntimeExecutors(ctx).call_tools_batch!(
+      { payload, type: 'call_tools_batch' } as any,
+      state,
+    );
+    const results = (nextContext?.payload as any)?.toolResults as any[] | undefined;
+    return { newState, results };
+  };
+
+  /** The real tool path with the test database and files kept in memory. */
+  const makeRealCtx = (operationId: string) => {
+    const { ctx } = makeRuntimeCtx(vi.fn());
+    return Object.assign(ctx, {
+      operationId,
+      serverDB,
+      toolExecutionService: new ToolExecutionService({
+        builtinToolsExecutor: new BuiltinToolsExecutor(serverDB, userId),
+        mcpService: {} as any,
+      }),
+    });
+  };
+
+  it.each([
+    // The server issues documentId in the result of part 1, so this answer could not contain it.
+    { alreadySaved: 0, answer: 'the whole file without documentId' },
+    { alreadySaved: 1, answer: 'the remaining parts with the issued documentId' },
+  ])('saves every part of a real answer: $answer', async ({ alreadySaved }) => {
+    const operationId = `op_parts_${alreadySaved}`;
+    const ctx = makeRealCtx(operationId);
+    const fileName = 'file.txt';
+    const calls = (parts: typeof REAL_PARTS, documentId?: string) =>
+      parts.map((part) => writePart({ documentId, fileName, ...part }, `call_${part.part}`));
+
+    let state = makeState(operationId);
+    let documentId: string | undefined;
+    if (alreadySaved) {
+      ({ newState: state } = await runAnswer(ctx, state, calls(REAL_PARTS.slice(0, alreadySaved))));
+      documentId = state.metadata?.studioTextFileCheckpoint.documentId;
+    }
+    const { newState, results } = await runAnswer(
+      ctx,
+      state,
+      calls(REAL_PARTS.slice(alreadySaved), documentId),
+    );
+
+    const outcomes = results!.map(
+      ({ data }) => data.state?.status ?? JSON.parse(data.content.split('\n')[1]).reason,
+    );
+    expect(outcomes).toEqual(['draft', 'draft', 'ready'].slice(alreadySaved));
+    expect(newState.metadata?.studioTextFileCheckpoint).toMatchObject({ part: 3, status: 'ready' });
+
+    const { fileId } = parseTextFileReceipt(results!.at(-1).data.content)!;
+    const saved = blobs.get(`files/${userId}/code-artifacts/${topicId}/${fileId}/source.txt`);
+    expect(saved?.toString('utf8')).toBe(REAL_PARTS.map(({ text }) => text).join(''));
+  });
+
+  it('explains the gap to the model and the log when storage fails on a middle part', async () => {
+    const operationId = 'op_parts_storage';
+    const fileName = 'private-name.txt';
+    const setBlob = vi.spyOn(blobs, 'set');
+    setBlob.mockImplementationOnce((key, data) => Map.prototype.set.call(blobs, key, data) as any);
+    setBlob.mockImplementationOnce(() => {
+      throw new Error('storage is down');
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const { newState, results } = await runAnswer(
+      makeRealCtx(operationId),
+      makeState(operationId),
+      REAL_PARTS.map((part) => writePart({ fileName, ...part }, `call_${part.part}`)),
+    );
+    const logged = JSON.stringify(warn.mock.calls);
+    vi.restoreAllMocks();
+
+    const { documentId } = newState.metadata?.studioTextFileCheckpoint ?? {};
+    expect(results!.map(({ isSuccess }) => isSuccess)).toEqual([true, false, false]);
+    expect(results![1].data.content).toContain('storage_error');
+    const refusal = JSON.parse(results![2].data.content.split('\n')[1]);
+    expect(refusal.reason).toBe('not_found');
+    expect(refusal.message).toContain(`documentId="${documentId}" is 1. Send part 2 next`);
+    expect(logged).toContain(JSON.stringify(refusal.message).slice(1, -1));
+    expect(logged).not.toContain(fileName);
+  });
+
+  it('does not retry a refused part whose message contains a 5xx part number', async () => {
+    const operationId = 'op_parts_no_retry';
+    const ctx = makeRealCtx(operationId);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await runAnswer(ctx, makeState(operationId), [
+      writePart({ fileName: 'file.txt', ...REAL_PARTS[0] }, 'call_1'),
+      writePart({ fileName: 'file.txt', final: true, part: 501, text: 'tail' }, 'call_501'),
+    ]);
+    const warnings = warn.mock.calls.length;
+    const ends = (ctx.streamManager.publishStreamEvent as ReturnType<typeof vi.fn>).mock.calls
+      .map(([, event]) => event)
+      .filter((event) => event.type === 'tool_end');
+    vi.restoreAllMocks();
+
+    expect(warnings).toBe(1);
+    expect(ends.map(({ data }) => data.attempts)).toEqual([1, 1]);
+    expect(ends[1].data.result.content).toContain('part 500 is not saved yet');
+  });
+
+  /** Tool calls that finish only on demand, to see what has started by then. */
+  const makeGatedTools = () => {
+    const started: string[] = [];
+    const finish = new Map<string, (error?: Error) => void>();
+    const executeTool = vi.fn(
+      ({ id }: { id: string }) =>
+        new Promise((resolve, reject) => {
+          started.push(id);
+          finish.set(id, (error) =>
+            error ? reject(error) : resolve({ content: id, executionTime: 1, success: true }),
+          );
+        }),
+    );
+    return { executeTool, finish, started };
+  };
+  const read = {
+    apiName: 'getTopicContext',
+    arguments: '{}',
+    id: 'read',
+    identifier: TopicReferenceIdentifier,
+    type: 'builtin' as const,
+  };
+
+  it('queues only file parts, goes on after a failed part and keeps the order of results', async () => {
+    const { executeTool, finish, started } = makeGatedTools();
+    const { ctx } = makeRuntimeCtx(executeTool);
+    const answer = runAnswer(ctx, makeState('op_queue'), [
+      writePart({}, 'part_1'),
+      writePart({}, 'part_2'),
+      read,
+      writePart({}, 'part_3'),
+    ]);
+
+    await vi.waitFor(() => expect(started.toSorted()).toEqual(['part_1', 'read']));
+    finish.get('part_1')!();
+    await vi.waitFor(() => expect(started).toHaveLength(3));
+    expect(started.at(-1)).toBe('part_2');
+    finish.get('part_2')!(new Error('tool crashed'));
+    await vi.waitFor(() => expect(started.at(-1)).toBe('part_3'));
+    finish.get('part_3')!();
+    finish.get('read')!();
+
+    const { results } = await answer;
+    expect(results!.map(({ toolCallId }) => toolCallId)).toEqual(['part_1', 'read', 'part_3']);
+  });
+
+  it('does not start queued parts after Stop', async () => {
+    const { executeTool, finish, started } = makeGatedTools();
+    const { ctx, publishStreamEvent } = makeRuntimeCtx(executeTool);
+    const stop = new AbortController();
+    ctx.signal = stop.signal;
+    const answer = runAnswer(ctx, makeState('op_stop'), [
+      writePart({}, 'part_1'),
+      writePart({}, 'part_2'),
+    ]);
+
+    await vi.waitFor(() => expect(started).toEqual(['part_1']));
+    stop.abort();
+    finish.get('part_1')!();
+
+    expect((await answer).newState.status).toBe('interrupted');
+    expect(started).toEqual(['part_1']);
+    const starts = publishStreamEvent.mock.calls.filter(([, event]) => event.type === 'tool_start');
+    expect(starts).toHaveLength(1);
+  });
 });

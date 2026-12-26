@@ -1085,6 +1085,26 @@ const buildUnresolvedToolErrorMessage = (
 const isTextFileSave = (call: ChatToolPayload, result: ToolExecutionResultResponse) =>
   call.identifier === TEXT_FILE_TOOL && result.success && Boolean(result.state);
 
+/**
+ * Starts the tool calls of one answer in parallel, except parts of text files: a model may write several parts
+ * in one answer, and each part needs the previous one saved. A failed part doesn't stop the queue, Stop does.
+ */
+const startToolCalls = (
+  calls: ChatToolPayload[],
+  signal: AbortSignal | undefined,
+  run: (call: ChatToolPayload, index: number) => Promise<void>,
+): Promise<void>[] => {
+  let lastPart: Promise<void> = Promise.resolve();
+  return calls.map((call, index) => {
+    if (call.identifier !== TEXT_FILE_TOOL || call.apiName !== 'writePart') return run(call, index);
+
+    const part = lastPart.then(() => (signal?.aborted ? undefined : run(call, index)));
+    // The caller still gets the error from `part`, the queue only waits for it.
+    lastPart = part.catch(() => {});
+    return part;
+  });
+};
+
 /** Shorten a turn that has a saved file: on the save itself or above the mid-turn compression threshold. */
 const compactAfterTools = (state: AgentState, saved: boolean) => {
   const limits = resolveCompressionThresholds(
@@ -4592,7 +4612,7 @@ export const createRuntimeExecutors = (
 
     const consumedUnresolvedIds: string[] = [];
     await Promise.all(
-      toolsToExecute.map(async (chatToolPayload: ChatToolPayload, idx: number) => {
+      startToolCalls(toolsToExecute, ctx.signal, async (chatToolPayload, idx) => {
         const toolName = `${chatToolPayload.identifier}/${chatToolPayload.apiName}`;
 
         if (chatToolPayload.identifier === UNRESOLVED_TOOL_IDENTIFIER) {
