@@ -795,6 +795,26 @@ describe('RuntimeExecutors arckep-text-file/writePart parts of one answer (#bug-
     expect(logged).not.toContain(fileName);
   });
 
+  it('does not retry a refused part whose message contains a 5xx part number', async () => {
+    const operationId = 'op_parts_no_retry';
+    const ctx = makeRealCtx(operationId);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await runAnswer(ctx, makeState(operationId), [
+      writePart({ fileName: 'file.txt', ...REAL_PARTS[0] }, 'call_1'),
+      writePart({ fileName: 'file.txt', final: true, part: 501, text: 'tail' }, 'call_501'),
+    ]);
+    const warnings = warn.mock.calls.length;
+    const ends = (ctx.streamManager.publishStreamEvent as ReturnType<typeof vi.fn>).mock.calls
+      .map(([, event]) => event)
+      .filter((event) => event.type === 'tool_end');
+    vi.restoreAllMocks();
+
+    expect(warnings).toBe(1);
+    expect(ends.map(({ data }) => data.attempts)).toEqual([1, 1]);
+    expect(ends[1].data.result.content).toContain('part 500 is not saved yet');
+  });
+
   /** Tool calls that finish only on demand, to see what has started by then. */
   const makeGatedTools = () => {
     const started: string[] = [];

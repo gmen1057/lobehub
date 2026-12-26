@@ -115,6 +115,7 @@ export const textFileRuntime: ServerRuntimeRegistration = {
         console.warn('[text-file]', { ...fields, stage: 'write_failed', ...errorPayload });
         return {
           content: 'ARCKEP_TEXT_FILE_ERROR_V1\n' + JSON.stringify(errorPayload),
+          ...(isTextFileError ? { error: { code: 'INVALID_ARGUMENT', message: reason } } : {}),
           success: false,
         };
       }
