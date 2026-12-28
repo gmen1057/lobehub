@@ -69,7 +69,13 @@ export const textFileRuntime: ServerRuntimeRegistration = {
           if (error.detailsMessage) errorPayload.message = error.detailsMessage;
           if (error.diagnostics?.length) errorPayload.diagnostics = error.diagnostics;
         }
-        console.warn('[text-file]', { ...fields, reason, stage: 'patch_failed' });
+        console.warn('[text-file]', {
+          ...fields,
+          reason,
+          stage: 'patch_failed',
+          // Names only the wrong fields. Messages of other refusals can contain file names.
+          ...(reason === 'invalid_patch' ? { message: errorPayload.message } : {}),
+        });
         return {
           content: 'ARCKEP_TEXT_FILE_ERROR_V1\n' + JSON.stringify(errorPayload),
           ...(isTextFileError ? { error: { code: 'INVALID_ARGUMENT', message: reason } } : {}),
