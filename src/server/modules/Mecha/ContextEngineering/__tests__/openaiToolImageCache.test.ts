@@ -77,6 +77,12 @@ const createCache = () => {
   };
 };
 
+const imageState = (callId: string) => ({
+  content: [
+    { data: `https://x.test/f/${callId}`, fileId: callId, mimeType: 'image/png', type: 'image' },
+  ],
+});
+
 const turn = (id: string, steps: number, imagesAt: number[]): any[] => [
   { content: 'task', id, role: 'user' },
   ...Array.from({ length: steps }, (_, i) => {
@@ -102,18 +108,7 @@ const turn = (id: string, steps: number, imagesAt: number[]): any[] => [
         content: 'y'.repeat(output),
         id: `${id}_t${i}`,
         plugin: { apiName: 'run', arguments: '{}', identifier: 'sandbox', type: 'default' },
-        pluginState: imagesAt.includes(i)
-          ? {
-              content: [
-                {
-                  data: `https://x.test/f/${callId}`,
-                  fileId: callId,
-                  mimeType: 'image/png',
-                  type: 'image',
-                },
-              ],
-            }
-          : undefined,
+        pluginState: imagesAt.includes(i) ? imageState(callId) : undefined,
         role: 'tool',
         tool_call_id: callId,
       },
@@ -122,13 +117,17 @@ const turn = (id: string, steps: number, imagesAt: number[]): any[] => [
 ];
 const answer = (id: string): any => ({ content: 'done', id, role: 'assistant' });
 
-const send = async (messages: UIChatMessage[]) => {
+/** Верхний список инструментов: за ход не меняется, подключённые приходят отдельными группами. */
+const TOP_TOOLS = [{ function: { name: 'activateTools' }, type: 'function' }];
+
+const send = async (messages: UIChatMessage[], additionalTools: any[] = []) => {
   const model = 'gpt-6.1-terra';
   const runtime = new LobeOpenAI({ apiKey: 'test' });
   const create = vi
     .spyOn(runtime['client'].responses, 'create')
     .mockResolvedValue(new ReadableStream() as any);
   await runtime.chat({
+    additionalTools,
     messages: (await serverMessagesEngine({
       capabilities: { isCanUseVision: () => true },
       messages,
@@ -137,6 +136,8 @@ const send = async (messages: UIChatMessage[]) => {
       toolResultImages: { resolveImageUrl: async ({ fileId }) => `${PNG}#${fileId}` },
     })) as any,
     model,
+    operationStartTools: TOP_TOOLS,
+    tools: TOP_TOOLS,
   } as any);
   return create.mock.calls[0][0] as any;
 };
@@ -177,5 +178,92 @@ describe('кэш GPT-6 после картинки от инструмента (
     ]);
     expect(hasImage(next)).toBe(false);
     expect(cache(next)).toBe(previousEnd);
+  });
+});
+
+/**
+ * Форма реального хода GPT-6, где агент подключил инструменты: по группе вызовов на шаг, только длины
+ * [function_call, function_call_output], длина описаний, которые подключил вызов, и вернул ли он картинку.
+ * Расход, который вернул провайдер: шаг с описаниями — вход 72275, чтение 8670, запись 496, без кэша 63109;
+ * следующий — вход 73988, чтение 9166, запись 64819.
+ */
+type Call = readonly [args: number, output: number, definitions?: number, image?: boolean];
+const ACTIVATION: Call = [271, 1799, 255_730];
+const IMAGE: Call = [...STEPS[1], 0, true];
+const PARALLEL: Call[] = [
+  [760, 1182],
+  [705, 381],
+  [248, 600],
+];
+const NEXT: Call[] = [
+  [574, 357],
+  [570, 1667],
+];
+
+const activationTurn = (groups: Call[][]) => {
+  const additionalTools: any[] = [];
+  const messages: any[] = [{ content: 'task', id: 'user', role: 'user' }];
+  for (const [step, calls] of groups.entries()) {
+    const ids = calls.map((_, i) => `call_${step}_${i}`);
+    messages.push({
+      content: '',
+      id: `a${step}`,
+      role: 'assistant',
+      tools: calls.map(([args], i) => ({
+        apiName: 'run',
+        arguments: JSON.stringify({ code: 'x'.repeat(args) }),
+        id: ids[i],
+        identifier: 'sandbox',
+        type: 'default',
+      })),
+    });
+    for (const [i, [, output, definitions, image]] of calls.entries()) {
+      messages.push({
+        content: 'y'.repeat(output),
+        id: `t${step}_${i}`,
+        plugin: { apiName: 'run', arguments: '{}', identifier: 'sandbox', type: 'default' },
+        pluginState: image ? imageState(ids[i]) : undefined,
+        role: 'tool',
+        tool_call_id: ids[i],
+      });
+      if (definitions)
+        additionalTools.push({
+          afterToolCallId: ids[i],
+          tools: [
+            {
+              function: { description: 'd'.repeat(definitions), name: `tool_${step}_${i}` },
+              type: 'function',
+            },
+          ],
+        });
+    }
+  }
+  return { additionalTools, messages };
+};
+
+describe('кэш GPT-6 после подключения инструментов (#bug-371)', () => {
+  it.each([
+    ['один вызов', [[ACTIVATION], PARALLEL, NEXT]],
+    ['первый из параллельных', [[ACTIVATION, ...PARALLEL], NEXT, NEXT]],
+    ['последний из параллельных', [[...PARALLEL, ACTIVATION], NEXT, NEXT]],
+    ['два подключения за ход', [[ACTIVATION], PARALLEL, [ACTIVATION], NEXT]],
+    ['после картинки инструмента', [[IMAGE], [ACTIVATION], PARALLEL, NEXT]],
+  ])('описания записаны в кэш сразу, следующий шаг читает их: %s', async (_, groups) => {
+    const cache = createCache();
+    let previousEnd = -1;
+
+    for (let steps = 1; steps <= groups.length; steps++) {
+      const { additionalTools, messages } = activationTurn(groups.slice(0, steps));
+      const request = await send(messages, additionalTools);
+      const { input } = request;
+
+      expect(input.filter((i: any) => i.type === 'additional_tools')).toHaveLength(
+        additionalTools.length,
+      );
+      expect(input.filter(hasMark).length).toBeLessThanOrEqual(3);
+      // Всё отправленное на прошлом шаге вместе с описаниями читается из кэша. Картинка переезжает в хвост.
+      expect([steps, cache(request)]).toEqual([steps, previousEnd]);
+      previousEnd = input.findLastIndex((i: any) => i.type);
+    }
   });
 });

@@ -885,7 +885,7 @@ describe('LobeOpenAI', () => {
       expect(supportsOpenAIAdditionalTools('gpt-4o')).toBe(false);
     });
 
-    it('keeps top-level tools stable and replays additional_tools after the activation output', async () => {
+    it('keeps top-level tools stable and replays additional_tools right before the activation output', async () => {
       await instance.chat({
         additionalTools: [{ afterToolCallId: 'call_activate_1', tools: [activatedTool] }],
         messages: [
@@ -928,8 +928,9 @@ describe('LobeOpenAI', () => {
       const outputIndex = request.input.findIndex(
         (item: any) => item.type === 'function_call_output' && item.call_id === 'call_activate_1',
       );
-      expect(outputIndex).toBeGreaterThanOrEqual(0);
-      expect(request.input[outputIndex + 1]).toMatchObject({
+      // #bug-371: после описаний идёт результат активации, на нём и заканчивается запись кэша.
+      expect(outputIndex).toBe(request.input.length - 1);
+      expect(request.input[outputIndex - 1]).toMatchObject({
         role: 'developer',
         tools: [
           expect.objectContaining({
@@ -983,8 +984,8 @@ describe('LobeOpenAI', () => {
         ['user', undefined, undefined],
         ['function_call', 'call_1', undefined],
         ['function_call', 'call_2', undefined],
-        ['function_call_output', 'call_1', 'first'],
         ...(marked ? [['additional_tools', undefined, undefined]] : []),
+        ['function_call_output', 'call_1', 'first'],
         ['function_call_output', 'call_2', second],
         ['function_call', 'call_3', undefined],
         ['function_call_output', 'call_3', ''],
