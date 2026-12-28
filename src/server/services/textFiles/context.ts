@@ -139,7 +139,12 @@ export function compactWriterContext(messages: any[], requestId?: string): any[]
       try {
         const args = JSON.parse(call.function.arguments);
         if (args && typeof args === 'object') {
-          if (PATCH_CALL_RE.test(call.function?.name || '') && 'edits' in args) {
+          // A short call stays whole: a model takes the shortened one as a sample and omits edits too.
+          if (
+            PATCH_CALL_RE.test(call.function?.name || '') &&
+            'edits' in args &&
+            call.function.arguments.length > MAX_TAIL
+          ) {
             const { edits, ...rest } = args;
             const compactArgs = {
               ...rest,

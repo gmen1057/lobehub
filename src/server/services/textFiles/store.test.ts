@@ -516,6 +516,46 @@ describe('TextFileStore.patch & resolveReadableSourceFile', () => {
     ).rejects.toThrow('invalid_patch');
   });
 
+  // The first case has the fields, types and count of a really refused call, the UUID is synthetic.
+  const SOME_ID = '11111111-1111-5111-a111-111111111111';
+  const EDIT = { newText: 'private new', oldText: 'private old' };
+  it.each([
+    {
+      args: { _appliedEditsCount: 19, documentId: SOME_ID, final: false },
+      fixes: /: edits must list the new edits.*; remove unknown fields _appliedEditsCount\.$/,
+      name: 'a shortened call copied from the history',
+    },
+    {
+      args: { documentId: SOME_ID, edits: [] },
+      fixes: /: edits must list the new edits[^;]*\.$/,
+      name: 'empty edits',
+    },
+    {
+      args: {
+        documentId: SOME_ID,
+        edits: [{ ...EDIT, oldText: '' }],
+        ...Object.fromEntries(
+          ['500', 'a b', 'f1', 'f2', 'f3', 'f4', 'f5', 'f6'].map((k) => [k, 1]),
+        ),
+      },
+      fixes: /: oldText of every edit must[^;]*; remove unknown fields f1 f2 f3 f4 f5\.$/,
+      name: 'a wrong edit and too many unknown fields',
+    },
+    {
+      args: { documentId: 'private-id', edits: [EDIT] },
+      fixes: /: documentId must be the UUID[^;]*\.$/,
+      name: 'documentId of a wrong form',
+    },
+  ])('names what to fix without quoting values: $name', async ({ args, fixes }) => {
+    const error = await store()
+      .patch('p', args)
+      .catch((error_) => error_);
+    expect(error.code).toBe('invalid_patch');
+    expect(error.detailsMessage).toMatch(/^Nothing was saved\. Fix the call: /);
+    expect(error.detailsMessage).toMatch(fixes);
+    expect(error.detailsMessage).not.toMatch(/private|\b[45]\d{2}\b/);
+  });
+
   it('enforces strict SQL scope / IDOR: blocks other user, other topic, orphan, internal://, disabled agent/KB files; allows enabled agent & KB files', async () => {
     const makeFile = async (
       id: string,

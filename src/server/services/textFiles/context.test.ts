@@ -294,6 +294,26 @@ it('compacts patchFile edits into _appliedEditsCount, parses diff-tailed receipt
   expect('edits' in callArgs).toBe(false);
   // Full tool content with diff summary is preserved for the LLM on the retained latest patch
   expect(compacted[2].content).toBe(receipt2);
+
+  // A short call stays whole, otherwise the model repeats it without edits
+  const shortCall = {
+    ...messages[3],
+    tool_calls: [
+      {
+        function: {
+          arguments: JSON.stringify({
+            documentId: 'doc-p',
+            edits: [{ newText: 'n', oldText: 'o' }],
+          }),
+          name: 'arckep-text-file____patchFile____builtin',
+        },
+        id: 'p2',
+      },
+    ],
+  };
+  expect(compactWriterContext([messages[0], shortCall, messages[4]], 'req-p')[1]).toEqual(
+    shortCall,
+  );
 });
 
 it('retains line-based cursor fields (startLine, endLine, nextStartLine, totalLines) in compacted oldPages', () => {

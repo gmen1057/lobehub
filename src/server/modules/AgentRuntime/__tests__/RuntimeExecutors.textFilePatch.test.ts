@@ -795,6 +795,50 @@ describe('RuntimeExecutors arckep-text-file/writePart parts of one answer (#bug-
     expect(logged).not.toContain(fileName);
   });
 
+  it('tells the model and the log what is wrong in a patch without edits (#bug-364)', async () => {
+    const operationId = 'op_patch_refused';
+    const ctx = makeRealCtx(operationId);
+    const fileName = 'private-name.txt';
+    const patchFile = (args: object, id: string) => ({
+      ...writePart(args, id),
+      apiName: 'patchFile',
+    });
+
+    const written = await runAnswer(ctx, makeState(operationId), [
+      writePart({ fileName, final: true, part: 1, text: 'private old' }, 'call_write'),
+    ]);
+    const { documentId } = written.newState.metadata!.studioTextFileCheckpoint;
+
+    // Fields, types and count of a really refused call.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const refused = await runAnswer(ctx, written.newState, [
+      patchFile({ _appliedEditsCount: 19, documentId, final: false }, 'call_refused'),
+    ]);
+    const logged = warn.mock.calls;
+    vi.restoreAllMocks();
+
+    const refusal = JSON.parse(refused.results![0].data.content.split('\n')[1]);
+    expect(refusal.reason).toBe('invalid_patch');
+    expect(refusal.message).toMatch(
+      /^Nothing was saved\..* edits must list .* remove unknown fields _appliedEditsCount\.$/,
+    );
+    expect(logged).toEqual([
+      ['[text-file]', expect.objectContaining({ ...refusal, stage: 'patch_failed' })],
+    ]);
+    expect(JSON.stringify(logged)).not.toContain('private');
+
+    const edits = [{ newText: 'private new', oldText: 'private old' }];
+    const { results } = await runAnswer(ctx, refused.newState, [
+      patchFile({ documentId, edits, final: false }, 'call_fixed'),
+    ]);
+    const receipt = parseTextFileReceipt(results![0].data.content)!;
+    expect(receipt).toMatchObject({ documentId, part: 2, status: 'draft' });
+    const saved = blobs.get(
+      `files/${userId}/code-artifacts/${topicId}/${receipt.fileId}/source.txt`,
+    );
+    expect(saved?.toString('utf8')).toBe('private new');
+  });
+
   it('does not retry a refused part whose message contains a 5xx part number', async () => {
     const operationId = 'op_parts_no_retry';
     const ctx = makeRealCtx(operationId);

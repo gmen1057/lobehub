@@ -72,15 +72,22 @@ const PART_FIELD_RULES: Record<string, string> = {
   text: `text must contain the new source itself, up to ${MAX_PART_BYTES} bytes`,
 };
 
+const MAX_REPORTED_UNKNOWN_FIELDS = 5;
+
 /** Tells the model what to fix. Also goes to the log, so it never quotes values of the call. */
-const invalidPartMessage = ({ issues }: z.ZodError): string => {
+const invalidCallMessage = ({ issues }: z.ZodError, fieldRules: Record<string, string>): string => {
   const fixes = new Set<string>();
   for (const issue of issues) {
     if (issue.code === 'unrecognized_keys') {
-      const names = issue.keys.filter((key) => /^\w{1,40}$/.test(key));
+      // The model makes these names up, so their form and number are limited.
+      const names = issue.keys
+        .filter((key) => /^[a-z_]\w{0,39}$/i.test(key))
+        .slice(0, MAX_REPORTED_UNKNOWN_FIELDS);
       fixes.add(['remove unknown fields', ...names].join(' '));
     } else {
-      fixes.add(PART_FIELD_RULES[issue.path[0]] ?? 'arguments must be an object');
+      // The path of a nested field ends with its name or, for a whole list item, with its index.
+      const field = issue.path.findLast((key) => typeof key === 'string');
+      fixes.add((field && fieldRules[field]) || 'arguments must be an object');
     }
   }
   return `Nothing was saved. Fix the call: ${[...fixes].join('; ')}.`;
@@ -108,6 +115,21 @@ const patchSchema = z
     sourceFileId: z.string().min(1).max(200).optional(),
   })
   .strict();
+
+const LINE_RULE = 'startLine and endLine must be positive integers, or omitted';
+
+const PATCH_FIELD_RULES: Record<string, string> = {
+  documentId: 'documentId must be the UUID from the result of an earlier save',
+  edits: `edits must list the new edits themselves, 1 to ${MAX_PATCH_EDITS} items with oldText and newText`,
+  endLine: LINE_RULE,
+  fileName: `${PART_FIELD_RULES.fileName}, or omitted`,
+  final: `${PART_FIELD_RULES.final}, or omitted`,
+  newText: 'newText of every edit must be valid UTF-8 text without NUL bytes, it may be empty',
+  oldText: 'oldText of every edit must be non-empty valid UTF-8 text without NUL bytes',
+  replaceAll: 'replaceAll must be true or false, or omitted',
+  sourceFileId: 'sourceFileId must be the ID of an existing file from this conversation',
+  startLine: LINE_RULE,
+};
 
 const DISALLOWED_BINARY_MIMES = new Set([
   'application/gzip',
@@ -600,7 +622,9 @@ export class TextFileStore {
 
   async write(parent: string, raw: unknown, requestMessageId?: string): Promise<TextFileReceipt> {
     const parsed = partSchema.safeParse(raw);
-    if (!parsed.success) throw new TextFileError('invalid_part', invalidPartMessage(parsed.error));
+    if (!parsed.success) {
+      throw new TextFileError('invalid_part', invalidCallMessage(parsed.error, PART_FIELD_RULES));
+    }
     if (!parent || !/^[\w-]{1,100}$/.test(this.userId) || !/^[\w-]{1,100}$/.test(this.topicId))
       throw new TextFileError('invalid_part');
     const { documentId: requested, fileName, final, part, text } = parsed.data;
@@ -694,14 +718,11 @@ export class TextFileStore {
    */
   async patch(parent: string, raw: unknown, options: PatchOptions = {}): Promise<PatchResult> {
     const parsed = patchSchema.safeParse(raw);
-    if (
-      !parsed.success ||
-      !parent ||
-      !/^[\w-]{1,100}$/.test(this.userId) ||
-      !/^[\w-]{1,100}$/.test(this.topicId)
-    ) {
-      throw new TextFileError('invalid_patch', 'Invalid patchFile arguments.');
+    if (!parsed.success) {
+      throw new TextFileError('invalid_patch', invalidCallMessage(parsed.error, PATCH_FIELD_RULES));
     }
+    if (!parent || !/^[\w-]{1,100}$/.test(this.userId) || !/^[\w-]{1,100}$/.test(this.topicId))
+      throw new TextFileError('invalid_patch');
 
     const {
       documentId: requestedDocumentId,
@@ -714,7 +735,7 @@ export class TextFileStore {
     if (Boolean(requestedDocumentId) === Boolean(sourceFileId)) {
       throw new TextFileError(
         'invalid_patch',
-        'Provide exactly one of sourceFileId or documentId, never both.',
+        'Nothing was saved. Provide exactly one of sourceFileId or documentId, never both.',
       );
     }
 
