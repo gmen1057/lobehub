@@ -45,7 +45,12 @@ import { isQuotaLimitError } from '../../utils/isQuotaLimitError';
 import { postProcessModelList } from '../../utils/postProcessModelList';
 import { StreamingResponse } from '../../utils/response';
 import type { LobeRuntimeAI } from '../BaseAI';
-import { convertOpenAIMessages, convertOpenAIResponseInputs } from '../contextBuilders/openai';
+import { supportsOpenAICacheBreakpoints } from '../cacheTtl';
+import {
+  convertOpenAIMessages,
+  convertOpenAIResponseInputs,
+  markToolOutputsForCache,
+} from '../contextBuilders/openai';
 import { resolveModelSamplingParameters } from '../parameterResolver';
 import type { OpenAIStreamOptions } from '../streams';
 import { OpenAIResponsesStream, OpenAIStream } from '../streams';
@@ -1146,7 +1151,12 @@ export const createOpenAICompatibleRuntime = <T extends Record<string, any> = an
       // (e.g. xAI) may use Responses mode but must not receive these items.
       const input =
         this.id === ModelProvider.OpenAI
-          ? this.insertAdditionalTools(baseInput, additionalTools)
+          ? this.insertAdditionalTools(
+              supportsOpenAICacheBreakpoints(payload.model)
+                ? markToolOutputsForCache(baseInput)
+                : baseInput,
+              additionalTools,
+            )
           : baseInput;
 
       const isStreaming = payload.stream !== false;

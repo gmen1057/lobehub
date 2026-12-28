@@ -941,6 +941,56 @@ describe('LobeOpenAI', () => {
       });
     });
 
+    // #bug-363: метка кэша на последнем результате группы; порядок и пары вызов/результат прежние.
+    it.each([
+      ['gpt-6.2-sol', true],
+      ['gpt-5.4', false],
+    ])('marks tool outputs as cache breakpoints only on GPT-5.6+: %s', async (model, marked) => {
+      const call = (id: string) => ({
+        function: { arguments: '{}', name: 'base_tool' },
+        id,
+        type: 'function',
+      });
+      const output = (id: string, content: string) => ({ content, role: 'tool', tool_call_id: id });
+
+      await instance.chat({
+        additionalTools: [{ afterToolCallId: 'call_1', tools: [activatedTool] }],
+        messages: [
+          { content: 'Go', role: 'user' },
+          { content: '', role: 'assistant', tool_calls: [call('call_1'), call('call_2')] },
+          output('call_1', 'first'),
+          output('call_2', 'second'),
+          { content: '', role: 'assistant', tool_calls: [call('call_3')] },
+          output('call_3', ''),
+        ],
+        model,
+        operationStartTools: [baseTool],
+        tools: [baseTool, activatedTool],
+      } as any);
+
+      const { input } = (instance['client'].responses.create as Mock).mock.calls[0][0];
+      const second = marked
+        ? [
+            {
+              prompt_cache_breakpoint: { mode: 'explicit' },
+              text: 'second',
+              type: 'input_text',
+            },
+          ]
+        : 'second';
+
+      expect(input.map((i: any) => [i.type ?? i.role, i.call_id, i.output])).toEqual([
+        ['user', undefined, undefined],
+        ['function_call', 'call_1', undefined],
+        ['function_call', 'call_2', undefined],
+        ['function_call_output', 'call_1', 'first'],
+        ...(marked ? [['additional_tools', undefined, undefined]] : []),
+        ['function_call_output', 'call_2', second],
+        ['function_call', 'call_3', undefined],
+        ['function_call_output', 'call_3', ''],
+      ]);
+    });
+
     it('falls back to the full top-level tools array on unsupported models', () => {
       const handled = params.responses.handlePayload({
         additionalTools: [{ afterToolCallId: 'call_activate_1', tools: [activatedTool] }],

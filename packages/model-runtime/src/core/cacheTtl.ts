@@ -32,6 +32,12 @@ const parseGptVersion = (model: string): { major: number; minor: number } | unde
   return { major: Number(match[1]), minor: Number(match[2] ?? 0) };
 };
 
+/** OpenAI GPT-5.6+: кэш пишется в явные метки `prompt_cache_breakpoint` и в конец последнего сообщения. */
+export const supportsOpenAICacheBreakpoints = (model: string): boolean => {
+  const version = parseGptVersion(model);
+  return !!version && (version.major > 5 || (version.major === 5 && version.minor >= 6));
+};
+
 /**
  * Single source of truth for the provider/model prompt-cache TTL used by
  * `topicCacheWarm` and `ArckepToolResultTrimProcessor`.
