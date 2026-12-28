@@ -24,19 +24,6 @@ const ACTIVATOR_IDENTIFIERS = new Set<string>([
   PROJECT_WORKSPACE_TOOL,
 ]);
 
-/**
- * arckep (21.10.2026): сколько последних ходов человека (включая текущий запрос в конце initialMessages,
- * то есть 3 завершённых хода + текущий) инструмент держится подключённым без новых вызовов. Если за
- * последние 3 хода человек перешёл к другой задаче и инструмент ни разу не подключался и не вызывался,
- * его тяжёлая схема автоматически отцепляется.
- */
-export const RECENT_ACTIVE_TOOL_USER_MESSAGES = 4;
-
-export interface ActivatedToolsHistoryOptions {
-  /** Keep tools attached while the provider prompt cache is warm. */
-  topicCacheWarm?: boolean;
-}
-
 interface HistoryToolLike {
   id?: string | null;
   identifier?: string | null;
@@ -56,7 +43,6 @@ interface HistoryMessageLike {
   plugin?: { identifier?: string | null } | null;
   pluginState?: { activatedTools?: unknown } | null;
   role?: string;
-  tools?: ReadonlyArray<{ identifier?: string | null }> | null;
 }
 
 /** Набор инструментов операции в той части, что нужна восстановлению (подходит и серверному типу). */
@@ -79,160 +65,39 @@ const extractActivatedFromState = (
   return result;
 };
 
-interface ActivationHit {
-  id: string;
-  index: number;
-}
-
-/**
- * Extract activations from both flat tool rows and the assistantGroup /
- * supervisor shape written by call_tools_batch (children[].tools[]).
- */
-const extractActivationsFromMessage = (
-  message: HistoryMessageLike | undefined,
-  index: number,
-): ActivationHit[] => {
-  const hits: ActivationHit[] = [];
-
-  if (message?.role === 'tool') {
-    const activator = message.plugin?.identifier;
-    if (activator && ACTIVATOR_IDENTIFIERS.has(activator)) {
-      for (const id of extractActivatedFromState(message.pluginState)) {
-        hits.push({ id, index });
-      }
-    }
-  }
-
-  if (
-    (message?.role === 'assistantGroup' || message?.role === 'supervisor') &&
-    Array.isArray(message.children)
-  ) {
-    for (const child of message.children) {
-      for (const tool of child?.tools ?? []) {
-        if (typeof tool?.identifier !== 'string' || !ACTIVATOR_IDENTIFIERS.has(tool.identifier)) {
-          continue;
-        }
-        const state = tool.result?.state ?? tool.result?.pluginState;
-        for (const id of extractActivatedFromState(state)) {
-          hits.push({ id, index });
-        }
-      }
-    }
-  }
-
-  return hits;
-};
-
-const isCompressedSummaryContent = (content: unknown): boolean => {
-  if (typeof content === 'string') {
-    return content.startsWith('<compressed_history_summary>');
-  }
-  if (Array.isArray(content)) {
-    return content.some(
-      (part: any) =>
-        part?.type === 'text' &&
-        typeof part.text === 'string' &&
-        part.text.startsWith('<compressed_history_summary>'),
-    );
-  }
-  return false;
-};
-
-const findLastCompressionIndex = (messages: ReadonlyArray<HistoryMessageLike>): number => {
-  let last = -1;
-  for (const [index, message] of messages.entries()) {
-    if (message?.role === 'compressedGroup' || isCompressedSummaryContent(message?.content)) {
-      last = index;
-    }
-  }
-  return last;
-};
-
 /**
  * Идентификаторы инструментов, подключённых шагами активатора в истории темы, без повторов, в порядке
- * первого подключения. Если в истории больше RECENT_ACTIVE_TOOL_USER_MESSAGES сообщений человека,
- * остаются только инструменты, которые подключались или вызывались в окне последних ходов.
+ * первого подключения: и плоские tool-строки, и assistantGroup / supervisor (children[].tools[]) после
+ * call_tools_batch.
+ *
+ * arckep (#bug-377): набор зависит только от истории. Если отцеплять давно не вызывавшиеся инструменты
+ * на холодном кэше и возвращать на тёплом, второе сообщение после перерыва заново оплачивает переписку.
  */
 export const collectActivatedToolIdsFromMessages = (
   messages: ReadonlyArray<HistoryMessageLike> | undefined,
-  options?: ActivatedToolsHistoryOptions,
 ): string[] => {
-  const list = messages ?? [];
   const ids = new Set<string>();
-  const lastActivationIndex = new Map<string, number>();
+  const collect = (
+    activator: string | null | undefined,
+    state: { activatedTools?: unknown } | null | undefined,
+  ) => {
+    if (!activator || !ACTIVATOR_IDENTIFIERS.has(activator)) return;
+    for (const id of extractActivatedFromState(state)) ids.add(id);
+  };
 
-  for (const [index, message] of list.entries()) {
-    for (const hit of extractActivationsFromMessage(message, index)) {
-      ids.add(hit.id);
-      lastActivationIndex.set(hit.id, hit.index);
-    }
-  }
+  for (const message of messages ?? []) {
+    if (message?.role === 'tool') collect(message.plugin?.identifier, message.pluginState);
 
-  if (ids.size === 0) return [];
-
-  const warm = options?.topicCacheWarm === true;
-  const lastCompressionIndex = findLastCompressionIndex(list);
-
-  // A warm provider cache makes detaching tools counterproductive: removing a
-  // schema changes the prefix and invalidates the very cache we are preserving.
-  // Keep everything attached until the cache goes cold or history is compressed.
-  if (warm && lastCompressionIndex < 0) {
-    return [...ids];
-  }
-
-  const userIndices: number[] = [];
-  for (let i = 0; i < list.length; i++) {
-    if (list[i]?.role === 'user') userIndices.push(i);
-  }
-
-  if (userIndices.length <= RECENT_ACTIVE_TOOL_USER_MESSAGES) {
-    return [...ids];
-  }
-
-  const recentStart = userIndices[userIndices.length - RECENT_ACTIVE_TOOL_USER_MESSAGES];
-  const recentActive = new Set<string>();
-  for (let i = recentStart; i < list.length; i++) {
-    const msg = list[i];
-    for (const hit of extractActivationsFromMessage(msg, i)) {
-      recentActive.add(hit.id);
-    }
-    if (
-      msg?.role === 'tool' &&
-      typeof msg.plugin?.identifier === 'string' &&
-      msg.plugin.identifier
-    ) {
-      recentActive.add(msg.plugin.identifier);
-    }
-    if (msg?.role === 'assistant' && Array.isArray(msg.tools)) {
-      for (const tool of msg.tools) {
-        if (typeof tool?.identifier === 'string' && tool.identifier) {
-          recentActive.add(tool.identifier);
-        }
-      }
-    }
-    if (
-      (msg?.role === 'assistantGroup' || msg?.role === 'supervisor') &&
-      Array.isArray(msg.children)
-    ) {
-      for (const child of msg.children) {
+    if (message?.role === 'assistantGroup' || message?.role === 'supervisor') {
+      for (const child of message.children ?? []) {
         for (const tool of child?.tools ?? []) {
-          if (typeof tool?.identifier === 'string' && tool.identifier) {
-            recentActive.add(tool.identifier);
-          }
+          collect(tool?.identifier, tool?.result?.state ?? tool?.result?.pluginState);
         }
       }
     }
   }
 
-  return [...ids].filter((id) => {
-    // Compression invalidates the prefix only for tools activated before it.
-    // Tools activated afterwards on a warm streak must stay attached.
-    if (warm && lastCompressionIndex >= 0) {
-      const activationIndex = lastActivationIndex.get(id) ?? -1;
-      if (activationIndex > lastCompressionIndex) return true;
-    }
-    return recentActive.has(id);
-  });
+  return [...ids];
 };
 
 /**
@@ -244,7 +109,6 @@ export const collectActivatedToolIdsFromMessages = (
 export const seedActivatedStepToolsFromHistory = (
   messages: ReadonlyArray<HistoryMessageLike> | undefined,
   toolSet: SeedToolSetLike | undefined,
-  options?: ActivatedToolsHistoryOptions,
 ): ActivatedStepTool[] => {
   if (!toolSet?.manifestMap) return [];
 
@@ -268,7 +132,7 @@ export const seedActivatedStepToolsFromHistory = (
     });
   };
 
-  for (const id of collectActivatedToolIdsFromMessages(messages, options)) {
+  for (const id of collectActivatedToolIdsFromMessages(messages)) {
     const manifest = toolSet.manifestMap[id];
     if (!manifest) continue;
 

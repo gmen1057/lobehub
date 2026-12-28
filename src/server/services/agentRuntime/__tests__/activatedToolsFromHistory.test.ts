@@ -104,81 +104,14 @@ describe('collectActivatedToolIdsFromMessages', () => {
     expect(collectActivatedToolIdsFromMessages(undefined)).toEqual([]);
   });
 
-  it('отцепляет инструмент, который не подключался и не вызывался за последние 3 хода человека (+ текущий запрос)', () => {
-    const messages = [
-      { content: 'Ход 1: нарисуй и сделай сайт', role: 'user' },
-      activatorMessage(['mcp-arckep-studio-images', 'arckep-sites']),
-      { content: 'Готово', role: 'assistant' },
-      { content: 'Ход 2', role: 'user' },
-      { content: 'Ответ 2', role: 'assistant' },
-      { content: 'Ход 3: обнови сайт', role: 'user' },
-      {
-        content: 'Обновляю',
-        role: 'assistant',
-        tools: [{ identifier: 'arckep-sites' }],
-      },
-      { content: 'Ход 4', role: 'user' },
-      { content: 'Ответ 4', role: 'assistant' },
-      { content: 'Ход 5 (текущий)', role: 'user' },
-    ];
-
-    // mcp-arckep-studio-images не вызывался с 1-го хода — отцепляется; arckep-sites вызывался на 3-м ходе — остаётся
-    expect(collectActivatedToolIdsFromMessages(messages)).toEqual(['arckep-sites']);
-  });
-
-  it('на тёплом кэше не отцепляет инструменты по окну ходов, но после компрессии снова чистит', () => {
-    const messages = [
-      { content: 'Ход 1: нарисуй и сделай сайт', role: 'user' },
-      activatorMessage(['mcp-arckep-studio-images', 'arckep-sites']),
-      { content: 'Готово', role: 'assistant' },
-      { content: 'Ход 2', role: 'user' },
-      { content: 'Ответ 2', role: 'assistant' },
-      { content: 'Ход 3', role: 'user' },
-      { content: 'Ответ 3', role: 'assistant' },
-      { content: 'Ход 4', role: 'user' },
-      { content: 'Ответ 4', role: 'assistant' },
-      { content: 'Ход 5 (текущий)', role: 'user' },
-    ];
-
-    expect(collectActivatedToolIdsFromMessages(messages, { topicCacheWarm: true })).toEqual([
-      'mcp-arckep-studio-images',
-      'arckep-sites',
-    ]);
-
-    // Компрессия до активации: инструмент подключён уже после сжатия на тёплой серии — остаётся.
-    const compressedBeforeActivation = [
-      { content: '<compressed_history_summary>старое</compressed_history_summary>', role: 'user' },
-      ...messages,
-    ];
+  it('не отцепляет инструмент, который давно не вызывался (#bug-377)', () => {
     expect(
-      collectActivatedToolIdsFromMessages(compressedBeforeActivation, { topicCacheWarm: true }),
+      collectActivatedToolIdsFromMessages([
+        { role: 'user' },
+        activatorMessage(['mcp-arckep-studio-images', 'arckep-sites']),
+        ...Array.from({ length: 5 }, () => ({ role: 'user' })),
+      ]),
     ).toEqual(['mcp-arckep-studio-images', 'arckep-sites']);
-
-    // Компрессия после активации: префикс инвалидирован, старый инструмент снова чистится.
-    const compressedAfterActivation = [
-      messages[0],
-      messages[1],
-      { content: 'summary', role: 'compressedGroup' },
-      ...messages.slice(2),
-    ];
-    expect(
-      collectActivatedToolIdsFromMessages(compressedAfterActivation, { topicCacheWarm: true }),
-    ).toEqual([]);
-
-    // Повторная активация после компрессии защищает инструмент, даже если она вне recent-окна.
-    const reactivatedAfterCompression = [
-      { content: 'Ход 1', role: 'user' },
-      activatorMessage(['mcp-arckep-studio-images']),
-      { content: 'summary', role: 'compressedGroup' },
-      activatorMessage(['mcp-arckep-studio-images']),
-      { content: 'Ход 2', role: 'user' },
-      { content: 'Ход 3', role: 'user' },
-      { content: 'Ход 4', role: 'user' },
-      { content: 'Ход 5', role: 'user' },
-    ];
-    expect(
-      collectActivatedToolIdsFromMessages(reactivatedAfterCompression, { topicCacheWarm: true }),
-    ).toEqual(['mcp-arckep-studio-images']);
   });
 });
 
@@ -248,7 +181,7 @@ describe('seedActivatedStepToolsFromHistory', () => {
     ).toEqual([]);
   });
 
-  it('keeps arckep-text-file active within the 4-turn window and co-activates lobe-topic-reference when present', () => {
+  it('keeps arckep-text-file active and co-activates lobe-topic-reference when present', () => {
     const richToolSet = {
       enabledToolIds: ['lobe-activator'],
       manifestMap: {
@@ -284,20 +217,5 @@ describe('seedActivatedStepToolsFromHistory', () => {
       },
     });
     expect(underDataGuard).toEqual([]);
-
-    // Drops arckep-text-file after 4 idle user turns
-    const staleHistory = [
-      { content: 'Ход 1', role: 'user' },
-      activatorMessage(['arckep-text-file']),
-      { content: 'Ответ 1', role: 'assistant' },
-      { content: 'Ход 2', role: 'user' },
-      { content: 'Ответ 2', role: 'assistant' },
-      { content: 'Ход 3', role: 'user' },
-      { content: 'Ответ 3', role: 'assistant' },
-      { content: 'Ход 4', role: 'user' },
-      { content: 'Ответ 4', role: 'assistant' },
-      { content: 'Ход 5 (текущий)', role: 'user' },
-    ];
-    expect(seedActivatedStepToolsFromHistory(staleHistory, richToolSet)).toEqual([]);
   });
 });

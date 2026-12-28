@@ -58,7 +58,7 @@ describe('Studio automatic file writing', () => {
     bytes.clear();
   });
 
-  it('advertises only the catalogue entry, activates with topic-reference, stays active in the 4-turn window, and drops after inactivity', async () => {
+  it('advertises only the catalogue entry, activates with topic-reference, and stays active in later turns', async () => {
     vi.stubEnv('OPENAI_API_KEY', 'sk-offline-fixture');
     vi.stubEnv('ARCKEP_HEADLESS_TOOLS', '1');
     db = await getTestDB();
@@ -102,25 +102,18 @@ describe('Studio automatic file writing', () => {
           { fileName, final: true, part: 1, text },
           'call_write',
         );
-      // Turn 6 (after 3 idle turns, outside RECENT_ACTIVE_TOOL_USER_MESSAGES = 4): stale writePart must fail
-      if (captured.length === 8)
-        return toolResponse(
-          'arckep-text-file____writePart____builtin',
-          { fileName: 'unexpected', final: true, part: 1, text },
-          'call_stale',
-        );
       return createMockResponsesAPIStream('Готово');
     }) as any);
     const topicId = await run('Привет'); // captured[0]
     await run('Собери модуль', topicId); // captured[1] activate -> captured[2] writePart -> captured[3] done
-    await run('Как дела?', topicId); // captured[4] (still inside 4-turn window -> stays active!)
-    await run('Что ещё?', topicId); // captured[5] (still inside 4-turn window)
-    await run('Про погоду', topicId); // captured[6] (still inside 4-turn window)
-    await run('Давний вопрос', topicId); // captured[7] (dropped! stale call fails) -> captured[8] done
-    expect(captured).toHaveLength(9);
+    await run('Как дела?', topicId); // captured[4]
+    await run('Что ещё?', topicId); // captured[5]
+    await run('Про погоду', topicId); // captured[6]
+    await run('Давний вопрос', topicId); // captured[7]
+    expect(captured).toHaveLength(8);
 
-    // Before activation (Turn 1, Turn 2 step 0) and after 4-turn window expires (Turn 6): schema absent
-    for (const i of [0, 1, 7]) {
+    // Before activation (Turn 1, Turn 2 step 0): schema absent
+    for (const i of [0, 1]) {
       expect(captured[i].tools.some((name) => name.includes('activateTools'))).toBe(true);
       expect(captured[i].tools.some((name) => name.includes('writePart'))).toBe(false);
       expect(captured[i].tools.some((name) => name.includes('patchFile'))).toBe(false);
@@ -133,10 +126,12 @@ describe('Studio automatic file writing', () => {
     expect(captured[2].tools.some((name) => name.includes('patchFile'))).toBe(true);
     expect(captured[2].tools.some((name) => name.includes('getTopicContext'))).toBe(true);
 
-    // On the next turn inside the 4-turn window: arckep-text-file + topic-reference STAY active (no re-activation!)
-    expect(captured[4].tools.some((name) => name.includes('writePart'))).toBe(true);
-    expect(captured[4].tools.some((name) => name.includes('patchFile'))).toBe(true);
-    expect(captured[4].tools.some((name) => name.includes('getTopicContext'))).toBe(true);
+    // Later turns, even after idle ones: arckep-text-file + topic-reference STAY active (no re-activation!)
+    for (const i of [4, 7]) {
+      expect(captured[i].tools.some((name) => name.includes('writePart'))).toBe(true);
+      expect(captured[i].tools.some((name) => name.includes('patchFile'))).toBe(true);
+      expect(captured[i].tools.some((name) => name.includes('getTopicContext'))).toBe(true);
+    }
 
     expect(
       (sdk.mock.calls[2][0].tools as Array<{ name?: string; parameters?: unknown }>).find((tool) =>
