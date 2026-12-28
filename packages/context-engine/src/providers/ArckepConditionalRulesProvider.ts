@@ -47,7 +47,7 @@ const extractText = (content: unknown): string => {
 
 /**
  * Injects heavy situational Arckep instructions into the system message ONLY when
- * the conversation context actually needs them (zero tokens on plain text chats):
+ * the person's messages or active tools actually need them (zero tokens on plain text chats):
  * - PDF mockup layout + checkLayout rules when `<layout>` / `metadata.layouts` is present
  * - `<attached_file_translation>` when user-attached files are present in an Arckep/activator chat
  * - `<figma_playbook>` when a Figma URL is present or `mcp-arckep-figma` is active
@@ -88,7 +88,6 @@ export class ArckepConditionalRulesProvider extends BaseSystemRoleProvider {
     const scanMessage = (raw: unknown): void => {
       if (!raw || typeof raw !== 'object') return;
       const m = raw as Record<string, any>;
-      if (m.role === 'system') return;
 
       if (m.role === 'compressedGroup' && Array.isArray(m.compressedMessages)) {
         for (const inner of m.compressedMessages) {
@@ -96,13 +95,15 @@ export class ArckepConditionalRulesProvider extends BaseSystemRoleProvider {
         }
       }
 
+      // Only what the person sent. Tool results and answers can mention `<layout>` or a Figma link too
+      // (the Artifacts skill text does), and a block added because of them rewrites the cached system message.
+      if (m.role !== 'user') return;
+
       if (!hasLayout && Array.isArray(m.metadata?.layouts) && m.metadata.layouts.length > 0) {
         hasLayout = true;
       }
 
-      const isUser = m.role === 'user';
       if (
-        isUser &&
         !hasFiles &&
         ((Array.isArray(m.fileList) && m.fileList.length > 0) ||
           (Array.isArray(m.imageList) && m.imageList.length > 0))
@@ -113,11 +114,7 @@ export class ArckepConditionalRulesProvider extends BaseSystemRoleProvider {
       const text = extractText(m.content);
       if (text) {
         if (!hasLayout && LAYOUT_TAG_RE.test(text)) hasLayout = true;
-        if (
-          isUser &&
-          !hasFiles &&
-          (text.includes('<attachments>') || text.includes('<files_info>'))
-        ) {
+        if (!hasFiles && (text.includes('<attachments>') || text.includes('<files_info>'))) {
           hasFiles = true;
         }
         if (!hasFigma && FIGMA_LINK_RE.test(text)) hasFigma = true;
