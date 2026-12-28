@@ -297,6 +297,48 @@ export const convertOpenAIResponseInputs = async (
   return inputGroups.flat();
 };
 
+/**
+ * Столько явных меток OpenAI записывает за запрос в автоматическом режиме. Примет ли он запрос, где
+ * меток больше 80, справочник не говорит (`prompt_cache_options`), а темы бывают длиннее.
+ * https://developers.openai.com/api/reference/resources/responses/methods/create
+ */
+const OPENAI_EXPLICIT_CACHE_WRITES = 3;
+
+/**
+ * arckep (#bug-363): GPT-5.6+ сам пишет кэш только в конец последнего user/tool сообщения. Картинки
+ * инструментов каждый шаг переезжают в хвост (ToolResultImagesProcessor), и такая запись на следующем
+ * шаге уже не совпадает. Метка на последнем результате группы закрепляет запись перед картинкой.
+ * Массивом уходят все группы: у ранних пропадает только метка, вид и текст элемента между шагами прежние.
+ * https://developers.openai.com/api/docs/guides/prompt-caching#multi-turn-agent
+ */
+export const markToolOutputsForCache = (
+  input: OpenAI.Responses.ResponseInputItem[],
+): OpenAI.Responses.ResponseInputItem[] => {
+  const result = [...input];
+  let marks = 0;
+
+  for (let i = input.length - 1; i >= 0; i--) {
+    const item = input[i];
+    if (item.type !== 'function_call_output' || typeof item.output !== 'string' || !item.output)
+      continue;
+    if (input[i + 1]?.type === 'function_call_output') continue;
+
+    const marked = marks++ < OPENAI_EXPLICIT_CACHE_WRITES;
+    result[i] = {
+      ...item,
+      output: [
+        {
+          ...(marked && { prompt_cache_breakpoint: { mode: 'explicit' } }),
+          text: item.output,
+          type: 'input_text',
+        },
+      ],
+    } as unknown as OpenAI.Responses.ResponseInputItem;
+  }
+
+  return result;
+};
+
 export const pruneReasoningPayload = (payload: ChatStreamPayload) => {
   const shouldStream = !disableStreamModels.has(payload.model);
   const { stream_options, logprobs, top_logprobs, ...cleanedPayload } = payload as any;
