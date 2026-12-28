@@ -1287,6 +1287,11 @@ export const createOpenAICompatibleRuntime = <T extends Record<string, any> = an
      * activation happened. Keeping the item in its original input position is
      * what preserves the OpenAI prefix cache across turns.
      *
+     * arckep (#bug-371): the item goes right before the activation output. OpenAI writes the cache
+     * only at message ends and does not accept a breakpoint on `additional_tools`, so definitions
+     * placed after the last output are billed uncached first and as a cache write on the next step.
+     * https://developers.openai.com/api/docs/guides/prompt-caching
+     *
      * Wire format (OpenAI Responses, GPT-6+):
      * `{ type: 'additional_tools', role: 'developer', tools: [...] }`.
      * @see https://developers.openai.com/api/docs/guides/tools-tool-search#add-tools-at-a-specific-point-in-the-input
@@ -1319,19 +1324,15 @@ export const createOpenAICompatibleRuntime = <T extends Record<string, any> = an
       const result: OpenAI.Responses.ResponseInputItem[] = [];
 
       for (const item of input) {
+        if (item.type === 'function_call_output' && groups.has(item.call_id)) {
+          result.push({
+            role: 'developer',
+            tools: groups.get(item.call_id),
+            type: 'additional_tools',
+          } as unknown as OpenAI.Responses.ResponseInputItem);
+          groups.delete(item.call_id);
+        }
         result.push(item);
-
-        if (item.type !== 'function_call_output') continue;
-
-        const tools = groups.get(item.call_id);
-        if (!tools) continue;
-
-        result.push({
-          role: 'developer',
-          tools,
-          type: 'additional_tools',
-        } as unknown as OpenAI.Responses.ResponseInputItem);
-        groups.delete(item.call_id);
       }
 
       // Activations whose original tool result is no longer in context still

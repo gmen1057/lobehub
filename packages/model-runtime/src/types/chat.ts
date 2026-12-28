@@ -82,7 +82,7 @@ export interface OpenAIChatMessage {
  * `tools[]` array stays byte-identical for prompt-cache reuse.
  */
 export interface AdditionalToolGroup {
-  /** Tool result call_id after which this group must be replayed. */
+  /** call_id of the activation this group is replayed next to (OpenAI: before its result, Anthropic: after). */
   afterToolCallId?: string;
   tools: ChatCompletionTool[];
 }
