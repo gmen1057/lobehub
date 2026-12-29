@@ -13,6 +13,7 @@ import {
   isRemotionTarget,
 } from '@/server/services/toolExecution/serverRuntimes/skillsHeadless';
 
+import { uniqueAttachmentRefs } from '../attachmentNames';
 import {
   prepareSandboxBridgeSession,
   sanitizeBridgeArgumentsString,
@@ -242,6 +243,187 @@ describe('STRAT-4B Engine Sandbox Bridge', () => {
       });
       expect(built.envelope.hydrate).toEqual([]);
       expect(presigner.getCalls).toEqual([]);
+    });
+
+    describe('same-name attachments (#bug-383)', () => {
+      const pdfLike = (id: string) => `https://arckep.ru/chat/f/${id}/`;
+      /** Shape of a real topic: every picture is attached as an unnamed copy, the list names the original. */
+      const picture = (message: string, copy: string, source: string, listed: string[][]) => ({
+        fileCreatedAt: new Date(message),
+        fileHash: createHash('sha256').update(copy).digest('hex'),
+        fileId: copy,
+        fileType: 'image/png',
+        fileUpdatedAt: new Date(message),
+        messageCreatedAt: new Date(message),
+        messageUpdatedAt: new Date(message),
+        metadata: {},
+        name: 'image',
+        refs: listed.map(([id, name]) => ({ mime: 'image/jpeg', name, url: pdfLike(id) })),
+        size: 2_600_000,
+        studioFiles: [{ ids: [copy], name: 'x', source, tag: '@Фото1' }],
+        url: `files/u1/${copy}/image`,
+      });
+      const names = async (
+        attachmentRows: any[],
+        extra: { remotion?: boolean; sandboxRows?: any[] } = {},
+      ) => {
+        const built = await buildSandboxManifest({
+          presigner: createFakePresigner(),
+          remotion: extra.remotion,
+          serverDB: createFakeDb({ attachmentRows, sandboxRows: extra.sandboxRows }) as any,
+          topicId: 'tpc_1',
+          userId: 'u1',
+        });
+        return Object.fromEntries(
+          built.envelope.hydrate.map((item) => [item.relPath, item.getUrl.split('/')[6]]),
+        );
+      };
+      const first = '2026-12-29T05:17:09Z';
+      const later = '2026-12-29T05:27:27Z';
+      const album = [
+        ['file_a', '1001.jpg'],
+        ['file_b', '1002.jpg'],
+        ['file_c', '1003.jpg'],
+      ];
+      const topic = [
+        picture(first, 'copy-a', 'file_a', album),
+        picture(first, 'copy-b', 'file_b', album),
+        picture(first, 'copy-c', 'file_c', album),
+        picture(later, 'copy-d', 'file_d', [['file_d', '1004.jpg']]),
+      ];
+
+      it.each([
+        [false, ''],
+        [true, 'public/media/'],
+      ])('mounts every picture under its listed name, remotion=%s', async (remotion, dir) => {
+        expect(await names(topic.slice(0, 3), { remotion })).toEqual({
+          [`${dir}1001.jpg`]: 'copy-a',
+          [`${dir}1002.jpg`]: 'copy-b',
+          [`${dir}1003.jpg`]: 'copy-c',
+        });
+        expect(await names(topic, { remotion })).toEqual({
+          [`${dir}1001.jpg`]: 'copy-a',
+          [`${dir}1002.jpg`]: 'copy-b',
+          [`${dir}1003.jpg`]: 'copy-c',
+          [`${dir}1004.jpg`]: 'copy-d',
+        });
+      });
+
+      it('older topics: the latest file keeps a repeated name, the others stay available', async () => {
+        const rows = [
+          picture(first, 'copy-a', 'file_aaaaaaaa1', [['file_aaaaaaaa1', 'report.jpg']]),
+          picture(later, 'copy-b', 'file_bbbbbbbb1', [['file_bbbbbbbb1', 'report.jpg']]),
+        ];
+        expect(await names(rows)).toEqual({
+          'report.jpg': 'copy-b',
+          'report__aaaaaaaa.jpg': 'copy-a',
+        });
+      });
+
+      it.each([false, true])(
+        'a sandbox edit or deletion=%s hits only its own file',
+        async (del) => {
+          const at = '2026-12-29T06:00:00Z';
+          const result = await names(topic, {
+            sandboxRows: [
+              {
+                createdAt: new Date(at),
+                fileId: 'edited',
+                fileType: 'image/jpeg',
+                metadata: {
+                  sandboxFile: {
+                    deletedInWorkspace: del,
+                    relPath: '1002.jpg',
+                    topicId: 'tpc_1',
+                    updatedAt: at,
+                  },
+                },
+                name: '1002.jpg',
+                size: 10,
+                updatedAt: new Date(at),
+                url: 'files/u1/edited/0.bin',
+              },
+            ],
+          });
+          expect(result).toEqual({
+            '1001.jpg': 'copy-a',
+            ...(del ? {} : { '1002.jpg': 'edited' }),
+            '1003.jpg': 'copy-c',
+            '1004.jpg': 'copy-d',
+          });
+        },
+      );
+
+      it('older topics: deleting the shared name keeps the older file that was never deleted', async () => {
+        const at = '2026-12-29T06:00:00Z';
+        const rows = [
+          picture(first, 'copy-a', 'file_aaaaaaaa1', [['file_aaaaaaaa1', 'report.jpg']]),
+          picture(later, 'copy-b', 'file_bbbbbbbb1', [['file_bbbbbbbb1', 'report.jpg']]),
+        ];
+        const deletion = {
+          createdAt: new Date(at),
+          fileId: 'deleted',
+          fileType: 'image/jpeg',
+          metadata: {
+            sandboxFile: {
+              deletedInWorkspace: true,
+              relPath: 'report.jpg',
+              topicId: 'tpc_1',
+              updatedAt: at,
+            },
+          },
+          name: 'report.jpg',
+          size: 10,
+          updatedAt: new Date(at),
+          url: 'files/u1/deleted/0.bin',
+        };
+        expect(await names(rows, { sandboxRows: [deletion] })).toEqual({
+          'report__aaaaaaaa.jpg': 'copy-a',
+        });
+      });
+
+      it('many pictures never push out an older file with its own name', async () => {
+        const pictures = Array.from({ length: 60 }, (_, i) =>
+          picture(later, `copy-${i}`, `file_${i}`, [[`file_${i}`, `${i}.jpg`]]),
+        );
+        const table = { ...picture(first, 'table', 'x', []), name: 'table.xlsx', studioFiles: [] };
+        const mounted = await names([table, ...pictures]);
+        expect(mounted['table.xlsx']).toBe('table');
+        expect(Object.keys(mounted).length).toBeLessThanOrEqual(50);
+      });
+
+      it('names a new message once: earlier names stay, resent files keep theirs', () => {
+        const ref = (id: string, name: string) => ({ name, url: pdfLike(id) });
+        const earlier = [ref('file_a', 'report.xlsx'), ref('file_x', 'report__2.xlsx')];
+        const added = uniqueAttachmentRefs(
+          earlier,
+          [
+            ref('file_b', 'report.xlsx'),
+            ref('file_c', 'report.xlsx'),
+            ref('file_a', 'report.xlsx'),
+            ref('file_pdfpic', 'report.xlsx'),
+          ],
+          new Set(['file_a', 'file_b', 'file_c']),
+        );
+        expect(added.map((item) => item.name)).toEqual([
+          'report__3.xlsx',
+          'report__4.xlsx',
+          'report.xlsx',
+          'report.xlsx',
+        ]);
+        const [resent] = uniqueAttachmentRefs(
+          [...earlier, ...added],
+          [ref('file_b', 'report.xlsx')],
+          new Set(['file_b']),
+        );
+        expect(resent).toEqual(added[0]);
+        expect(added.map((item) => item.note)).toEqual([
+          expect.stringContaining('«report.xlsx»'),
+          expect.stringContaining('«report.xlsx»'),
+          undefined,
+          undefined,
+        ]);
+      });
     });
 
     it('overlays messages_files, ready codeArtifacts/TextFileStore, and sandbox outputs in effective_updated_at ASC order', async () => {

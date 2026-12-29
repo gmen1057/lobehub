@@ -93,11 +93,15 @@ interface Zone1Event {
   fileHash?: string | null;
   fileId: string;
   isDeletion: boolean;
+  /** Name in the `<attachments>` list, before older same-name files were told apart. */
+  listedRelPath?: string;
   metaSha256?: string;
   order: number;
   relPath: string;
   s3Key: string;
   size: number;
+  /** Name of the stored file, which used to be its place in the workspace. */
+  storedRelPath?: string;
 }
 
 let cachedS3ClientKey: string | null = null;
@@ -197,6 +201,73 @@ export const sanitizeTopicRelPath = (
     cleaned = 'project_file';
   }
   return capUtf8Filename(cleaned);
+};
+
+/** `report.xlsx` + `__2` → `report__2.xlsx`; the stem is cut so the suffix always survives the 180-byte cap. */
+export const withNameSuffix = (name: string, suffix: string): string => {
+  const ext = path.posix.extname(name);
+  let stem = ext ? name.slice(0, -ext.length) : name;
+  while (stem && Buffer.byteLength(`${stem}${suffix}${ext}`, 'utf8') > 180) {
+    stem = stem.slice(0, -1);
+  }
+  return `${stem}${suffix}${ext}`;
+};
+
+/** File id from the durable address `https://…/chat/f/<id>/` of `metadata.attachments`. */
+export const attachmentRefFileId = (url: unknown): string | undefined =>
+  typeof url === 'string' ? url.match(/\/f\/([^/?#]+)\/?$/)?.[1] : undefined;
+
+interface AttachmentNameRow {
+  fileId: string;
+  messageCreatedAt: Date | string;
+  name: string | null;
+  refs?: unknown;
+  studioFiles?: unknown;
+}
+
+/**
+ * arckep (#bug-383): sandbox names of conversation attachments. The model reads `/workspace/<name>` from the
+ * `<attachments>` list, while the attached picture is an unnamed copy (`image`) of the original listed there, so
+ * the copy takes the listed name. New messages get unique names on write (attachmentNames.ts). Different files
+ * that still share a name (older topics) stay available: the latest keeps the name as before, the others carry
+ * the start of their own file id.
+ */
+const nameAttachments = (
+  rows: AttachmentNameRow[],
+): { listedRelPath: string; relPath: string }[] => {
+  const named = rows.map((row, index) => {
+    const group = Array.isArray(row.studioFiles)
+      ? row.studioFiles.find((item) => Array.isArray(item?.ids) && item.ids.includes(row.fileId))
+      : undefined;
+    // A sliced picture is several files: each part keeps its own numbered name.
+    const id: string =
+      typeof group?.source === 'string' && group.ids.length === 1 ? group.source : row.fileId;
+    const refIndex = Array.isArray(row.refs)
+      ? row.refs.findIndex((ref) => attachmentRefFileId(ref?.url) === id)
+      : -1;
+    const listed = refIndex === -1 ? undefined : (row.refs as { name?: string }[])[refIndex].name;
+    return {
+      at: toTimestampMs(row.messageCreatedAt),
+      id,
+      index,
+      name: sanitizeTopicRelPath(listed || row.name),
+      refIndex,
+    };
+  });
+
+  const owner = new Map<string, string>();
+  for (const item of [...named].sort(
+    (a, b) => a.at - b.at || a.refIndex - b.refIndex || a.index - b.index,
+  )) {
+    owner.set(item.name, item.id);
+  }
+  return named.map(({ id, name }) => ({
+    listedRelPath: name,
+    relPath:
+      owner.get(name) === id
+        ? name
+        : withNameSuffix(name, `__${id.replace(/^file_/, '').slice(0, 8)}`),
+  }));
 };
 
 /**
@@ -436,7 +507,9 @@ export async function buildSandboxManifest(
         messageUpdatedAt: messages.updatedAt,
         metadata: files.metadata,
         name: files.name,
+        refs: sql<unknown>`${messages.metadata}->'attachments'`,
         size: files.size,
+        studioFiles: sql<unknown>`${messages.metadata}->'studioFiles'`,
         url: files.url,
       })
       .from(messagesFiles)
@@ -487,7 +560,8 @@ export async function buildSandboxManifest(
   let orderCounter = 0;
 
   // 1. Conversation attachments (`messages_files`)
-  for (const row of attachmentRows) {
+  const attachmentNames = nameAttachments(attachmentRows);
+  for (const [index, row] of attachmentRows.entries()) {
     const meta = (row.metadata ?? undefined) as Record<string, unknown> | undefined;
     if (effectiveDataGuard) {
       if (isRasterOrImageMime(row.fileType)) continue;
@@ -496,7 +570,6 @@ export async function buildSandboxManifest(
     const s3Key = normalizeS3Key(row.url);
     if (!s3Key || row.size < 0 || row.size > MAX_HYDRATE_FILE_BYTES) continue;
 
-    const relPath = sanitizeTopicRelPath(row.name);
     events.push({
       effectiveUpdatedAtMs: toTimestampMs(
         row.messageCreatedAt,
@@ -508,9 +581,10 @@ export async function buildSandboxManifest(
       fileId: row.fileId,
       isDeletion: false,
       order: orderCounter++,
-      relPath,
+      ...attachmentNames[index],
       s3Key,
       size: row.size,
+      storedRelPath: sanitizeTopicRelPath(row.name),
     });
   }
 
@@ -614,20 +688,33 @@ export async function buildSandboxManifest(
     return a.order - b.order;
   });
 
+  const toTarget = (relPath: string) =>
+    remotion ? `public/media/${sanitizeTopicRelPath(path.posix.basename(relPath))}` : relPath;
   const zone1Map = new Map<string, Zone1Event>();
+  /** Who has the listed name now: a deletion hits this file, not the older ones that shared the name. */
+  const holders = new Map<string, string>();
+  const latestByStoredName = new Map<string, string>();
   for (const ev of events) {
-    const targetRelPath = remotion
-      ? `public/media/${sanitizeTopicRelPath(path.posix.basename(ev.relPath))}`
-      : ev.relPath;
+    const targetRelPath = toTarget(ev.relPath);
     if (ev.isDeletion) {
       zone1Map.delete(targetRelPath);
-    } else {
-      zone1Map.set(targetRelPath, { ...ev, relPath: targetRelPath });
+      const holder = holders.get(targetRelPath);
+      if (holder) zone1Map.delete(holder);
+      continue;
     }
+    zone1Map.set(targetRelPath, { ...ev, relPath: targetRelPath });
+    if (ev.listedRelPath) holders.set(toTarget(ev.listedRelPath), targetRelPath);
+    latestByStoredName.set(ev.storedRelPath ?? ev.relPath, ev.fileId);
   }
 
   // Enforce Zone 1 budget: <= 50 files and <= 50 MiB, prioritizing freshest by effective_updated_at.
+  // The latest file of every stored name goes first: many pictures (all stored as `image`) must not push out
+  // an older table that has its own name.
+  const isRepeated = (item: Zone1Event) =>
+    latestByStoredName.get(item.storedRelPath ?? item.relPath) === item.fileId ? 0 : 1;
   const zone1CandidatesDesc = [...zone1Map.values()].sort((a, b) => {
+    const repeated = isRepeated(a) - isRepeated(b);
+    if (repeated !== 0) return repeated;
     if (b.effectiveUpdatedAtMs !== a.effectiveUpdatedAtMs) {
       return b.effectiveUpdatedAtMs - a.effectiveUpdatedAtMs;
     }
