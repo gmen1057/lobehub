@@ -116,6 +116,10 @@ import {
   isWorkspaceEnabled,
   resolveTopicWorkspaceSnapshot,
 } from '@/server/services/projectWorkspace';
+import {
+  topicAttachmentRefs,
+  uniqueAttachmentRefs,
+} from '@/server/services/sandboxWorkspace/attachmentNames';
 import { CONTINUATION_CONTEXT } from '@/server/services/textFiles/diagnostics';
 import { editedSourcesRule, TextFileStore } from '@/server/services/textFiles/store';
 import { deviceProxy } from '@/server/services/toolExecution/deviceProxy';
@@ -618,8 +622,13 @@ export class AiAgentService {
             ...message.metadata,
             attachments: [
               ...attachments.map((item: MessageAttachmentRef) =>
-                pagesReady && item.url === address && item.note === PDF_PAGES_PENDING_NOTE
-                  ? { ...item, note: undefined }
+                pagesReady && item.url === address && item.note?.startsWith(PDF_PAGES_PENDING_NOTE)
+                  ? {
+                      ...item,
+                      note:
+                        item.note.slice(PDF_PAGES_PENDING_NOTE.length).replace(/^; /, '') ||
+                        undefined,
+                    }
                   : item,
               ),
               ...added,
@@ -1561,6 +1570,24 @@ export class AiAgentService {
       }
       if (imageList.length === 0) imageList = undefined;
       if (fileList.length === 0) fileList = undefined;
+
+      // arckep (#bug-383): different files with one name get different names in the list and in the sandbox
+      if (attachmentRefs.length > 0) {
+        try {
+          const mounted = new Set([
+            ...fileIds,
+            ...studioFiles.flatMap((group) => (group.source ? [group.source] : [])),
+          ]);
+          const earlier = await topicAttachmentRefs(this.db, this.userId, topicId);
+          attachmentRefs.splice(
+            0,
+            attachmentRefs.length,
+            ...uniqueAttachmentRefs(earlier, attachmentRefs, mounted),
+          );
+        } catch (error) {
+          log('execAgent: failed to check attachment names: %O', error);
+        }
+      }
     }
 
     if (params.disableTools) {
