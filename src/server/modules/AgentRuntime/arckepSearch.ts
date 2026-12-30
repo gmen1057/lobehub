@@ -1,3 +1,5 @@
+import type { LobeToolManifest } from '@lobechat/context-engine';
+
 import { levelFromCallParams } from './reasoningLevels';
 import { resolveServerModelParams } from './serverModelParams';
 
@@ -184,6 +186,42 @@ export const offersArckepSearchChoice = async (
 ): Promise<boolean> => {
   if (!provider || !ARCKEP_PAID_NATIVE_SEARCH_PROVIDERS.has(provider)) return false;
   return resolveServerEnabledSearch(agentConfig, model, provider);
+};
+
+/**
+ * arckep (30.12.2026, #bug-406): DeepSeek Flash с размышлениями ищет встроенным поиском, поэтому «Поиск Arckep» ему не
+ * включался и не предлагался: на `activateTools` приходило «Not found», и адрес из сообщения открыть было нечем.
+ * Встроенный открывает страницы, найденные поиском (https://api-docs.deepseek.com/guides/web_tools, Deep Thinking
+ * Search), прямое чтение адреса там не обещано. true — предложить по требованию чтение страниц
+ * (buildPageReadingManifest); бесплатный поиск остаётся встроенным.
+ */
+export const offersArckepPageReading = async (
+  agentConfig: { chatConfig?: SearchChatConfig } | undefined,
+  model: string | undefined,
+  provider: string | undefined,
+): Promise<boolean> => {
+  if (!model || provider !== 'deepseek') return false;
+  return (
+    (await resolveServerEnabledSearch(agentConfig, model, provider)) &&
+    !(await isFlashThinkingDisabled(agentConfig, model, provider))
+  );
+};
+
+/** Копия манифеста «Поиска Arckep» только с `web_fetch`; исходный не меняется. Чтения страниц в нём нет — undefined. */
+export const buildPageReadingManifest = (
+  manifest: LobeToolManifest,
+): LobeToolManifest | undefined => {
+  const api = manifest.api.filter((item) => item.name === 'web_fetch');
+  if (api.length === 0) return undefined;
+  return {
+    ...manifest,
+    api,
+    meta: {
+      ...manifest.meta,
+      description:
+        'Открывает страницу по адресу (web_fetch), платно за успешный вызов. Искать в интернете — встроенным поиском.',
+    },
+  };
 };
 
 export const resolveSandboxAllowInternet = async (params: {

@@ -6,7 +6,7 @@ import {
   isArckepPageOpeningTool,
   isArckepUserMcpId,
 } from '@lobechat/builtin-tools';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { messagePlugins, messages, topics } from '@/database/schemas';
 import type { LobeChatDatabase } from '@/database/type';
@@ -16,7 +16,8 @@ import type { LobeChatDatabase } from '@/database/type';
  * подтверждение человеком платных запусков студии в такой теме. Всё хранится в `topics.metadata`:
  *
  *   arckepUntrusted:     { since, identifier }
- *   arckepConfirmations: { [id]: { id, tool, identifier, argsHash, status, createdAt, decidedAt? } }
+ *   arckepConfirmations: { [id]: { id, tool, identifier, argsHash, status, createdAt, decidedAt?, sites? } }
+ *   arckepApprovedSites: { [имя узла]: когда одобрен } — отдельно от запросов: те живут не дольше суток
  *
  * Обновления — один UPDATE на `jsonb_set` по строке темы (а не «прочитал, слил, записал», как
  * `TopicModel.updateMetadata`): два параллельных вызова не теряют записи друг друга. Переходы состояния
@@ -126,11 +127,14 @@ export interface TopicConfirmation {
   decidedAt?: string;
   id: string;
   identifier: string;
+  /** Чтение страниц (#bug-406): сайты запроса. Одобрение разрешает их до конца темы. */
+  sites?: string[];
   status: ConfirmationStatus;
   tool: string;
 }
 
 interface TopicMetadataShape {
+  arckepApprovedSites?: Record<string, string>;
   arckepConfirmations?: Record<string, TopicConfirmation>;
   arckepUntrusted?: { identifier?: string; since?: string };
   dataGuardProtected?: boolean;
@@ -324,7 +328,7 @@ export const readConfirmation = async (
 /**
  * Заменить запрос `id` с `prev` на `next`, если он за это время не менялся (`prev === null` — записи ещё нет).
  * Один UPDATE: сравнение и запись под одной блокировкой строки, проигравший получает false и перечитывает.
- * Заодно убираются записи старше суток.
+ * Заодно убираются записи старше суток, а сайты одобренного чтения страниц записываются в `arckepApprovedSites`.
  */
 export const swapConfirmation = async (
   db: LobeChatDatabase,
@@ -338,10 +342,19 @@ export const swapConfirmation = async (
   const prevJson = prev ? JSON.stringify(prev) : null;
   const nextJson = JSON.stringify(next);
   const pruned = sql`COALESCE((SELECT jsonb_object_agg(e.key, e.value) FROM jsonb_each(COALESCE(${baseMetadata()}->'arckepConfirmations', '{}'::jsonb)) AS e WHERE COALESCE(e.value->>'decidedAt', e.value->>'createdAt') > ${cutoff}), '{}'::jsonb)`;
+  const withConfirmation = sql`jsonb_set(jsonb_set(${baseMetadata()}, '{arckepConfirmations}', ${pruned}, true), ARRAY['arckepConfirmations', ${id}::text], ${nextJson}::jsonb, true)`;
+  const approvedSites =
+    next.status === 'approved' && next.sites?.length
+      ? JSON.stringify(
+          Object.fromEntries(next.sites.map((site) => [site, next.decidedAt ?? next.createdAt])),
+        )
+      : undefined;
   const rows = await db
     .update(topics)
     .set({
-      metadata: sql`jsonb_set(jsonb_set(${baseMetadata()}, '{arckepConfirmations}', ${pruned}, true), ARRAY['arckepConfirmations', ${id}::text], ${nextJson}::jsonb, true)`,
+      metadata: approvedSites
+        ? sql`jsonb_set(${withConfirmation}, '{arckepApprovedSites}', COALESCE(${baseMetadata()}->'arckepApprovedSites', '{}'::jsonb) || ${approvedSites}::jsonb, true)`
+        : withConfirmation,
     })
     .where(
       and(
@@ -519,7 +532,10 @@ const PAGE_ADDRESS_LIMIT = 5;
 /** Какие аргументы допустимы у вызовов, открывающих адрес: только сами адреса — всё показанное и есть всё хешируемое. */
 const pageArgumentKey = (apiName: string) => (apiName === 'crawlMultiPages' ? 'urls' : 'url');
 
-export type PageCallDescription = { ok: false; reason: string } | { ok: true; summary: string };
+export type PageCallDescription =
+  | { ok: false; reason: string }
+  /** `hosts` — имена узлов всех адресов вызова, как их разобрал `URL` */
+  | { hosts: string[]; ok: true; summary: string };
 
 /**
  * Описание вызова, открывающего страницу: «Открыть страницу <адрес>». Человек подтверждает то, что видит, поэтому
@@ -558,6 +574,7 @@ export const describePageCall = (apiName: string, rawArguments: unknown): PageCa
   }
 
   const addresses: string[] = [];
+  const hosts: string[] = [];
   for (const item of raw) {
     const address = typeof item === 'string' ? item.trim() : '';
     // Сервис чтения получает исходный URL. URL.href удаляет управляющие символы и сворачивает
@@ -582,11 +599,91 @@ export const describePageCall = (apiName: string, rawArguments: unknown): PageCa
       return { ok: false, reason: 'в адресе есть логин или пароль' };
     }
     addresses.push(parsed.href);
+    hosts.push(parsed.hostname);
   }
 
   const summary = `${addresses.length === 1 ? 'Открыть страницу' : 'Открыть страницы'} ${addresses.join(', ')}`;
   if (summary.length > SUMMARY_LIMIT) return { ok: false, reason: 'адрес слишком длинный' };
-  return { ok: true, summary };
+  return { hosts, ok: true, summary };
+};
+
+// ---------------------------------------------------------------- сайты, разрешённые человеком (#bug-406)
+
+/** Только чтение страницы. `saveSkillFromUrl` тоже открывает адрес, но ставит навык — он спрашивает всегда. */
+const PAGE_READING_TOOLS = new Set(['crawlMultiPages', 'crawlSinglePage', 'web_fetch']);
+
+/** `www.` не различаем, остальные поддомены — другие сайты. */
+const siteOf = (hostname: string) => hostname.replace(/^www\./, '');
+
+const TEXT_SEPARATORS = /[\s"'`<>()[\]{}«»„“”|\\]+|[,;:](?=https?:\/\/)/iu;
+/** Адрес без схемы: «example.com», «пример.рф/страница». Почта («info@example.com») не подходит. */
+const BARE_ADDRESS = /^[\p{L}\p{N}][\p{L}\p{N}.-]*\.\p{L}{2,}(?=[/?#:]|$)/u;
+/** «README.md», «main.py» — файлы, хотя такие доменные зоны есть. Со схемой или `www.` это уже сайт. */
+const FILE_NAME = /^(?!www\.)[^/?#:]+\.(?:cc|md|mov|pl|ps|py|rs|sh|so|tf|zip)$/i;
+
+/** Сайты, которые назвал текст: по одному имени узла на адрес, адреса внутри чужих параметров не считаются. */
+export const sitesNamedIn = (text: string): Set<string> => {
+  const sites = new Set<string>();
+  for (const piece of text.split(TEXT_SEPARATORS)) {
+    const address = piece.replace(/^[*_~,;:!?•—–-]+/, '').replace(/[*_~.,;:!?…—–-]+$/, '');
+    const hasScheme = /^https?:\/\//i.test(address);
+    if (!hasScheme && (!BARE_ADDRESS.test(address) || FILE_NAME.test(address))) continue;
+    try {
+      const url = new URL(hasScheme ? address : `http://${address}`);
+      if (!url.username && !url.password) sites.add(siteOf(url.hostname));
+    } catch {
+      // не адрес
+    }
+  }
+  return sites;
+};
+
+/**
+ * Сообщения с ролью `user`, текст которых написал не человек: ответ инструмента (`buildToolResultPrompt` в
+ * responses.service.ts) и кнопка «Продолжить» у файла — его имя придумала модель (codeFileContinuePrompt в студии).
+ */
+const NOT_WRITTEN_BY_PERSON = /^(?:Tool call \S+ returned: |Продолжить файл «.*»$)/s;
+
+/**
+ * Все ли сайты вызова человек назвал в этой теме или уже одобрил в ней. Считается только его текст: основная ветка
+ * (в ветках `threadId` роль `user` несёт и задание помощнику, его пишет модель) и только обычная тема — в запусках
+ * по расписанию и задачах текст мог составить помощник, у ботов пишут посторонние.
+ */
+const arePageSitesAllowed = async (
+  db: LobeChatDatabase,
+  userId: string,
+  topicId: string,
+  sites: readonly string[],
+): Promise<boolean> => {
+  const [topic] = await db
+    .select({ metadata: topics.metadata, trigger: topics.trigger })
+    .from(topics)
+    .where(topicWhere(userId, topicId))
+    .limit(1);
+  if (!topic) return false;
+
+  const approved = (topic.metadata as TopicMetadataShape | null)?.arckepApprovedSites ?? {};
+  const unknown = new Set(sites.filter((site) => !Object.hasOwn(approved, site)));
+  if (unknown.size === 0) return true;
+  if (topic.trigger && topic.trigger !== 'chat') return false;
+
+  const written = await db
+    .select({ content: messages.content })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.topicId, topicId),
+        eq(messages.userId, userId),
+        eq(messages.role, 'user'),
+        isNull(messages.threadId),
+      ),
+    );
+  for (const { content } of written) {
+    if (!content || NOT_WRITTEN_BY_PERSON.test(content)) continue;
+    for (const site of sitesNamedIn(content)) unknown.delete(site);
+    if (unknown.size === 0) return true;
+  }
+  return false;
 };
 
 const cleanField = (value: unknown, limit: number): string | undefined =>
@@ -1238,9 +1335,10 @@ const rejectedText = (entry: TopicConfirmation, kind: ConfirmationKind) =>
  *    (`isArckepPageOpeningTool`). Тема без метки — сразу `proceed`.
  * Иначе:
  *  1. одобренный живой запрос на тот же инструмент и те же аргументы гасится (один вызов) → `proceed`;
- *  2. ожидающий — модель снова получает просьбу подождать человека;
- *  3. отклонённый (в пределах 15 минут) — отказ;
- *  4. иначе создаётся новый ожидающий запрос.
+ *  2. отклонённый (в пределах 15 минут) — отказ;
+ *  3. чтение страниц, все сайты которого человек назвал или одобрил в этой теме (`arePageSitesAllowed`) → `proceed`;
+ *  4. ожидающий — модель снова получает просьбу подождать человека;
+ *  5. иначе создаётся новый ожидающий запрос.
  * Сбой базы — отказ, а не «выполнить»: без проверки вызов не пропускаем.
  */
 export const gatePaidToolCall = async (
@@ -1294,6 +1392,7 @@ export const gatePaidToolCall = async (
     // Открытие адреса: подтверждается только то, что можно показать человеку целиком (describePageCall).
     // Запись в репозиторий / Google Таблицы: аргументы должны читаться как JSON-объект, целевые координаты — в начале summary.
     let summary = '';
+    let sites: string[] | undefined;
     if (opensPage) {
       const page = describePageCall(call.apiName, call.arguments);
       if (!page.ok) {
@@ -1304,6 +1403,7 @@ export const gatePaidToolCall = async (
         };
       }
       summary = page.summary;
+      if (PAGE_READING_TOOLS.has(call.apiName)) sites = [...new Set(page.hosts.map(siteOf))];
     } else if (alwaysConfirmWrite) {
       const parsedArgs = parseToolArgsObject(call.arguments);
       if (!parsedArgs.ok) {
@@ -1330,8 +1430,9 @@ export const gatePaidToolCall = async (
 
     for (let attempt = 0; attempt < 3; attempt++) {
       const entry = await readConfirmation(db, userId, topicId, id);
+      const live = entry && isConfirmationLive(entry);
 
-      if (entry && isConfirmationLive(entry)) {
+      if (live) {
         if (entry.status === 'approved') {
           const consumed: TopicConfirmation = { ...entry, status: 'consumed' };
           if (await swapConfirmation(db, userId, topicId, id, entry, consumed)) {
@@ -1346,6 +1447,18 @@ export const gatePaidToolCall = async (
             content: rejectedText(entry, kind),
           };
         }
+      }
+
+      if (sites) {
+        // Список не прочитался — спрашиваем человека, а не выполняем.
+        const allowed = await arePageSitesAllowed(db, userId, topicId, sites).catch((error) => {
+          console.error('[arckep] reading allowed sites failed:', error);
+          return false;
+        });
+        if (allowed) return { action: 'proceed' };
+      }
+
+      if (live) {
         return {
           action: 'blocked',
           code: 'ARCKEP_CONFIRMATION_REQUIRED',
@@ -1358,6 +1471,7 @@ export const gatePaidToolCall = async (
         createdAt: new Date().toISOString(),
         id,
         identifier: call.identifier,
+        ...(sites && { sites }),
         status: 'pending',
         tool,
       };

@@ -117,6 +117,22 @@ describe('DeepSeek application tools', () => {
         search,
       ]);
     }
+
+    // #bug-406: чат с чужим инструментом. Движок снимает встроенный поиск, страницы открывает web_fetch с проверкой.
+    const webFetch = {
+      function: {
+        name: 'mcp-arckep-studio-web____web_fetch____mcp',
+        parameters: { properties: { request: { type: 'object' } }, type: 'object' },
+      },
+      type: 'function',
+    };
+    const marked = handle({
+      ...rejectedRequest,
+      enabledSearch: false,
+      thinking: { type: 'enabled' },
+      tools: [...tools, webFetch],
+    });
+    expect(marked.tools).toEqual([...tools, webFetch]);
   });
 
   it('keeps complete signed steps, Unicode citation offsets and progress through stream and history conversion', async () => {

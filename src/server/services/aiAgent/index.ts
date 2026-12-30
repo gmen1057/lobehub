@@ -30,6 +30,7 @@ import {
   buildReadOnlyProjectWorkspaceManifest,
   builtinTools,
   isArckepLazyMcpConnectorId,
+  isArckepUserMcpId,
   manualModeExcludeToolIds,
   PROJECT_WORKSPACE_TOOL,
   ProjectWorkspaceManifest,
@@ -77,9 +78,12 @@ import {
 } from '@/server/modules/AgentRuntime/arckepLinkConnectors';
 import {
   ARCKEP_WEB_SEARCH_CONNECTOR,
+  buildPageReadingManifest,
+  offersArckepPageReading,
   offersArckepSearchChoice,
   prefersArckepSearchOnSchedule,
   resolveArckepSearchPluginIds,
+  resolveServerEnabledSearch,
 } from '@/server/modules/AgentRuntime/arckepSearch';
 import { resolveCompressionModelConfig } from '@/server/modules/AgentRuntime/compressionThresholds';
 import { assertDeepSeekDocumentsGuardCompatible } from '@/server/modules/AgentRuntime/deepseekDocumentGuard';
@@ -123,7 +127,7 @@ import {
 import { CONTINUATION_CONTEXT } from '@/server/services/textFiles/diagnostics';
 import { editedSourcesRule, TextFileStore } from '@/server/services/textFiles/store';
 import { deviceProxy } from '@/server/services/toolExecution/deviceProxy';
-import { markTopicIfUserMcp } from '@/server/services/toolExecution/topicTrust';
+import { isTopicUntrusted, markTopicIfUserMcp } from '@/server/services/toolExecution/topicTrust';
 import { loadTopicPinnedTaskRules } from '@/server/services/topic/pinnedTaskRules';
 import { isChunkingUnsupported } from '@/utils/isChunkingUnsupported';
 
@@ -230,6 +234,13 @@ export const buildReadOnlyKnowledgeBaseManifest = (
     systemRole,
   };
 };
+
+/** Боты и встроенные помощники (кроме inbox) сохраняют свой набор: инструменты помощника грузятся с первого шага. */
+const keepsOwnToolSetFor = (slug: string | null | undefined, isBotConversation: boolean): boolean =>
+  isBotConversation ||
+  (Boolean(slug) &&
+    (Object.values(BUILTIN_AGENT_SLUGS) as string[]).includes(slug!) &&
+    slug !== BUILTIN_AGENT_SLUGS.inbox);
 
 /**
  * Подпись картинки для модели (идёт в <image name="…"> блока <files_info>). У кусков — что картинка резалась
@@ -1079,6 +1090,34 @@ export class AiAgentService {
     )
       throw new Error('Invalid DeepSeek document handles');
 
+    // arckep (30.12.2026, #bug-406): встроенный поиск DeepSeek открывает страницы сам, у провайдера, мимо
+    // подтверждения человеком (topicTrust.ts). В чате с чужим инструментом (тема помечена или `umcp-*` включён с
+    // первого шага) его заменяет «Поиск Arckep», 0,10 ₽ за успешный вызов: решение владельца 30.12.2026. Подключения
+    // у человека нет или оно выключено на это сообщение — остаётся встроенный, как было.
+    if (
+      provider === 'deepseek' &&
+      !excludePluginIds?.includes(ARCKEP_WEB_SEARCH_CONNECTOR) &&
+      (await resolveServerEnabledSearch(agentConfig, model, provider))
+    ) {
+      const ownToolSet =
+        agentConfig.chatConfig?.skillActivateMode === 'manual' ||
+        keepsOwnToolSetFor(agentConfig.slug, !!(botContext || discordContext));
+      const firstStepIds = [
+        ...(additionalPluginIds ?? []),
+        // в обычном режиме свои инструменты помощника подключаются по требованию и тему помечают тогда же
+        ...(ownToolSet ? (agentConfig.plugins ?? []) : []),
+      ];
+      const hasUserMcp = firstStepIds.some(
+        (id) => isArckepUserMcpId(id) && !excludePluginIds?.includes(id),
+      );
+      if (
+        (hasUserMcp || (await isTopicUntrusted(this.db, this.userId, topicId))) &&
+        (await this.pluginModel.findById(ARCKEP_WEB_SEARCH_CONNECTOR))
+      ) {
+        agentConfig.chatConfig = { ...agentConfig.chatConfig, useModelBuiltinSearch: false } as any;
+      }
+    }
+
     // arckep (19.10.2026): модели без встроенного поиска (OpenRouter, DeepSeek) получают платный «Поиск Arckep»
     // сразу, а не по activateTools: модель сама решает, звать ли его, и платит человек по 0,10 ₽ за вызов.
     const arckepSearchPluginIds = await resolveArckepSearchPluginIds(agentConfig, model, provider);
@@ -1838,11 +1877,7 @@ export class AiAgentService {
       // открытой страницы бесполезен — в серверном пути его нет; lobe-message — только у ботов, lobe-cron —
       // у ботов и (ARCKEP_CHAT_CRON=1) в обычном чате.
       // Боты и встроенные помощники (кроме inbox) сохраняют свой набор, как в браузере.
-      const keepsOwnToolSet =
-        isBotConversation ||
-        (Boolean(agentConfig.slug) &&
-          (Object.values(BUILTIN_AGENT_SLUGS) as string[]).includes(agentConfig.slug!) &&
-          agentConfig.slug !== BUILTIN_AGENT_SLUGS.inbox);
+      const keepsOwnToolSet = keepsOwnToolSetFor(agentConfig.slug, isBotConversation);
       // arckep (19.10.2026, задачи по расписанию): lobe-cron в обычном чате — за ARCKEP_CHAT_CRON=1 (тогда он
       // «ленивый», см. arckepLazyToolIds). Внутри запуска по расписанию (trigger 'cron') скрыт всегда:
       // задача не плодит задачи. У ботов, как и раньше, виден.
@@ -1886,6 +1921,21 @@ export class AiAgentService {
       // предлагается.
       if (defersLightweight && (await offersArckepSearchChoice(agentConfig, model, provider))) {
         lazyOnDemandToolIds.push(ARCKEP_WEB_SEARCH_CONNECTOR);
+      }
+      // arckep (30.12.2026, #bug-406): Flash со встроенным поиском получает по требованию только чтение страниц.
+      // Человек сам включил «Поиск Arckep» помощнику или на сообщение — остаётся полный набор.
+      if (
+        defersLightweight &&
+        !pickedToolIds.has(ARCKEP_WEB_SEARCH_CONNECTOR) &&
+        !agentConfig.plugins?.includes(ARCKEP_WEB_SEARCH_CONNECTOR) &&
+        (await offersArckepPageReading(agentConfig, model, provider))
+      ) {
+        const webManifest = toolsEngine.getPluginManifest(ARCKEP_WEB_SEARCH_CONNECTOR);
+        const pageManifest = webManifest && buildPageReadingManifest(webManifest);
+        if (pageManifest) {
+          toolsEngine.addPluginManifest(pageManifest);
+          lazyOnDemandToolIds.push(ARCKEP_WEB_SEARCH_CONNECTOR);
+        }
       }
       // Прежняя встроенная «Студия» (arckep-studio) заменена подключениями mcp-arckep-studio-*: если они
       // у помощника есть, старую не предлагаем вовсе — иначе у модели два набора инструментов для картинок
