@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import {
   ARCKEP_CONFIRM_MARKER,
+  ARCKEP_STUDIO_CONNECTOR_PREFIX,
   isArckepPageOpeningTool,
   isArckepUserMcpId,
 } from '@lobechat/builtin-tools';
@@ -425,6 +426,9 @@ const scalar = (value: unknown): string | undefined =>
       ? String(value)
       : undefined;
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
 const firstOf = (args: Record<string, unknown>, keys: string[]) => {
   for (const key of keys) {
     const found = scalar(args[key]);
@@ -433,12 +437,35 @@ const firstOf = (args: Record<string, unknown>, keys: string[]) => {
   return undefined;
 };
 
+/** Поля рядом с `request`, которые MCP студии исполняет и которые важны человеку. */
+const STUDIO_OUTER_KEYS = ['document_id', 'kind', 'presentation_id'];
+
+/**
+ * Что на деле исполнит MCP студии (#bug-402): параметры запуска лежат в `request` (объектом, иногда JSON-строкой), а
+ * незнакомые поля рядом с ним он молча отбрасывает. Их на карточке быть не должно: человек подтвердил бы одно, а
+ * запустилось другое. Без `request` MCP собирает его из верхнего уровня сам — показываем аргументы как есть.
+ */
+const studioRunArguments = (args: Record<string, unknown>): Record<string, unknown> => {
+  if (!Object.hasOwn(args, 'request')) return args;
+  let request = args.request;
+  if (typeof request === 'string') {
+    try {
+      request = JSON.parse(request);
+    } catch {
+      // не JSON — ниже покажем строку как есть
+    }
+  }
+  if (!isRecord(request)) return { request: args.request };
+  const outer = STUDIO_OUTER_KEYS.filter((key) => Object.hasOwn(args, key));
+  return { ...Object.fromEntries(outer.map((key) => [key, args[key]])), ...request };
+};
+
 /**
  * Человеческое описание вызова для карточки подтверждения: инструмент и главное из аргументов (промпт,
  * модель, длительность), до 300 знаков. Аргументы пишет модель — текст идёт на экран человеку как есть, без
  * переводов строк; разметка не нужна, это строка.
  */
-export const summarizeToolCall = (tool: string, rawArguments: unknown): string => {
+export const summarizeToolCall = (tool: string, rawArguments: unknown, identifier = ''): string => {
   let args: Record<string, unknown> = {};
   if (typeof rawArguments === 'string') {
     try {
@@ -450,6 +477,7 @@ export const summarizeToolCall = (tool: string, rawArguments: unknown): string =
   } else if (rawArguments && typeof rawArguments === 'object' && !Array.isArray(rawArguments)) {
     args = rawArguments as Record<string, unknown>;
   }
+  if (identifier.startsWith(ARCKEP_STUDIO_CONNECTOR_PREFIX)) args = studioRunArguments(args);
 
   const used = new Set<string>();
   const parts: string[] = [tool];
@@ -459,7 +487,10 @@ export const summarizeToolCall = (tool: string, rawArguments: unknown): string =
     used.add(found.key);
     parts.push(format(found.value));
   };
-  take(['prompt', 'text', 'input', 'query', 'message', 'description'], (value) => `«${value}»`);
+  take(
+    ['prompt', 'text', 'input', 'query', 'message', 'description', 'brief'],
+    (value) => `«${value}»`,
+  );
   take(['model', 'model_id'], (value) => `модель ${value}`);
   take(['duration', 'duration_seconds', 'seconds'], (value) => `${value} с`);
   take(['resolution', 'aspect_ratio'], (value) => value);
@@ -500,7 +531,12 @@ export const describePageCall = (apiName: string, rawArguments: unknown): PageCa
   if (!args || typeof args !== 'object' || Array.isArray(args)) {
     return { ok: false, reason: 'параметры не читаются' };
   }
-  const record = args as Record<string, unknown>;
+  let record = args as Record<string, unknown>;
+  // `web_fetch` MCP студии приходит как `{request: {url}}`. Раскрывается только точная обёртка: поле рядом с
+  // `request` или внутри него остаётся лишним и даёт отказ ниже (#bug-402).
+  if (apiName === 'web_fetch' && Object.keys(record).length === 1 && isRecord(record.request)) {
+    record = record.request;
+  }
   const key = pageArgumentKey(apiName);
   if (Object.keys(record).some((name) => name !== key)) {
     return { ok: false, reason: 'в параметрах есть что-то кроме адреса' };
@@ -1269,7 +1305,7 @@ export const gatePaidToolCall = async (
       }
       summary = summarizeSheetsWriteCall(call.apiName, parsedArgs.args);
     } else {
-      summary = summarizeToolCall(tool, call.arguments);
+      summary = summarizeToolCall(tool, call.arguments, call.identifier);
     }
 
     for (let attempt = 0; attempt < 3; attempt++) {
