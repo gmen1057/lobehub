@@ -854,8 +854,8 @@ describe('REST подтверждений платных запусков', () =
     identifier: 'mcp-arckep-studio-images',
   };
 
-  const ask = async () => {
-    const held = await gatePaidToolCall(db, 'u1', topicId, toolCall);
+  const ask = async (request = toolCall) => {
+    const held = await gatePaidToolCall(db, 'u1', topicId, request);
     if (held.action !== 'blocked') throw new Error('unreachable');
     return JSON.parse(
       held.content
@@ -942,5 +942,56 @@ describe('REST подтверждений платных запусков', () =
       body: { action: 'approve', userId: 'u2' },
     });
     expect(extra.status).toBe(400);
+  });
+
+  describe('«любые сайты» (#bug-410)', () => {
+    const page = {
+      apiName: 'web_fetch',
+      arguments: '{"request":{"url":"https://example.com/page"}}',
+      identifier: 'mcp-arckep-studio-web',
+    };
+    const put = (body: unknown, options: { auth?: string; user?: string } = {}) =>
+      call('PUT', '/arckep/page-access', { ...options, body } as any);
+    const access = async () =>
+      (await db.select().from(userInstalledPlugins)).map((row) => [row.userId, row.settings]);
+
+    beforeEach(async () => {
+      await db
+        .insert(userInstalledPlugins)
+        .values(
+          ['u1', 'u2'].map(
+            (userId) =>
+              ({ identifier: page.identifier, settings: {}, type: 'customPlugin', userId }) as any,
+          ),
+        );
+    });
+
+    it('решение на карточке и выключатель меняют настройку только этого человека', async () => {
+      const id = await ask(page);
+      const response = await decide(id, 'approve_any_site');
+      expect((await response.json()).data).toEqual({ status: 'approved' });
+      expect(await access()).toContainEqual(['u1', { page_access: 'any' }]);
+      expect(await access()).toContainEqual(['u2', {}]);
+
+      expect((await (await put({ any_site: false })).json()).data).toEqual({ any_site: false });
+      expect(await access()).toContainEqual(['u1', { page_access: 'ask' }]);
+    });
+
+    it('только служебный вход студии; поля проверяются; нет подключения — 404', async () => {
+      const id = await ask(page);
+      expect((await decide(id, 'approve_any_site', { auth: 'apikey' })).status).toBe(403);
+      expect((await put({ any_site: true }, { auth: 'apikey' })).status).toBe(403);
+      expect((await put({ any_site: true }, { auth: '' })).status).toBe(401);
+      for (const body of [{}, { any_site: 'any' }, { any_site: true, userId: 'u2' }])
+        expect((await put(body)).status).toBe(400);
+      expect((await decide(await ask(), 'approve_any_site')).status).toBe(400);
+      expect(await access()).toEqual([
+        ['u1', {}],
+        ['u2', {}],
+      ]);
+
+      await db.delete(userInstalledPlugins);
+      expect((await put({ any_site: true })).status).toBe(404);
+    });
   });
 });

@@ -148,6 +148,7 @@ describe('summarizeConnector (arckep: карточка подключения)',
       'X-MCP-Database',
       'X-MCP-User',
       'write_confirm',
+      'page_access',
     ]);
     expect([...SECRET_SETTING_KEYS]).toEqual(['X-MCP-Password']);
 
@@ -478,15 +479,13 @@ describe('PluginService (arckep: подключения по REST)', () => {
     });
   });
 
-  it('повторная установка не теряет сохранённые настройки', async () => {
-    store.rows.set('mcp-arckep-wordstat', {
-      ...wordstat,
-      settings: { 'X-MCP-Password': 'enc:v1:secret-token' },
-    });
+  it.each([
+    ['ключи', { 'X-MCP-Password': 'enc:v1:secret-token' }],
+    ['разрешение любых сайтов (#bug-410)', { page_access: 'any' }],
+  ])('повторная установка не теряет сохранённые настройки: %s', async (_name, settings) => {
+    store.rows.set('mcp-arckep-wordstat', { ...wordstat, settings });
     await service.install('mcp-arckep-wordstat');
-    expect(mockCreate.mock.calls[0][0].settings).toEqual({
-      'X-MCP-Password': 'enc:v1:secret-token',
-    });
+    expect(mockCreate.mock.calls[0][0].settings).toEqual(settings);
   });
 
   it('неизвестный коннектор не ставится', async () => {

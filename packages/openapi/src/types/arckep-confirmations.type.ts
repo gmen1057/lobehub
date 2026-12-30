@@ -11,8 +11,14 @@ export const ConfirmationParamSchema = z.object({
 
 export const ConfirmationDecisionSchema = z
   .object({
-    action: z.enum(['approve', 'reject']),
+    // approve_any_site (#bug-410): одобрить открытие страницы и больше не спрашивать о сайтах
+    action: z.enum(['approve', 'approve_any_site', 'reject']),
   })
   .strict();
 
 export type ConfirmationDecisionRequest = z.infer<typeof ConfirmationDecisionSchema>;
+
+/** Тело `PUT /api/v1/arckep/page-access` (#bug-410): открывать ли любые сайты без вопросов. */
+export const PageAccessSchema = z.object({ any_site: z.boolean() }).strict();
+
+export type PageAccessRequest = z.infer<typeof PageAccessSchema>;
