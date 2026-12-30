@@ -15,6 +15,7 @@ import { AgentSkillModel } from '@/database/models/agentSkill';
 import { PluginModel } from '@/database/models/plugin';
 import { filterBuiltinSkills, filterUserSkills, isHeadlessSkillMode } from '@/helpers/skillFilters';
 import { installEnabled } from '@/server/services/userMcp/installGateway';
+import { getUserMcpCatalog } from '@/server/services/userMcp/toolCatalog';
 
 import { markTopicIfUserMcp } from '../topicTrust';
 import { withSkillTools } from './skillTools';
@@ -87,11 +88,14 @@ export const activatorRuntime: ServerRuntimeRegistration = {
           if (!manifest || NON_DISCOVERABLE_TOOL_IDS.has(id) || disabledSet.has(id)) continue;
           if (active && isArckepUserMcpId(id) && !active.has(id)) continue;
 
+          // A previous turn may refer to an action by name. Expose these aliases only to
+          // the fallback lookup. getToolManifests still returns the two compact functions.
+          const aliases = getUserMcpCatalog(manifest)?.names ?? [];
           available.push({
-            apiDescriptions: (manifest.api ?? []).map((a) => ({
-              description: a.description,
-              name: a.name,
-            })),
+            apiDescriptions: [
+              ...(manifest.api ?? []).map((a) => ({ description: a.description, name: a.name })),
+              ...aliases.map((name) => ({ description: '', name })),
+            ],
             identifier: manifest.identifier,
             name: manifest.meta?.title ?? manifest.identifier,
             systemRole: manifest.systemRole,

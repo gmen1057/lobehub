@@ -324,6 +324,13 @@ describe('AiAgentService.execAgent — arckep: свои подключения u
           scope,
         );
         expect(found.map((item) => item.id)).toEqual([UMCP]);
+        if (!picked) {
+          const runtime = await activatorRuntime.factory(scope);
+          const byName = await runtime.activateTools({ identifiers: ['get_page_records'] });
+          expect(byName.state.activatedTools).toEqual([
+            expect.objectContaining({ identifier: UMCP }),
+          ]);
+        }
         const active = set.manifestMap[UMCP];
         expect(set.enabledToolIds?.includes(UMCP)).toBe(picked);
         if (count === 60) {
