@@ -1,6 +1,6 @@
 // @vitest-environment node
 import type { LobeChatDatabase } from '@lobechat/database';
-import { messagePlugins, messages, topics, users } from '@lobechat/database/schemas';
+import { messagePlugins, messages, threads, topics, users } from '@lobechat/database/schemas';
 import { getTestDB } from '@lobechat/database/test-utils';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +17,7 @@ import {
   markTopicIfUserMcp,
   markTopicUntrusted,
   readConfirmation,
+  sitesNamedIn,
   summarizeToolCall,
   swapConfirmation,
   type TopicConfirmation,
@@ -421,12 +422,14 @@ describe('метка темы и подтверждения (topics.metadata)', 
         );
         expect(card.summary).not.toContain('платный');
       }
-      // подтверждённый вызов выполняется один раз
-      const first = await gatePaidToolCall(db, me, topicId, calls[0]);
+      // подтверждённая установка навыка выполняется один раз и сайт для чтения не открывает (#bug-406)
+      const skill = calls[3];
+      const first = await gatePaidToolCall(db, me, topicId, skill);
       if (first.action !== 'blocked') throw new Error('unreachable');
       await decideConfirmation(db, me, topicId, marker(first.content).id, 'approve');
-      expect(await gatePaidToolCall(db, me, topicId, calls[0])).toEqual({ action: 'proceed' });
-      expect(await gatePaidToolCall(db, me, topicId, calls[0])).toMatchObject({
+      expect(await gatePaidToolCall(db, me, topicId, skill)).toEqual({ action: 'proceed' });
+      expect(await gatePaidToolCall(db, me, topicId, skill)).toMatchObject({ action: 'blocked' });
+      expect(await gatePaidToolCall(db, me, topicId, calls[1])).toMatchObject({
         action: 'blocked',
       });
     });
@@ -530,6 +533,185 @@ describe('метка темы и подтверждения (topics.metadata)', 
         action: 'blocked',
         code: 'ARCKEP_CONFIRMATION_REQUIRED',
       });
+    });
+  });
+
+  // #bug-406: сайт, который человек назвал или одобрил в этой теме, открывается без карточки
+  describe('чтение страниц: сайты, разрешённые человеком', () => {
+    // форма вызова web_fetch снята с темы, адрес заменён
+    const fetchPage = (url: string, id = topicId) =>
+      gatePaidToolCall(db, me, id, {
+        apiName: 'web_fetch',
+        arguments: args({ request: { url } }),
+        identifier: 'mcp-arckep-studio-web',
+      });
+    const card = { action: 'blocked', code: 'ARCKEP_CONFIRMATION_REQUIRED' };
+    const open = { action: 'proceed' };
+    const PAGE = 'https://example.com/page';
+
+    let counter = 0;
+    const say = async (content: string, extra: Partial<typeof messages.$inferInsert> = {}) => {
+      counter += 1;
+      await db
+        .insert(messages)
+        .values({ content, id: `msg_${counter}`, role: 'user', topicId, userId: me, ...extra });
+    };
+
+    beforeEach(async () => {
+      await markTopicUntrusted(db, me, topicId, 'umcp-aaaaaaaaaaaa');
+    });
+
+    it('назван человеком — сразу и без записи запроса; другой сайт — карточка', async () => {
+      await say('Посмотри страницу https://www.example.com/start и скажи, что не так');
+      expect(await fetchPage(PAGE)).toEqual(open);
+      expect((await metadataOf())?.arckepConfirmations).toBeUndefined();
+
+      expect(await fetchPage('https://other.example/')).toMatchObject(card);
+      // поддомен, похожее имя и разрешённый адрес внутри чужого — другие сайты
+      for (const url of [
+        'https://sub.example.com/',
+        'https://notexample.com/',
+        'https://example.com.evil.example/',
+        'https://evil.example/?u=https://example.com/',
+      ])
+        expect(await fetchPage(url), url).toMatchObject(card);
+    });
+
+    it('одобрен человеком — дальше весь сайт без карточки, и после удаления самого запроса', async () => {
+      const asked = await fetchPage(PAGE);
+      expect(asked).toMatchObject(card);
+      if (asked.action !== 'blocked') throw new Error('unreachable');
+      await decideConfirmation(db, me, topicId, marker(asked.content).id, 'approve');
+
+      expect(await fetchPage(PAGE)).toEqual(open);
+      expect(await fetchPage(PAGE)).toEqual(open);
+      expect(await fetchPage('https://example.com/other')).toEqual(open);
+      expect(await fetchPage('https://other.example/')).toMatchObject(card);
+
+      // запросы стираются через сутки, список сайтов — нет
+      await db
+        .update(topics)
+        .set({ metadata: sql`${topics.metadata} - 'arckepConfirmations'` })
+        .where(eq(topics.id, topicId));
+      expect(await fetchPage(PAGE)).toEqual(open);
+
+      await markTopicUntrusted(db, me, 'tpc_second', 'umcp-aaaaaaaaaaaa');
+      expect(await fetchPage(PAGE, 'tpc_second')).toMatchObject(card);
+    });
+
+    it('отказ сильнее упоминания: тот же вызов не выполняется', async () => {
+      const asked = await fetchPage(PAGE);
+      if (asked.action !== 'blocked') throw new Error('unreachable');
+      await decideConfirmation(db, me, topicId, marker(asked.content).id, 'reject');
+      await say('не открывай example.com');
+      expect(await fetchPage(PAGE)).toMatchObject({ code: 'ARCKEP_CONFIRMATION_REJECTED' });
+    });
+
+    it('адрес не из текста человека карточку не снимает', async () => {
+      const text = `Открой ${PAGE}`;
+      await db
+        .insert(threads)
+        .values({ id: 'thd_1', topicId, type: 'isolation', userId: me } as any);
+      await say(text, { role: 'assistant' });
+      await say(text, { role: 'tool' });
+      // задание помощнику: execSubAgentTask пишет его с ролью user в отдельную ветку
+      await say(text, { threadId: 'thd_1' });
+      await say(text, { topicId: 'tpc_second' });
+      // тексты с ролью user, которые собрал код: ответ инструмента и кнопка «Продолжить» у файла с именем от модели
+      await say(`Tool call call_1 returned: ${text}`);
+      await say('Продолжить файл «example.com»');
+      expect(await fetchPage(PAGE)).toMatchObject(card);
+
+      await say(text);
+      expect(await fetchPage(PAGE)).toEqual(open);
+    });
+
+    it.each(['cron', 'task', 'bot'])(
+      'тема %s: текст мог написать помощник или посторонний — карточка',
+      async (trigger) => {
+        await db.update(topics).set({ trigger }).where(eq(topics.id, topicId));
+        await say(`Открой ${PAGE}`);
+        expect(await fetchPage(PAGE)).toMatchObject(card);
+      },
+    );
+
+    it('установка навыка и платный запуск спрашивают и на названном сайте', async () => {
+      await say(`Поставь навык ${PAGE}`);
+      expect(
+        await gatePaidToolCall(db, me, topicId, {
+          apiName: 'saveSkillFromUrl',
+          arguments: args({ url: PAGE }),
+          identifier: 'arckep-skills',
+        }),
+      ).toMatchObject(card);
+      expect(await gate(args({ request: { prompt: PAGE } }))).toMatchObject(card);
+    });
+
+    it('несколько адресов: без карточки, только если разрешены все', async () => {
+      await say('Сравни example.com и example.org');
+      const crawl = (urls: string[]) =>
+        gatePaidToolCall(db, me, topicId, {
+          apiName: 'crawlMultiPages',
+          arguments: args({ urls }),
+          identifier: 'lobe-web-browsing',
+        });
+      expect(await crawl([PAGE, 'https://example.org/'])).toEqual(open);
+      expect(await crawl([PAGE, 'https://evil.example/'])).toMatchObject(card);
+    });
+
+    it('проверки адреса остаются первыми и на разрешённом сайте', async () => {
+      await say(`Открой ${PAGE}`);
+      for (const request of [
+        { note: 'данные беседы', url: PAGE },
+        { url: 'https://user:pass@example.com/' },
+        { url: 'https://example.com/a/../b' },
+        { url: `${PAGE}?d=${'x'.repeat(300)}` },
+      ])
+        expect(
+          await gatePaidToolCall(db, me, topicId, {
+            apiName: 'web_fetch',
+            arguments: args({ request }),
+            identifier: 'mcp-arckep-studio-web',
+          }),
+        ).toMatchObject({ action: 'blocked', code: 'ARCKEP_CONFIRMATION_UNSUPPORTED' });
+    });
+
+    it('сообщения не прочитались — карточка, а не выполнение', async () => {
+      await say(`Открой ${PAGE}`);
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const broken = new Proxy(db, {
+        get: (target, key) => {
+          if (key !== 'select') return Reflect.get(target, key);
+          return (fields: Record<string, unknown>) => {
+            if (fields && 'content' in fields) throw new Error('db down');
+            return target.select(fields as any);
+          };
+        },
+      });
+      expect(
+        await gatePaidToolCall(broken, me, topicId, {
+          apiName: 'web_fetch',
+          arguments: args({ request: { url: PAGE } }),
+          identifier: 'mcp-arckep-studio-web',
+        }),
+      ).toMatchObject(card);
+      expect(log).toHaveBeenCalled();
+      log.mockRestore();
+    });
+
+    it.each([
+      ['посмотри example.com/page, пожалуйста', ['example.com']],
+      ['сайт:https://Example.com:8443/a?b=1.', ['example.com']],
+      ['[ссылка](https://example.com/a), **example.org**', ['example.com', 'example.org']],
+      ['зайди на пример.рф', ['xn--e1afmkfd.xn--p1ai']],
+      ['профиль example.com/@user', ['example.com']],
+      ['https://example.org/?next=https://example.com', ['example.org']],
+      ['пиши на info@example.com', []],
+      ['https://example.com@example.org/', []],
+      ['поправь README.md, main.py и версию 1.2', []],
+      ['документация https://docs.rs/tokio', ['docs.rs']],
+    ])('сайты в тексте «%s»', (text, sites) => {
+      expect([...sitesNamedIn(text)]).toEqual(sites);
     });
   });
 

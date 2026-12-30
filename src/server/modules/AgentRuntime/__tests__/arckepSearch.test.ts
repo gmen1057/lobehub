@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   ARCKEP_WEB_SEARCH_CONNECTOR,
+  buildPageReadingManifest,
   modelHasBuiltinSearch,
+  offersArckepPageReading,
   offersArckepSearchChoice,
   prefersArckepSearchOnSchedule,
   resolveArckepSearchPluginIds,
@@ -178,6 +180,52 @@ it.each([
     ).toEqual(expected);
   },
 );
+
+// #bug-406: Flash со встроенным поиском открывал адрес человека только через «Not found» у activateTools.
+it.each([
+  { chatConfig: {}, expected: true },
+  { chatConfig: { arckepReasoningLevel: 'max' }, expected: true },
+  // «Поиск Arckep» уже включён сразу, вторым не нужен
+  { chatConfig: { arckepReasoningLevel: 'none' }, expected: false },
+  { chatConfig: { useModelBuiltinSearch: false }, expected: false },
+  { chatConfig: { searchMode: 'off' }, expected: false },
+])(
+  'offers page reading to DeepSeek Flash: $chatConfig → $expected',
+  async ({ chatConfig, expected }) => {
+    expect(await offersArckepPageReading({ chatConfig }, 'deepseek-flash', 'deepseek')).toBe(
+      expected,
+    );
+  },
+);
+
+it('offers page reading to no other model, Qwen included', async () => {
+  for (const [model, provider] of [
+    ['qwen3.7-flash', 'qwen'],
+    ['deepseek-v4-pro', 'deepseek'],
+    ['deepseek/deepseek-flash', 'openrouter'],
+    ['claude-opus-5', 'anthropic'],
+  ])
+    expect(await offersArckepPageReading({ chatConfig: {} }, model, provider), model).toBe(false);
+});
+
+it('page reading manifest keeps only web_fetch and leaves the source intact', () => {
+  const api = [
+    { description: '', name: 'web_search', parameters: {} },
+    { description: '', name: 'web_fetch', parameters: {} },
+  ];
+  const source = {
+    api,
+    identifier: ARCKEP_WEB_SEARCH_CONNECTOR,
+    meta: { description: 'поиск и чтение', title: 'Поиск Arckep' },
+    type: 'mcp',
+  } as any;
+  const copy = buildPageReadingManifest(source)!;
+  expect(copy.api).toEqual([api[1]]);
+  expect(copy.meta.title).toBe('Поиск Arckep');
+  expect(source.api).toHaveLength(2);
+  expect(source.meta.description).toBe('поиск и чтение');
+  expect(buildPageReadingManifest({ ...source, api: [api[0]] })).toBeUndefined();
+});
 
 describe('Gemini 4 routing away from Google native googleSearch to mcp-arckep-studio-web', () => {
   const gemini4Models = [

