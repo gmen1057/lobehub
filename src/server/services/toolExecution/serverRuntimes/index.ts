@@ -18,7 +18,6 @@ import { arckepStudioRuntime } from './arckepStudio';
 import { briefRuntime } from './brief';
 import { calculatorRuntime } from './calculator';
 import { cloudSandboxRuntime } from './cloudSandbox';
-import { credsRuntime } from './creds';
 import { cronRuntime } from './cron';
 import { documentsRuntime } from './documents';
 import { knowledgeBaseRuntime } from './knowledgeBase';
@@ -79,7 +78,6 @@ registerRuntimes([
   textFileRuntime,
   topicReferenceRuntime,
   userInteractionRuntime,
-  credsRuntime,
   cronRuntime,
   documentsRuntime,
   webOnboardingRuntime,

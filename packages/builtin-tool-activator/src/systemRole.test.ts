@@ -56,7 +56,9 @@ describe('activator systemPromptHeadless — lean headless prompt', () => {
     expect(systemPromptHeadless).toContain('**activateTools**');
     expect(systemPromptHeadless).toContain('<selected_skill_context>');
     expect(systemPromptHeadless).toContain('<credentials_management>');
-    expect(systemPromptHeadless).toContain('lobe-creds');
+    expect(systemPromptHeadless).toContain('Never ask users to paste keys');
+    expect(systemPromptHeadless).not.toContain('lobe-creds');
+    expect(systemPrompt).not.toContain('lobe-creds');
     expect(systemPromptHeadless).toContain('<on_demand_tools>');
     expect(systemPromptHeadless).toContain('<saving_skills>');
     expect(systemPromptHeadless).toContain('<connecting_tools>');

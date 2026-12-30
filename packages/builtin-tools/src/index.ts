@@ -9,7 +9,6 @@ import { ArckepStudioManifest } from '@lobechat/builtin-tool-arckep-studio';
 import { BriefManifest } from '@lobechat/builtin-tool-brief';
 import { CalculatorManifest } from '@lobechat/builtin-tool-calculator';
 import { CloudSandboxManifest } from '@lobechat/builtin-tool-cloud-sandbox';
-import { CredsManifest } from '@lobechat/builtin-tool-creds';
 import { CronManifest } from '@lobechat/builtin-tool-cron';
 import { DocumentsIdentifier, DocumentsManifest } from '@lobechat/builtin-tool-documents';
 import { GroupAgentBuilderManifest } from '@lobechat/builtin-tool-group-agent-builder';
@@ -87,7 +86,7 @@ export const manualModeExcludeToolIds = [
 /**
  * arckep: heavy tools that the regular web chat does NOT pre-load, even when the agent has them
  * enabled. Every request paid for their full schemas + system roles (Gemini countTokens,
- * 2026-10-13: memory ~8.0K tokens, message ~5.4K, arckep-sites ~4.6K, cron ~2.3K, creds ~2.0K,
+ * 2026-10-13: memory ~8.0K tokens, message ~5.4K, arckep-sites ~4.6K, cron ~2.3K,
  * arckep-bot ~2.0K, calculator ~3.3K, notebook ~1.3K); the median first message of a topic carried
  * ~47K input tokens. They stay listed in <available_tools> and the model loads them on demand with
  * lobe-activator `activateTools` (isExplicitActivation bypasses the enable rules). All of them are
@@ -100,7 +99,6 @@ export const arckepLazyToolIds = [
   MessageManifest.identifier,
   ArckepSitesManifest.identifier,
   CronManifest.identifier,
-  CredsManifest.identifier,
   ArckepBotManifest.identifier,
   ArckepStudioManifest.identifier,
   CalculatorManifest.identifier,
@@ -233,11 +231,8 @@ export const builtinTools: LobeBuiltinTool[] = [
     manifest: DocumentsManifest,
     type: 'builtin',
   },
-  {
-    identifier: CredsManifest.identifier,
-    manifest: CredsManifest,
-    type: 'builtin',
-  },
+  // arckep (#bug-409): `lobe-creds` нет намеренно. Это хранилище LobeHub Market, доступа к нему у движка нет:
+  // каждый вызов отвечал отказом, а `saveCreds` передаёт значения ключей на внешний сервер.
   {
     identifier: CronManifest.identifier,
     manifest: CronManifest,
