@@ -8,6 +8,8 @@ import {
   rejectedBeforeDispatch,
 } from '@/server/services/transitionGateway';
 
+import { INLINE_LIMIT } from './toolCatalog';
+
 const log = debug('lobe-server:user-mcp');
 
 /**
@@ -27,8 +29,8 @@ export const USER_MCP_INSTALL_TIMEOUT_MS = 250_000;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_TOOL_PAGES = 5;
 
-/** Ограничения на то, что чужой сервер кладёт в список инструментов: он попадает в запрос модели целиком. */
-export const USER_MCP_MAX_TOOLS = 60;
+/** Same ceiling as the user-mcp gateway. Large catalogs get a compact model-facing index. */
+export const USER_MCP_MAX_TOOLS = 500;
 const TOOL_DESCRIPTION_LIMIT = 1000;
 const TOOL_SCHEMA_LIMIT = 16 * 1024;
 // Имя вызова функции у провайдеров моделей: латиница, цифры, подчёркивание, дефис; `____` — разделитель движка.
@@ -160,6 +162,30 @@ export const readLimited = async (response: Response): Promise<string> => {
   return text + decoder.decode();
 };
 
+const boundedSchema = (value: unknown): Record<string, unknown> => {
+  if (value && typeof value === 'object') {
+    const schema = value as Record<string, unknown>;
+    if (JSON.stringify(schema).length <= TOOL_SCHEMA_LIMIT) return schema;
+    // Keep validation rules when dropping only the per-field help makes a large schema fit.
+    if (
+      schema.properties &&
+      typeof schema.properties === 'object' &&
+      !Array.isArray(schema.properties)
+    ) {
+      const properties = Object.fromEntries(
+        Object.entries(schema.properties).map(([key, field]) => {
+          if (!field || typeof field !== 'object' || Array.isArray(field)) return [key, field];
+          const { description: _help, ...rest } = field;
+          return [key, rest];
+        }),
+      );
+      const compact = { ...schema, properties };
+      if (JSON.stringify(compact).length <= TOOL_SCHEMA_LIMIT) return compact;
+    }
+  }
+  return { properties: {}, type: 'object' };
+};
+
 /** Сжать описание и схему инструмента чужого сервера и отбросить то, что сломает вызов функций у модели. */
 export const sanitizeUserMcpTools = (rawTools: unknown): UserMcpTool[] => {
   if (!Array.isArray(rawTools)) return [];
@@ -171,20 +197,13 @@ export const sanitizeUserMcpTools = (rawTools: unknown): UserMcpTool[] => {
     const name = typeof item.name === 'string' ? item.name : '';
     if (!TOOL_NAME_PATTERN.test(name) || name.includes('____') || seen.has(name)) continue;
     seen.add(name);
-    let parameters: Record<string, unknown> = { properties: {}, type: 'object' };
-    if (item.inputSchema && typeof item.inputSchema === 'object') {
-      const serialized = JSON.stringify(item.inputSchema);
-      if (serialized.length <= TOOL_SCHEMA_LIMIT) {
-        parameters = item.inputSchema as Record<string, unknown>;
-      }
-    }
     tools.push({
       description:
         typeof item.description === 'string'
           ? item.description.slice(0, TOOL_DESCRIPTION_LIMIT)
           : '',
       name,
-      parameters,
+      parameters: boundedSchema(item.inputSchema),
     });
   }
   return tools;
@@ -366,7 +385,8 @@ const SYSTEM_ROLE =
 export const buildUserMcpManifest = (input: UserMcpManifestInput) => {
   const first = input.tools[0]?.name;
   return {
-    api: input.tools,
+    api: input.tools.slice(0, INLINE_LIMIT),
+    ...(input.tools.length > INLINE_LIMIT && { arckepExtraTools: input.tools.slice(INLINE_LIMIT) }),
     identifier: input.identifier,
     mcpParams: {
       headers: {},

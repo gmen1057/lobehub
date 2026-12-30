@@ -293,6 +293,50 @@ describe('AiAgentService.execAgent — arckep: свои подключения u
     expect(attempt.state.activatedTools).toEqual([]);
   });
 
+  it.each([60, 61, 476])(
+    'все %i действий доступны при выборе на ход и после активации',
+    async (count) => {
+      const tools = Array.from({ length: count }, (_, i) => ({
+        description: 'Detailed field documentation',
+        name: i === count - 1 ? 'get_page_records' : `action_${i}`,
+        parameters: { required: ['pageid', 'projectid'], type: 'object' },
+      }));
+      const manifest = buildUserMcpManifest({
+        description: '',
+        identifier: UMCP,
+        title: 'Site',
+        tools,
+      });
+      mockPluginQuery.mockResolvedValue([{ identifier: UMCP, manifest, type: 'customPlugin' }]);
+      for (const picked of [false, true]) {
+        vi.mocked(createServerAgentToolsEngine).mockImplementationOnce(createToolsEngine);
+        await service.execAgent({
+          additionalPluginIds: picked ? [UMCP] : [],
+          agentId: 'agent-1',
+          prompt: 'Read blocks',
+        });
+        const set: OperationToolSet = mockCreateOperation.mock.lastCall![0].toolSet;
+        const scope = { disabledToolIds: set.disabledToolIds, toolManifestMap: set.manifestMap };
+        const found = await matchInstalledConnections(
+          {} as LobeChatDatabase,
+          'test-user-id',
+          'records',
+          scope,
+        );
+        expect(found.map((item) => item.id)).toEqual([UMCP]);
+        const active = set.manifestMap[UMCP];
+        expect(set.enabledToolIds?.includes(UMCP)).toBe(picked);
+        if (count === 60) {
+          expect(active.api).toEqual(tools);
+        } else {
+          expect(active.api.map((tool) => tool.name)).toEqual(['callAction', 'describeAction']);
+          expect(active.api[0].description).toContain('get_page_records(pageid,projectid)');
+          expect(JSON.stringify(active)).not.toContain('Detailed field documentation');
+        }
+      }
+    },
+  );
+
   it('своё подключение включено у помощника — по требованию: в первом шаге его схем нет', async () => {
     await service.execAgent({ agentId: 'agent-1', prompt: 'Привет' });
 

@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { serverMessagesEngine } from '@/server/modules/Mecha/ContextEngineering';
 import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
+import { forUserMcpChat } from '@/server/services/userMcp/toolCatalog';
 
 import { parseToolCalls } from '../../../../../packages/model-runtime/src/helpers/parseToolCalls';
 import {
@@ -393,6 +394,50 @@ describe('RuntimeExecutors — unresolved tool calls, diagnostics, feedback & 2-
     expect(step1EngineInput?.toolsConfig?.disabledToolIdentifiers ?? []).not.toContain(
       '__arckep_unresolved_tool__',
     );
+  });
+
+  it('large MCP: preserve the wire call but check the actual action, and guide legacy calls to the catalog', async () => {
+    const id = 'umcp-abcdefghijkl';
+    const manifest = forUserMcpChat({
+      api: Array.from({ length: 99 }, (_, i) => ({
+        description: '',
+        name: i === 98 ? 'get_page_records' : `action_${i}`,
+        parameters: { type: 'object' },
+      })),
+      identifier: id,
+      meta: { title: 'Site' },
+      type: 'mcp',
+    });
+    const name = id + '____callAction____mcp';
+    const args = JSON.stringify({ argumentsJson: '{"pageid":41}', name: 'get_page_records' });
+    mockLLMToolCalls([
+      { arguments: args, id: 'current', name },
+      { id: 'legacy', name: id + '____get_page_records____mcp' },
+    ]);
+    const state = createBaseState({
+      operationToolSet: createBaseOperationToolSet({
+        enabledToolIds: [id],
+        manifestMap: { [id]: manifest },
+      }),
+    });
+    const out = await createRuntimeExecutors(ctx).call_llm!(
+      {
+        payload: { messages: state.messages, model: 'gpt-4', provider: 'openai' },
+        type: 'call_llm',
+      } as any,
+      state,
+    );
+    expect(out.newState.messages.at(-1)?.tool_calls?.[0].function).toMatchObject({
+      arguments: args,
+      name,
+    });
+    expect(out.nextContext?.payload).toMatchObject({
+      toolsCalling: [
+        { apiName: 'get_page_records', arguments: '{"pageid":41}', id: 'current', identifier: id },
+        { identifier: '__arckep_unresolved_tool__' },
+      ],
+    });
+    expect(out.newState.metadata?.pendingUnresolvedToolErrors?.legacy).toContain(name);
   });
 
   it('distinguishes disabled tools and completely unknown tools in structured feedback messages', async () => {

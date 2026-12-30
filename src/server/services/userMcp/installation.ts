@@ -28,6 +28,7 @@ import {
   installEnabled,
   installUnavailable,
 } from './installGateway';
+import { userMcpTools } from './toolCatalog';
 
 const BACKGROUND_MS = 280_000;
 const CONNECTION_LIMIT = 10; // Studio USER_MCP_LIMIT, including pending drafts.
@@ -71,7 +72,7 @@ export const readyToolNames = (identifier: string, value: unknown) => {
     manifest.mcpParams?.type !== 'http'
   )
     return [];
-  return sanitizeUserMcpTools(manifest.api).map((tool) => tool.name);
+  return sanitizeUserMcpTools(userMcpTools(manifest)).map((tool) => tool.name);
 };
 
 const readStored = (row: InstalledPluginItem) => {

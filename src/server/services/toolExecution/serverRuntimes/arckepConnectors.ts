@@ -12,6 +12,7 @@ import debug from 'debug';
 
 import { PluginModel } from '@/database/models/plugin';
 import { type LobeChatDatabase } from '@/database/type';
+import { getUserMcpCatalog } from '@/server/services/userMcp/toolCatalog';
 
 import { getOperationMcpManifest } from '../mcpPolicy';
 import type { ToolExecutionContext } from '../types';
@@ -89,7 +90,8 @@ export const matchInstalledConnections = async (
     // Установка подтверждает принадлежность. Личные описания берём только из набора этой операции.
     const personal = row.identifier.startsWith(ARCKEP_USER_MCP_PREFIX);
     if (!personal && !row.identifier.startsWith('mcp-')) continue;
-    const selected = personal ? getOperationMcpManifest(row.identifier, scope) : row.manifest;
+    const operationManifest = personal ? getOperationMcpManifest(row.identifier, scope) : undefined;
+    const selected = personal ? operationManifest : row.manifest;
     if (personal && (!row.manifest || !selected)) continue;
     const manifest = (selected ?? {}) as {
       api?: Array<{ name?: unknown }>;
@@ -97,7 +99,10 @@ export const matchInstalledConnections = async (
     };
     const title = oneLine(manifest.meta?.title, TITLE_LIMIT) || row.identifier;
     const description = oneLine(manifest.meta?.description, DESCRIPTION_LIMIT);
-    const toolNames = (manifest.api ?? []).map((api) => String(api?.name ?? '')).join(' ');
+    const catalog = getUserMcpCatalog(operationManifest);
+    const toolNames = (
+      catalog?.names ?? (manifest.api ?? []).map((api) => String(api?.name ?? ''))
+    ).join(' ');
     const haystack = `${row.identifier} ${title} ${description} ${toolNames}`.toLowerCase();
     if (!words.some((word) => haystack.includes(word))) continue;
     found.push({

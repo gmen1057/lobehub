@@ -793,6 +793,28 @@ describe('REST своих подключений', () => {
       expect((await rows())[0].customParams).toMatchObject({ arckepUserMcp: { sealed: SEALED } });
     });
 
+    it('refresh сохраняет все действия для повторного открытия списка и прежний ключ', async () => {
+      const many = Array.from({ length: 476 }, (_, i) => ({
+        ...tools[0],
+        name: i === 98 ? 'get_page_records' : `action_${i}`,
+      }));
+      mockList.mockResolvedValueOnce(many);
+      const response = await call('POST', `/plugins/user-mcp/${ID}/refresh`);
+      const expected = many.map((t) => t.name);
+      expect((await response.json()).data.tools).toEqual(expected);
+      const list = await call('GET', '/plugins');
+      const text = await list.text();
+      expect(text).not.toContain(SEALED);
+      expect(
+        JSON.parse(text).data.plugins.find((row: { identifier: string }) => row.identifier === ID)
+          .tools,
+      ).toEqual(expected);
+      const [saved] = await rows();
+      expect(saved.customParams).toMatchObject({ arckepUserMcp: { sealed: SEALED } });
+      // A previous slot reads only the safe inline part of the manifest.
+      expect(saved.manifest?.api).toHaveLength(60);
+    });
+
     it('refresh: чужое и несуществующее подключение — 404, обычный ключ API — 403, ошибка шлюза — её текст', async () => {
       expect((await call('POST', `/plugins/user-mcp/${ID}/refresh`, { user: 'u2' })).status).toBe(
         404,
