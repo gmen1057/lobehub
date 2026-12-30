@@ -1,11 +1,14 @@
+// @vitest-environment node
 import type * as ModelBankModule from 'model-bank';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { LobeChatDatabase } from '@/database/type';
+import { buildToolDiscoveryConfig } from '@/server/modules/AgentRuntime/RuntimeExecutors';
 import { createServerAgentToolsEngine } from '@/server/modules/Mecha';
 import { createServerAgentToolsEngine as createToolsEngine } from '@/server/modules/Mecha/AgentToolsEngine';
 import { seedActivatedStepToolsFromHistory } from '@/server/services/agentRuntime/activatedToolsFromHistory';
 import type { OperationToolSet } from '@/server/services/agentRuntime/types';
+import { hasServerRuntime } from '@/server/services/toolExecution/serverRuntimes';
 import { activatorRuntime } from '@/server/services/toolExecution/serverRuntimes/activator';
 import { matchInstalledConnections } from '@/server/services/toolExecution/serverRuntimes/arckepConnectors';
 import { buildUserMcpManifest } from '@/server/services/userMcp/gateway';
@@ -147,11 +150,17 @@ vi.mock('model-bank', async (importOriginal) => {
         id: 'gpt-4',
         providerId: 'openai',
       },
+      {
+        abilities: { functionCall: true },
+        id: 'deepseek-flash',
+        providerId: 'deepseek',
+      },
     ],
   };
 });
 
 vi.mock('@/server/services/toolExecution/topicTrust', () => ({
+  isTopicUntrusted: async () => false,
   markTopicIfUserMcp: mockMarkIfUserMcp,
 }));
 
@@ -291,6 +300,43 @@ describe('AiAgentService.execAgent — arckep: свои подключения u
     const afterRemoval = await activatorRuntime.factory(resumed.scope);
     const attempt = await afterRemoval.activateTools({ identifiers: [UMCP, 'find_notes'] });
     expect(attempt.state.activatedTools).toEqual([]);
+  });
+
+  it.each([
+    ['новая тема', []],
+    [
+      'тема, где lobe-creds уже подключали',
+      [
+        {
+          plugin: { identifier: 'lobe-activator' },
+          pluginState: { activatedTools: [{ identifier: 'lobe-creds' }] },
+          role: 'tool',
+        },
+      ],
+    ],
+  ])('%s: хранилища ключей LobeHub у модели нет, подключения предлагаются', async (_, history) => {
+    mockGetAgentConfig.mockResolvedValue({
+      ...agentConfig(['lobe-creds']),
+      model: 'deepseek-flash',
+      provider: 'deepseek',
+    });
+    mockMessageQuery.mockResolvedValue(history);
+    vi.mocked(createServerAgentToolsEngine).mockImplementationOnce(createToolsEngine);
+    await service.execAgent({
+      additionalPluginIds: ['lobe-creds'],
+      agentId: 'agent-1',
+      appContext: { topicId: 'topic-1' },
+      prompt: 'Внеси правки на мой сайт',
+    });
+
+    const set: OperationToolSet = mockCreateOperation.mock.lastCall![0].toolSet;
+    const available = buildToolDiscoveryConfig(set as any, set.enabledToolIds!)!.availableTools;
+    expect(available.map((tool) => tool.identifier)).toContain('arckep-connectors');
+    expect(set.manifestMap['lobe-activator'].systemRole).toContain('searchConnectors');
+    expect(seedActivatedStepToolsFromHistory(history, set)).toEqual([]);
+    expect(JSON.stringify({ available, set })).not.toContain('lobe-creds');
+    // вызов из операции, начатой до выкладки, тоже не уходит в Market
+    expect(hasServerRuntime('lobe-creds')).toBe(false);
   });
 
   it.each([60, 61, 476])(

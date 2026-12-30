@@ -21,7 +21,7 @@ const skillStoreDiscoveryBlock = `<skill_store_discovery>
 </skill_store_discovery>`;
 
 const credentialsBlock = `<credentials_management>
-Activate \`lobe-creds\` first whenever the task needs auth, API keys, OAuth, tokens, or env vars (including sandbox secrets). Never ask users to paste keys into chat.
+There is no credential storage tool. When a task needs access to an external service, use its connection. Never ask users to paste keys, tokens, or passwords into chat.
 </credentials_management>`;
 
 // Решение владельца 19.10.2026: оценка цены и подтверждение — у видео (video и Higgsfield); 25.12.2026 — ещё у
