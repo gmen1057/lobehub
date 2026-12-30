@@ -8,8 +8,8 @@ import {
 } from '@lobechat/builtin-tools';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 
-import { messagePlugins, messages, topics } from '@/database/schemas';
-import type { LobeChatDatabase } from '@/database/type';
+import { messagePlugins, messages, topics, userInstalledPlugins } from '@/database/schemas';
+import type { LobeChatDatabase, Transaction } from '@/database/type';
 
 /**
  * arckep (19.10.2026, этап 3 «свои инструменты», п. 3.Д): метка темы «в ней работает чужой инструмент» и
@@ -331,7 +331,7 @@ export const readConfirmation = async (
  * Заодно убираются записи старше суток, а сайты одобренного чтения страниц записываются в `arckepApprovedSites`.
  */
 export const swapConfirmation = async (
-  db: LobeChatDatabase,
+  db: LobeChatDatabase | Transaction,
   userId: string,
   topicId: string,
   id: string,
@@ -366,23 +366,76 @@ export const swapConfirmation = async (
   return rows.length > 0;
 };
 
+export type ConfirmationAction = 'approve' | 'approve_any_site' | 'reject';
+
 export type ConfirmationDecision =
   | { ok: true; status: 'approved' | 'rejected' }
-  | { message: string; ok: false; status: 404 | 409 | 410 };
+  | { message: string; ok: false; status: 400 | 404 | 409 | 410 };
+
+/** Настройка «любые сайты» лежит у «Поиска Arckep» этого человека, поэтому действует во всех его чатах. */
+const PAGE_ACCESS_PLUGIN = `${ARCKEP_STUDIO_CONNECTOR_PREFIX}web`;
+
+/**
+ * arckep (#bug-410, решение владельца 30.12.2026): человек разрешил открывать любые сайты без карточки. Нет
+ * настройки или значение незнакомое — спрашивать.
+ */
+export const allowsAnySite = (settings: unknown): boolean =>
+  isRecord(settings) && settings.page_access === 'any';
+
+const pageAccessWhere = (userId: string) =>
+  and(
+    eq(userInstalledPlugins.userId, userId),
+    eq(userInstalledPlugins.identifier, PAGE_ACCESS_PLUGIN),
+  );
+
+/**
+ * Включить или выключить «любые сайты». Решает только человек: кнопкой на карточке или выключателем в
+ * «Подключениях». false — «Поиск Arckep» у него не установлен, хранить настройку негде.
+ */
+export const setPageAccess = async (
+  db: LobeChatDatabase | Transaction,
+  userId: string,
+  anySite: boolean,
+): Promise<boolean> => {
+  const { settings, updatedAt } = userInstalledPlugins;
+  const patch = JSON.stringify({ page_access: anySite ? 'any' : 'ask' });
+  const rows = await db
+    .update(userInstalledPlugins)
+    .set({
+      settings: sql`(CASE WHEN jsonb_typeof(${settings}) = 'object' THEN ${settings} ELSE '{}'::jsonb END) || ${patch}::jsonb`,
+      // Каталог для новых людей берётся из самой свежей строки среди всех (latestCatalogRows): настройка одного
+      // человека не должна делать его описание подключения образцом.
+      updatedAt: sql`${updatedAt}`,
+    })
+    .where(pageAccessWhere(userId))
+    .returning({ identifier: userInstalledPlugins.identifier });
+  return rows.length > 0;
+};
+
+class PageAccessMissing extends Error {}
+
+// Не 409: запрос остаётся ждать, человек ещё может разрешить этот сайт
+const PAGE_ACCESS_MISSING: ConfirmationDecision = {
+  message: '«Поиск Arckep» не подключён: разрешить любые сайты нельзя',
+  ok: false,
+  status: 400,
+};
 
 /**
  * Решение человека по запросу (REST `POST /api/v1/arckep/topics/:topicId/confirmations/:id`). Проверку
  * владельца темы делает вызывающий; здесь все запросы всё равно ограничены `user_id` темы. Повторное то же
- * решение — не ошибка (двойной щелчок), другое решение по уже решённому — 409.
+ * решение — не ошибка (двойной щелчок), другое решение по уже решённому — 409. `approve_any_site` (#bug-410)
+ * одобряет открытие страницы и включает «любые сайты».
  */
 export const decideConfirmation = async (
   db: LobeChatDatabase,
   userId: string,
   topicId: string,
   id: string,
-  action: 'approve' | 'reject',
+  action: ConfirmationAction,
 ): Promise<ConfirmationDecision> => {
-  const wanted = action === 'approve' ? 'approved' : 'rejected';
+  const wanted = action === 'reject' ? 'rejected' : 'approved';
+  const anySite = action === 'approve_any_site';
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const entry = await readConfirmation(db, userId, topicId, id);
@@ -397,17 +450,43 @@ export const decideConfirmation = async (
         status: 410,
       };
     }
+    // `sites` есть только у чтения страниц: платный запуск, запись в сервис и установку навыка так не одобрить.
+    if (anySite && !entry.sites?.length) {
+      return {
+        message: 'Любые сайты разрешаются только при открытии страницы',
+        ok: false,
+        status: 400,
+      };
+    }
     if (entry.status !== 'pending') {
-      if (entry.status === wanted) return { ok: true, status: wanted };
-      return { message: 'По этому запросу уже принято решение', ok: false, status: 409 };
+      if (entry.status !== wanted) {
+        return { message: 'По этому запросу уже принято решение', ok: false, status: 409 };
+      }
+      if (anySite && !(await setPageAccess(db, userId, true))) return PAGE_ACCESS_MISSING;
+      return { ok: true, status: wanted };
     }
     const next: TopicConfirmation = {
       ...entry,
       decidedAt: new Date().toISOString(),
       status: wanted,
     };
-    if (await swapConfirmation(db, userId, topicId, id, entry, next)) {
-      return { ok: true, status: wanted };
+    if (!anySite) {
+      if (await swapConfirmation(db, userId, topicId, id, entry, next)) {
+        return { ok: true, status: wanted };
+      }
+      continue;
+    }
+    // Одобрение и настройка — одной транзакцией: не бывает включённой настройки без одобрения и наоборот.
+    try {
+      const saved = await db.transaction(async (tx) => {
+        if (!(await swapConfirmation(tx, userId, topicId, id, entry, next))) return false;
+        if (!(await setPageAccess(tx, userId, true))) throw new PageAccessMissing();
+        return true;
+      });
+      if (saved) return { ok: true, status: wanted };
+    } catch (error) {
+      if (error instanceof PageAccessMissing) return PAGE_ACCESS_MISSING;
+      throw error;
     }
     // кто-то изменил запрос между чтением и записью — читаем заново
   }
@@ -645,7 +724,8 @@ export const sitesNamedIn = (text: string): Set<string> => {
 const NOT_WRITTEN_BY_PERSON = /^(?:Tool call \S+ returned: |Продолжить файл «.*»$)/s;
 
 /**
- * Все ли сайты вызова человек назвал в этой теме или уже одобрил в ней. Считается только его текст: основная ветка
+ * Все ли сайты вызова человек назвал в этой теме, одобрил в ней или разрешил любые (#bug-410). `offersAnySite` —
+ * карточка может предложить «любые сайты». Считается только его текст: основная ветка
  * (в ветках `threadId` роль `user` несёт и задание помощнику, его пишет модель) и только обычная тема — в запусках
  * по расписанию и задачах текст мог составить помощник, у ботов пишут посторонние.
  */
@@ -654,18 +734,30 @@ const arePageSitesAllowed = async (
   userId: string,
   topicId: string,
   sites: readonly string[],
-): Promise<boolean> => {
+): Promise<{ allowed: boolean; offersAnySite: boolean }> => {
+  let offersAnySite = false;
+  const result = (allowed: boolean) => ({ allowed, offersAnySite });
   const [topic] = await db
     .select({ metadata: topics.metadata, trigger: topics.trigger })
     .from(topics)
     .where(topicWhere(userId, topicId))
     .limit(1);
-  if (!topic) return false;
+  if (!topic) return result(false);
 
   const approved = (topic.metadata as TopicMetadataShape | null)?.arckepApprovedSites ?? {};
   const unknown = new Set(sites.filter((site) => !Object.hasOwn(approved, site)));
-  if (unknown.size === 0) return true;
-  if (topic.trigger && topic.trigger !== 'chat') return false;
+  if (unknown.size === 0) return result(true);
+  // «Любые сайты» не действуют в темах ботов: туда пишут посторонние.
+  if (topic.trigger !== 'bot') {
+    const [plugin] = await db
+      .select({ settings: userInstalledPlugins.settings })
+      .from(userInstalledPlugins)
+      .where(pageAccessWhere(userId))
+      .limit(1);
+    if (allowsAnySite(plugin?.settings)) return result(true);
+    offersAnySite = Boolean(plugin);
+  }
+  if (topic.trigger && topic.trigger !== 'chat') return result(false);
 
   const written = await db
     .select({ content: messages.content })
@@ -681,9 +773,9 @@ const arePageSitesAllowed = async (
   for (const { content } of written) {
     if (!content || NOT_WRITTEN_BY_PERSON.test(content)) continue;
     for (const site of sitesNamedIn(content)) unknown.delete(site);
-    if (unknown.size === 0) return true;
+    if (unknown.size === 0) return result(true);
   }
-  return false;
+  return result(false);
 };
 
 const cleanField = (value: unknown, limit: number): string | undefined =>
@@ -1299,6 +1391,7 @@ const needConfirmationText = (
   entry: TopicConfirmation,
   summary: string,
   kind: ConfirmationKind,
+  offersAnySite = false,
 ) => {
   const headline =
     kind === 'repo_write'
@@ -1311,11 +1404,13 @@ const needConfirmationText = (
   const instruction =
     kind === 'repo_write' || kind === 'sheets_write'
       ? 'Скажи человеку одной фразой, что нужно нажать «Подтвердить», дождись его ответа («Подтверждаю запуск») и повтори вызов с теми же параметрами.'
-      : 'Скажи человеку одной фразой, что нужно нажать «Подтвердить», дождись его ответа и повтори вызов с теми же параметрами.';
+      : kind === 'page'
+        ? 'Скажи человеку одной фразой, что нужно ответить на карточке, дождись его ответа и повтори вызов с теми же параметрами.'
+        : 'Скажи человеку одной фразой, что нужно нажать «Подтвердить», дождись его ответа и повтори вызов с теми же параметрами.';
   return [
     headline,
     instruction,
-    `${ARCKEP_CONFIRM_MARKER} ${JSON.stringify({ id: entry.id, summary, tool: entry.tool })}`,
+    `${ARCKEP_CONFIRM_MARKER} ${JSON.stringify({ id: entry.id, summary, tool: entry.tool, ...(offersAnySite && { anySite: true }) })}`,
   ].join('\n');
 };
 
@@ -1336,7 +1431,8 @@ const rejectedText = (entry: TopicConfirmation, kind: ConfirmationKind) =>
  * Иначе:
  *  1. одобренный живой запрос на тот же инструмент и те же аргументы гасится (один вызов) → `proceed`;
  *  2. отклонённый (в пределах 15 минут) — отказ;
- *  3. чтение страниц, все сайты которого человек назвал или одобрил в этой теме (`arePageSitesAllowed`) → `proceed`;
+ *  3. чтение страниц, все сайты которого человек назвал или одобрил в этой теме либо разрешил любые
+ *     (`arePageSitesAllowed`) → `proceed`;
  *  4. ожидающий — модель снова получает просьбу подождать человека;
  *  5. иначе создаётся новый ожидающий запрос.
  * Сбой базы — отказ, а не «выполнить»: без проверки вызов не пропускаем.
@@ -1449,20 +1545,22 @@ export const gatePaidToolCall = async (
         }
       }
 
+      let offersAnySite = false;
       if (sites) {
         // Список не прочитался — спрашиваем человека, а не выполняем.
-        const allowed = await arePageSitesAllowed(db, userId, topicId, sites).catch((error) => {
+        const access = await arePageSitesAllowed(db, userId, topicId, sites).catch((error) => {
           console.error('[arckep] reading allowed sites failed:', error);
-          return false;
+          return { allowed: false, offersAnySite: false };
         });
-        if (allowed) return { action: 'proceed' };
+        if (access.allowed) return { action: 'proceed' };
+        offersAnySite = access.offersAnySite;
       }
 
       if (live) {
         return {
           action: 'blocked',
           code: 'ARCKEP_CONFIRMATION_REQUIRED',
-          content: needConfirmationText(entry, summary, kind),
+          content: needConfirmationText(entry, summary, kind, offersAnySite),
         };
       }
 
@@ -1479,7 +1577,7 @@ export const gatePaidToolCall = async (
         return {
           action: 'blocked',
           code: 'ARCKEP_CONFIRMATION_REQUIRED',
-          content: needConfirmationText(fresh, summary, kind),
+          content: needConfirmationText(fresh, summary, kind, offersAnySite),
         };
       }
     }

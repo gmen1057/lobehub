@@ -45,6 +45,8 @@ export const PUBLIC_SETTING_KEYS = new Set([
   'X-MCP-Database',
   'X-MCP-User',
   'write_confirm',
+  // «Любые сайты» у «Поиска Arckep» (#bug-410); пишет setPageAccess в topicTrust.ts
+  'page_access',
 ]);
 export const SECRET_SETTING_KEYS = new Set(['X-MCP-Password']);
 

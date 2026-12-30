@@ -406,6 +406,32 @@ describe('AiAgentService.execAgent — arckep: какой поиск у моде
       },
     );
 
+    // #bug-410: `web_fetch` нужен с первого шага — повтор вызова после согласия с инструментом «по требованию» отклоняется
+    it.each([undefined, 'low', 'high', 'max'])(
+      'помеченная тема, разрешены любые сайты, размышления %s: встроенный поиск и web_fetch сразу',
+      async (level) => {
+        mockIsTopicUntrusted.mockResolvedValue(true);
+        mockFindPlugin.mockResolvedValue({ identifier: WEB, settings: { page_access: 'any' } });
+        const result = await run(flash({ arckepReasoningLevel: level }), inTopic);
+        expect(await sendsNativeSearch(result.chatConfig)).toBe(true);
+        expect(result.eager).toContain(WEB);
+        expect(result.lazy).not.toContain(WEB);
+      },
+    );
+
+    it('разрешены любые сайты: бот — «Поиск Arckep» вместо встроенного; выбранный человеком набор полный', async () => {
+      mockIsTopicUntrusted.mockResolvedValue(true);
+      mockFindPlugin.mockResolvedValue({ identifier: WEB, settings: { page_access: 'any' } });
+      const bot = await run(flash(), { ...inTopic, botContext: { platform: 'telegram' } });
+      expect(bot.chatConfig.useModelBuiltinSearch).toBe(false);
+      expect(bot.eager).toContain(WEB);
+
+      mockCreateOperation.mockClear();
+      const { lazy, webApis } = await run(flash({}, { plugins: [WEB] }), inTopic);
+      expect(lazy).toContain(WEB);
+      expect(webApis).toEqual(['web_search', 'web_fetch']);
+    });
+
     it('без размышлений в обычной теме — «Поиск Arckep» сразу, как раньше', async () => {
       const { chatConfig, eager } = await run(flash({ arckepReasoningLevel: 'none' }), inTopic);
       expect(chatConfig.useModelBuiltinSearch).toBe(true);
@@ -458,9 +484,22 @@ describe('AiAgentService.execAgent — arckep: какой поиск у моде
       expect(webApis).toEqual(['web_search', 'web_fetch']);
     });
 
-    it.each([true, false])(
-      'настоящий движок инструментов, тело запроса к DeepSeek (тема помечена: %s)',
-      async (untrusted) => {
+    it.each([
+      { level: undefined, native: true, untrusted: false, web: [] },
+      { level: undefined, native: false, untrusted: true, web: ['web_search', 'web_fetch'] },
+      { access: 'any', level: undefined, native: true, untrusted: true, web: ['web_fetch'] },
+      // без размышлений API не принимает встроенный поиск рядом с функциями: 400 (#bug-333)
+      {
+        access: 'any',
+        level: 'none',
+        native: false,
+        untrusted: true,
+        web: ['web_search', 'web_fetch'],
+      },
+    ])(
+      'настоящий движок инструментов, тело запроса к DeepSeek: %j',
+      async ({ access, level, native, untrusted, web }) => {
+        mockFindPlugin.mockResolvedValue({ identifier: WEB, settings: { page_access: access } });
         const api = (name: string) => ({
           description: name,
           name,
@@ -478,18 +517,21 @@ describe('AiAgentService.execAgent — arckep: какой поиск у моде
         ]);
         mockIsTopicUntrusted.mockResolvedValue(untrusted);
         const mecha = await vi.importActual<typeof MechaModule>('@/server/modules/Mecha');
-        vi.mocked(createServerAgentToolsEngine).mockImplementationOnce(
-          mecha.createServerAgentToolsEngine,
-        );
-        mockGetAgentConfig.mockResolvedValue(baseConfig(flash()));
-
-        await service.execAgent({
-          agentId: 'agent-1',
-          prompt: 'Посмотри страницу https://example.com/page',
-          ...inTopic,
-        });
-
-        const { agentConfig, toolSet } = mockCreateOperation.mock.calls[0][0];
+        const send = async () => {
+          vi.mocked(createServerAgentToolsEngine).mockImplementationOnce(
+            mecha.createServerAgentToolsEngine,
+          );
+          mockGetAgentConfig.mockResolvedValue(baseConfig(flash({ arckepReasoningLevel: level })));
+          await service.execAgent({
+            agentId: 'agent-1',
+            prompt: 'Посмотри страницу https://example.com/page',
+            ...inTopic,
+          });
+          return mockCreateOperation.mock.lastCall![0];
+        };
+        const { agentConfig, toolSet } = await send();
+        // следующее сообщение темы — тот же набор: кэш переписки не сбрасывается
+        expect((await send()).toolSet.tools).toEqual(toolSet.tools);
         const runtime = new LobeDeepSeekAI({ apiKey: 'test' }) as any;
         const create = vi
           .spyOn(runtime.client.chat.completions, 'create')
@@ -499,13 +541,15 @@ describe('AiAgentService.execAgent — arckep: какой поиск у моде
           messages: [{ content: 'Посмотри страницу', role: 'user' }],
           model: 'deepseek-flash',
           tools: toolSet.tools,
-        });
+          ...(level === 'none' && { thinking: { type: 'disabled' } }),
+        } as any);
         const sent = (create.mock.calls[0][0] as any).tools.map(
           (tool: any) => tool.function?.name ?? tool.type,
         );
-        const FETCH = `${WEB}____web_fetch____mcp`;
-        expect(sent.includes(FETCH)).toBe(untrusted);
-        expect(sent.includes('deepseek_web_search')).toBe(!untrusted);
+        expect(sent.filter((name: string) => name.startsWith(WEB))).toEqual(
+          web.map((name) => `${WEB}____${name}____mcp`),
+        );
+        expect(sent.includes('deepseek_web_search')).toBe(native);
         if (untrusted) return;
 
         // тот самый вызов activateTools: раньше state.notFound = ['mcp-arckep-studio-web']

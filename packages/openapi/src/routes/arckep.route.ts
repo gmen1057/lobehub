@@ -4,9 +4,11 @@ import { Hono } from 'hono';
 import { ArckepConfirmationController } from '../controllers/arckep-confirmations.controller';
 import { ArckepCronController } from '../controllers/arckep-cron.controller';
 import { requireAuth } from '../middleware/auth';
+import { mcpWrite } from '../middleware/mcpWrite';
 import {
   ConfirmationDecisionSchema,
   ConfirmationParamSchema,
+  PageAccessSchema,
 } from '../types/arckep-confirmations.type';
 import {
   CronJobCreateSchema,
@@ -84,7 +86,16 @@ ArckepRoutes.post(
   requireAuth,
   zValidator('param', ConfirmationParamSchema),
   zValidator('json', ConfirmationDecisionSchema),
-  async (c) => new ArckepConfirmationController().decide(c),
+  async (c) => {
+    const decide = () => new ArckepConfirmationController().decide(c);
+    // «Любые сайты» меняют настройку подключения — под той же защитой, что и остальные такие записи
+    return c.req.valid('json').action === 'approve_any_site' ? mcpWrite(c, decide) : decide();
+  },
+);
+
+// PUT /api/v1/arckep/page-access { any_site } — открывать любые сайты без вопросов; только служебный вход студии
+ArckepRoutes.put('/page-access', requireAuth, zValidator('json', PageAccessSchema), async (c) =>
+  mcpWrite(c, () => new ArckepConfirmationController().pageAccess(c)),
 );
 
 export default ArckepRoutes;

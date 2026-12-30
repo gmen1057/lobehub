@@ -1,6 +1,13 @@
 // @vitest-environment node
 import type { LobeChatDatabase } from '@lobechat/database';
-import { messagePlugins, messages, threads, topics, users } from '@lobechat/database/schemas';
+import {
+  messagePlugins,
+  messages,
+  threads,
+  topics,
+  userInstalledPlugins,
+  users,
+} from '@lobechat/database/schemas';
 import { getTestDB } from '@lobechat/database/test-utils';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +24,7 @@ import {
   markTopicIfUserMcp,
   markTopicUntrusted,
   readConfirmation,
+  setPageAccess,
   sitesNamedIn,
   summarizeToolCall,
   swapConfirmation,
@@ -634,6 +642,153 @@ describe('метка темы и подтверждения (topics.metadata)', 
         expect(await fetchPage(PAGE)).toMatchObject(card);
       },
     );
+
+    describe('«любые сайты» (#bug-410)', () => {
+      const WEB = 'mcp-arckep-studio-web';
+      const OTHER = 'https://other.example/';
+      const install = (settings: unknown = {}, userId = me) =>
+        db
+          .insert(userInstalledPlugins)
+          .values({ identifier: WEB, settings, type: 'customPlugin', userId } as any);
+      const rowOf = async (userId = me) =>
+        (await db.select().from(userInstalledPlugins)).find((row) => row.userId === userId);
+      const hold = async (call?: Parameters<typeof gatePaidToolCall>[3]) => {
+        const held = await (call ? gatePaidToolCall(db, me, topicId, call) : fetchPage(PAGE));
+        expect(held).toMatchObject(card);
+        if (held.action !== 'blocked') throw new Error('unreachable');
+        return marker(held.content);
+      };
+      const decide = (id: string, action: Parameters<typeof decideConfirmation>[4]) =>
+        decideConfirmation(db, me, topicId, id, action);
+
+      it('карточка → «любые сайты» → другой сайт сразу и в другой теме → выключил → карточка', async () => {
+        await install({ other: 1 });
+        await install({}, other);
+        const before = await rowOf();
+        const { anySite, id } = await hold();
+        expect(anySite).toBe(true);
+
+        // второе нажатие — двойной щелчок или повтор после обрыва связи
+        for (let press = 0; press < 2; press++)
+          expect(await decide(id, 'approve_any_site')).toEqual({ ok: true, status: 'approved' });
+        const after = await rowOf();
+        expect(after?.settings).toEqual({ other: 1, page_access: 'any' });
+        // самая свежая строка — образец каталога для новых людей: настройка её не освежает
+        expect(after?.updatedAt).toEqual(before?.updatedAt);
+        expect((await rowOf(other))?.settings).toEqual({});
+
+        expect(await fetchPage(PAGE)).toEqual(open);
+        expect(await fetchPage(OTHER)).toEqual(open);
+        await markTopicUntrusted(db, me, 'tpc_second', 'umcp-aaaaaaaaaaaa');
+        expect(await fetchPage(OTHER, 'tpc_second')).toEqual(open);
+
+        expect(await setPageAccess(db, me, false)).toBe(true);
+        expect(await fetchPage(OTHER)).toMatchObject(card);
+        // сайт с самой карточки одобрен в этой теме
+        expect(await fetchPage(PAGE)).toEqual(open);
+      });
+
+      it.each([
+        ['платный запуск', IMAGE, { prompt: 'кот' }],
+        [
+          'установка навыка',
+          { apiName: 'saveSkillFromUrl', identifier: 'arckep-skills' },
+          { url: PAGE },
+        ],
+        ['GitHub', { apiName: 'create_issue', identifier: 'mcp-arckep-github' }, { title: 'x' }],
+        ['GitLab', { apiName: 'create_issue', identifier: 'mcp-arckep-gitlab' }, { title: 'x' }],
+        [
+          'Google Таблицы',
+          { apiName: 'write_range', identifier: 'mcp-arckep-google-sheets' },
+          { range: 'A1' },
+        ],
+      ])(
+        '%s: спрашивает и при включённой настройке, «любыми сайтами» не одобряется',
+        async (_, call, value) => {
+          await install({ page_access: 'any' });
+          const { anySite, id } = await hold({ ...call, arguments: args(value) });
+          expect(anySite).toBeUndefined();
+
+          await setPageAccess(db, me, false);
+          expect(await decide(id, 'approve_any_site')).toMatchObject({ ok: false, status: 400 });
+          expect((await rowOf())?.settings).toEqual({ page_access: 'ask' });
+          expect((await readConfirmation(db, me, topicId, id))?.status).toBe('pending');
+        },
+      );
+
+      it.each([
+        undefined,
+        null,
+        {},
+        { page_access: 'ask' },
+        { page_access: true },
+        { page_access: 'ANY' },
+      ])('настройка %j — карточка', async (settings) => {
+        if (settings !== undefined) await install(settings);
+        expect((await hold()).anySite).toBe(settings === undefined ? undefined : true);
+      });
+
+      it('настройка не прочиталась — карточка, а не выполнение', async () => {
+        await install({ page_access: 'any' });
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const broken = new Proxy(db, {
+          get: (target, key) => {
+            if (key !== 'select') return Reflect.get(target, key);
+            return (fields: Record<string, unknown>) => {
+              if (fields && 'settings' in fields) throw new Error('db down');
+              return target.select(fields as any);
+            };
+          },
+        });
+        expect(
+          await gatePaidToolCall(broken, me, topicId, {
+            apiName: 'web_fetch',
+            arguments: args({ request: { url: PAGE } }),
+            identifier: WEB,
+          }),
+        ).toMatchObject(card);
+        expect(log).toHaveBeenCalled();
+        log.mockRestore();
+      });
+
+      it('в теме бота не действует: туда пишут посторонние; в задаче по расписанию действует', async () => {
+        await install({ page_access: 'any' });
+        await db.update(topics).set({ trigger: 'bot' }).where(eq(topics.id, topicId));
+        expect((await hold()).anySite).toBeUndefined();
+        await db.update(topics).set({ trigger: 'cron' }).where(eq(topics.id, topicId));
+        expect(await fetchPage(PAGE)).toEqual(open);
+      });
+
+      it('отказ и проверки адреса сильнее настройки', async () => {
+        await install();
+        await decide((await hold()).id, 'reject');
+        await setPageAccess(db, me, true);
+        expect(await fetchPage(PAGE)).toMatchObject({ code: 'ARCKEP_CONFIRMATION_REJECTED' });
+        expect(await fetchPage('https://user:pass@example.com/')).toMatchObject({
+          code: 'ARCKEP_CONFIRMATION_UNSUPPORTED',
+        });
+      });
+
+      it('чужой запрос, отказ и нет подключения: настройка не включается, решение не меняется', async () => {
+        await install();
+        await install({}, other);
+        const { id } = await hold();
+        expect(await decideConfirmation(db, other, topicId, id, 'approve_any_site')).toMatchObject({
+          status: 404,
+        });
+        expect((await rowOf(other))?.settings).toEqual({});
+
+        await db.delete(userInstalledPlugins);
+        expect(await decide(id, 'approve_any_site')).toMatchObject({ ok: false, status: 400 });
+        expect((await readConfirmation(db, me, topicId, id))?.status).toBe('pending');
+        expect((await metadataOf())?.arckepApprovedSites).toBeUndefined();
+
+        await install();
+        await decide(id, 'reject');
+        expect(await decide(id, 'approve_any_site')).toMatchObject({ ok: false, status: 409 });
+        expect((await rowOf())?.settings).toEqual({});
+      });
+    });
 
     it('установка навыка и платный запуск спрашивают и на названном сайте', async () => {
       await say(`Поставь навык ${PAGE}`);

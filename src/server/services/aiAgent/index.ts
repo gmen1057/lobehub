@@ -127,7 +127,11 @@ import {
 import { CONTINUATION_CONTEXT } from '@/server/services/textFiles/diagnostics';
 import { editedSourcesRule, TextFileStore } from '@/server/services/textFiles/store';
 import { deviceProxy } from '@/server/services/toolExecution/deviceProxy';
-import { isTopicUntrusted, markTopicIfUserMcp } from '@/server/services/toolExecution/topicTrust';
+import {
+  allowsAnySite,
+  isTopicUntrusted,
+  markTopicIfUserMcp,
+} from '@/server/services/toolExecution/topicTrust';
 import { loadTopicPinnedTaskRules } from '@/server/services/topic/pinnedTaskRules';
 import { isChunkingUnsupported } from '@/utils/isChunkingUnsupported';
 
@@ -1094,6 +1098,9 @@ export class AiAgentService {
     // подтверждения человеком (topicTrust.ts). В чате с чужим инструментом (тема помечена или `umcp-*` включён с
     // первого шага) его заменяет «Поиск Arckep», 0,10 ₽ за успешный вызов: решение владельца 30.12.2026. Подключения
     // у человека нет или оно выключено на это сообщение — остаётся встроенный, как было.
+    // #bug-410: человек разрешил любые сайты — встроенный поиск остаётся, а `web_fetch` включён с первого шага: им
+    // помощник уже пользовался в теме, и повтор вызова после согласия с инструментом «по требованию» был бы отклонён.
+    let keepsPageReading = false;
     if (
       provider === 'deepseek' &&
       !excludePluginIds?.includes(ARCKEP_WEB_SEARCH_CONNECTOR) &&
@@ -1110,18 +1117,32 @@ export class AiAgentService {
       const hasUserMcp = firstStepIds.some(
         (id) => isArckepUserMcpId(id) && !excludePluginIds?.includes(id),
       );
-      if (
+      const webPlugin =
         (hasUserMcp || (await isTopicUntrusted(this.db, this.userId, topicId))) &&
-        (await this.pluginModel.findById(ARCKEP_WEB_SEARCH_CONNECTOR))
-      ) {
-        agentConfig.chatConfig = { ...agentConfig.chatConfig, useModelBuiltinSearch: false } as any;
+        (await this.pluginModel.findById(ARCKEP_WEB_SEARCH_CONNECTOR));
+      if (webPlugin) {
+        if (allowsAnySite(webPlugin.settings) && !(botContext || discordContext)) {
+          keepsPageReading =
+            !firstStepIds.includes(ARCKEP_WEB_SEARCH_CONNECTOR) &&
+            !agentConfig.plugins?.includes(ARCKEP_WEB_SEARCH_CONNECTOR) &&
+            (await offersArckepPageReading(agentConfig, model, provider));
+        } else {
+          agentConfig.chatConfig = {
+            ...agentConfig.chatConfig,
+            useModelBuiltinSearch: false,
+          } as any;
+        }
       }
     }
 
     // arckep (19.10.2026): модели без встроенного поиска (OpenRouter, DeepSeek) получают платный «Поиск Arckep»
     // сразу, а не по activateTools: модель сама решает, звать ли его, и платит человек по 0,10 ₽ за вызов.
     const arckepSearchPluginIds = await resolveArckepSearchPluginIds(agentConfig, model, provider);
-    const pickedPluginIds = [...(additionalPluginIds || []), ...arckepSearchPluginIds];
+    const pickedPluginIds = [
+      ...(additionalPluginIds || []),
+      ...arckepSearchPluginIds,
+      ...(keepsPageReading ? [ARCKEP_WEB_SEARCH_CONNECTOR] : []),
+    ];
 
     // 4. Fetch user settings (memory config + timezone)
     const { globalMemoryEnabled, userTimezone } = await loadUserContextSettings(
@@ -1925,16 +1946,17 @@ export class AiAgentService {
       // arckep (30.12.2026, #bug-406): Flash со встроенным поиском получает по требованию только чтение страниц.
       // Человек сам включил «Поиск Arckep» помощнику или на сообщение — остаётся полный набор.
       if (
-        defersLightweight &&
-        !pickedToolIds.has(ARCKEP_WEB_SEARCH_CONNECTOR) &&
-        !agentConfig.plugins?.includes(ARCKEP_WEB_SEARCH_CONNECTOR) &&
-        (await offersArckepPageReading(agentConfig, model, provider))
+        keepsPageReading ||
+        (defersLightweight &&
+          !pickedToolIds.has(ARCKEP_WEB_SEARCH_CONNECTOR) &&
+          !agentConfig.plugins?.includes(ARCKEP_WEB_SEARCH_CONNECTOR) &&
+          (await offersArckepPageReading(agentConfig, model, provider)))
       ) {
         const webManifest = toolsEngine.getPluginManifest(ARCKEP_WEB_SEARCH_CONNECTOR);
         const pageManifest = webManifest && buildPageReadingManifest(webManifest);
         if (pageManifest) {
           toolsEngine.addPluginManifest(pageManifest);
-          lazyOnDemandToolIds.push(ARCKEP_WEB_SEARCH_CONNECTOR);
+          if (!keepsPageReading) lazyOnDemandToolIds.push(ARCKEP_WEB_SEARCH_CONNECTOR);
         }
       }
       // Прежняя встроенная «Студия» (arckep-studio) заменена подключениями mcp-arckep-studio-*: если они
