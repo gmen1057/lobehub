@@ -22,6 +22,7 @@ import {
   storedMcp,
 } from '@/server/services/userMcp/installation';
 import { installEnabled } from '@/server/services/userMcp/installGateway';
+import { userMcpTools } from '@/server/services/userMcp/toolCatalog';
 
 /**
  * arckep (план chat-next-redesign, E2): подключения (MCP-коннекторы `mcp-arckep-*`) по REST.
@@ -135,9 +136,9 @@ export const summarizeConnector = (row: ConnectorRow, installed: boolean): Conne
   const manifest = (row.manifest ?? {}) as { api?: unknown; meta?: Record<string, unknown> };
   const personal = isolated(storedMcp(row.customParams)?.kind) && isArckepUserMcpId(row.identifier);
   const meta = manifest.meta ?? (personal ? draftMeta(row.customParams) : {});
-  const api = Array.isArray(manifest.api) ? manifest.api : [];
   const isUserMcp =
     isArckepUserMcpId(row.identifier) || row.identifier.startsWith(ARCKEP_USER_MCP_PREFIX);
+  const api = isUserMcp ? userMcpTools(manifest) : Array.isArray(manifest.api) ? manifest.api : [];
   // Настройки читаем строго для установленного готового подключения текущего пользователя:
   // неустановленные строки каталога и `umcp-*` (у которых секреты в `sealed`) никогда не светят настройками.
   const settings =

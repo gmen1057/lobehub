@@ -63,9 +63,12 @@ describe('buildUserMcpHeaders', () => {
   it('refresh добавляет X-Arckep-User-Mcp-Refresh: 1; без него заголовка нет', () => {
     expect(headers['X-Arckep-User-Mcp-Refresh']).toBeUndefined();
     expect(
-      buildUserMcpHeaders({ arckepUserId: 15, identifier: 'umcp-abcdefghijkl', refresh: true, sealed: SEALED })[
-        'X-Arckep-User-Mcp-Refresh'
-      ],
+      buildUserMcpHeaders({
+        arckepUserId: 15,
+        identifier: 'umcp-abcdefghijkl',
+        refresh: true,
+        sealed: SEALED,
+      })['X-Arckep-User-Mcp-Refresh'],
     ).toBe('1');
   });
 
@@ -142,13 +145,14 @@ describe('listUserMcpTools', () => {
           rpc(
             body.id,
             page++ === 0
-              ? { nextCursor: 'c2', tools: [tool('a')] }
-              : { tools: [tool('b')] },
+              ? { nextCursor: 'c2', tools: Array.from({ length: 98 }, (_, i) => tool(`t${i}`)) }
+              : { tools: [tool('get_page_records')] },
           ),
         ),
     });
     const tools = await listUserMcpTools({ fetchImpl: fn, headers });
-    expect(tools.map((item) => item.name)).toEqual(['a', 'b']);
+    expect(tools).toHaveLength(99);
+    expect(tools[98].name).toBe('get_page_records');
   });
 
   it('ответ потоком событий (data: …) тоже читается', async () => {
@@ -162,13 +166,19 @@ describe('listUserMcpTools', () => {
       'notifications/initialized': () => new Response(null, { status: 202 }),
       'tools/list': (body) => sse(body.id, { tools: [tool('x')] }),
     });
-    expect((await listUserMcpTools({ fetchImpl: fn, headers })).map((item) => item.name)).toEqual(['x']);
+    expect((await listUserMcpTools({ fetchImpl: fn, headers })).map((item) => item.name)).toEqual([
+      'x',
+    ]);
   });
 
   it('ошибка шлюза в теле JSON-RPC — его русский текст, строка не создаётся', async () => {
     const { fn } = gatewayFetch({
       initialize: (body) =>
-        json({ error: { code: -32_602, message: 'Недостаточно средств на балансе' }, id: body.id, jsonrpc: '2.0' }),
+        json({
+          error: { code: -32_602, message: 'Недостаточно средств на балансе' },
+          id: body.id,
+          jsonrpc: '2.0',
+        }),
     });
     const error = await listUserMcpTools({ fetchImpl: fn, headers }).catch((e) => e);
     expect(error).toBeInstanceOf(UserMcpGatewayError);
@@ -199,13 +209,27 @@ describe('listUserMcpTools', () => {
   it('«Сервер запускается» — статус 503 проходит только по подсказке шлюза; голый HTTP 503 — 502', async () => {
     const hinted = gatewayFetch({
       initialize: (body) =>
-        json({ error: { code: -32_000, data: { status: 503 }, message: 'Сервер запускается, повторите через минуту' }, id: body.id }),
+        json({
+          error: {
+            code: -32_000,
+            data: { status: 503 },
+            message: 'Сервер запускается, повторите через минуту',
+          },
+          id: body.id,
+        }),
     }).fn;
     const starting = await listUserMcpTools({ fetchImpl: hinted, headers }).catch((e) => e);
-    expect([starting.message, starting.status]).toEqual(['Сервер запускается, повторите через минуту', 503]);
+    expect([starting.message, starting.status]).toEqual([
+      'Сервер запускается, повторите через минуту',
+      503,
+    ]);
 
     const bare = gatewayFetch({
-      initialize: () => new Response('Service Unavailable', { headers: { 'content-type': 'text/plain' }, status: 503 }),
+      initialize: () =>
+        new Response('Service Unavailable', {
+          headers: { 'content-type': 'text/plain' },
+          status: 503,
+        }),
     }).fn;
     expect((await listUserMcpTools({ fetchImpl: bare, headers }).catch((e) => e)).status).toBe(502);
   });
@@ -216,14 +240,21 @@ describe('listUserMcpTools', () => {
         initialize: (body) => json({ error: { code: -32_001, message }, id: body.id }, { status }),
       }).fn;
 
-    const tooMany = await listUserMcpTools({ fetchImpl: reply(429, 'Слишком много запросов'), headers }).catch((e) => e);
+    const tooMany = await listUserMcpTools({
+      fetchImpl: reply(429, 'Слишком много запросов'),
+      headers,
+    }).catch((e) => e);
     expect([tooMany.message, tooMany.status]).toEqual(['Слишком много запросов', 429]);
 
-    const forbidden = await listUserMcpTools({ fetchImpl: reply(403, 'Только внутренний путь'), headers }).catch((e) => e);
+    const forbidden = await listUserMcpTools({
+      fetchImpl: reply(403, 'Только внутренний путь'),
+      headers,
+    }).catch((e) => e);
     expect([forbidden.message, forbidden.status]).toEqual(['Только внутренний путь', 502]);
 
     const plain = gatewayFetch({
-      initialize: () => new Response('Bad Gateway', { headers: { 'content-type': 'text/plain' }, status: 502 }),
+      initialize: () =>
+        new Response('Bad Gateway', { headers: { 'content-type': 'text/plain' }, status: 502 }),
     }).fn;
     const bad = await listUserMcpTools({ fetchImpl: plain, headers }).catch((e) => e);
     expect([bad.message, bad.status]).toEqual(['Bad Gateway', 502]);
@@ -243,7 +274,9 @@ describe('listUserMcpTools', () => {
           init.signal?.addEventListener('abort', () => reject(init.signal?.reason));
         }),
     ) as unknown as typeof fetch;
-    const timeout = await listUserMcpTools({ fetchImpl: slow, headers, timeoutMs: 20 }).catch((e) => e);
+    const timeout = await listUserMcpTools({ fetchImpl: slow, headers, timeoutMs: 20 }).catch(
+      (e) => e,
+    );
     expect(timeout).toBeInstanceOf(UserMcpGatewayError);
     expect(timeout.message).toBe('Сервер не ответил за 2 минуты');
     expect(timeout.status).toBe(504);
@@ -251,7 +284,8 @@ describe('listUserMcpTools', () => {
 
   it('непонятный ответ (не JSON) — 502, без утечки тела', async () => {
     const { fn } = gatewayFetch({
-      initialize: () => new Response('<html>oops</html>', { headers: { 'content-type': 'text/html' } }),
+      initialize: () =>
+        new Response('<html>oops</html>', { headers: { 'content-type': 'text/html' } }),
     });
     const error = await listUserMcpTools({ fetchImpl: fn, headers }).catch((e) => e);
     expect(error.status).toBe(502);
@@ -260,7 +294,15 @@ describe('listUserMcpTools', () => {
 
   it('огромный ответ: заявленный Content-Length отклоняется сразу, поток обрывается на пределе', async () => {
     const declared = vi.fn(async () =>
-      json({ result: {} }, { headers: { 'content-length': String(50 * 1024 * 1024), 'content-type': 'application/json' } }),
+      json(
+        { result: {} },
+        {
+          headers: {
+            'content-length': String(50 * 1024 * 1024),
+            'content-type': 'application/json',
+          },
+        },
+      ),
     ) as unknown as typeof fetch;
     const big = await listUserMcpTools({ fetchImpl: declared, headers }).catch((e) => e);
     expect([big.message, big.status]).toEqual(['Ответ сервера слишком большой', 502]);
@@ -278,7 +320,8 @@ describe('listUserMcpTools', () => {
       },
     });
     const chunked = vi.fn(
-      async () => new Response(stream, { headers: { 'content-type': 'application/json' }, status: 200 }),
+      async () =>
+        new Response(stream, { headers: { 'content-type': 'application/json' }, status: 200 }),
     ) as unknown as typeof fetch;
     const error = await listUserMcpTools({ fetchImpl: chunked, headers }).catch((e) => e);
     expect([error.message, error.status]).toEqual(['Ответ сервера слишком большой', 502]);
@@ -317,8 +360,25 @@ describe('sanitizeUserMcpTools и manifest', () => {
     expect(tools[1].parameters).toEqual({ properties: {}, type: 'object' });
     expect(tools[2].description).toBe('');
 
-    const many = sanitizeUserMcpTools(Array.from({ length: 200 }, (_, i) => ({ name: `t${i}` })));
-    expect(many).toHaveLength(60);
+    const [large] = sanitizeUserMcpTools([
+      {
+        inputSchema: {
+          properties: { id: { description: 'd'.repeat(18_000), type: 'integer' } },
+          required: ['id'],
+          type: 'object',
+        },
+        name: 'many_fields',
+      },
+    ]);
+    expect(large.parameters).toEqual({
+      properties: { id: { type: 'integer' } },
+      required: ['id'],
+      type: 'object',
+    });
+
+    const many = sanitizeUserMcpTools(Array.from({ length: 501 }, (_, i) => ({ name: `t${i}` })));
+    expect(many).toHaveLength(500);
+    expect(many.at(-1)?.name).toBe('t499');
     expect(sanitizeUserMcpTools('nope')).toEqual([]);
   });
 
@@ -333,7 +393,11 @@ describe('sanitizeUserMcpTools и manifest', () => {
     expect(manifest).toMatchObject({
       api: [{ name: 'search' }],
       identifier: 'umcp-abcdefghijkl',
-      mcpParams: { name: 'umcp-abcdefghijkl', type: 'http', url: 'http://127.0.0.1:8410/mcp/user-mcp' },
+      mcpParams: {
+        name: 'umcp-abcdefghijkl',
+        type: 'http',
+        url: 'http://127.0.0.1:8410/mcp/user-mcp',
+      },
       meta: { title: 'Мой Notion' },
       type: 'mcp',
     });

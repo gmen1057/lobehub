@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { releaseFixture } from '@/server/services/__tests__/releaseFixture';
 import { buildUserMcpManifest, sanitizeUserMcpTools } from '@/server/services/userMcp/gateway';
+import { expandUserMcpCall, forUserMcpChat } from '@/server/services/userMcp/toolCatalog';
 
 import { ToolExecutionService } from '../index';
 
@@ -284,6 +285,81 @@ describe('executeTool: свои подключения и защита MCP-кл�
     expect(callTool.mock.calls[0][0].toolName).toBe('ping');
   });
 
+  const large = () => {
+    const tools = Array.from({ length: 476 }, (_, i) => ({
+      description: 'Read page blocks',
+      name: i === 98 ? 'get_page_records' : i === 0 ? 'callAction' : `action_${i}`,
+      parameters: { required: ['pageid', 'projectid'], type: 'object' },
+    }));
+    const stored = buildUserMcpManifest({
+      description: '',
+      identifier: UMCP,
+      title: 'Site',
+      tools,
+    });
+    const active = forUserMcpChat(stored);
+    const invoke = (args: unknown, apiName = active.api[0].name, extra = {}) =>
+      service.executeTool(
+        expandUserMcpCall(
+          {
+            apiName,
+            arguments: JSON.stringify(args),
+            id: 'call-99',
+            identifier: UMCP,
+            type: 'mcp',
+          },
+          active,
+        ),
+        context({ ...extra, toolManifestMap: { [UMCP]: active } }),
+      );
+    return { active, invoke, stored };
+  };
+
+  it('большой сервер: схема читается локально, действие №99 уходит под своим именем с исходными параметрами', async () => {
+    const { active, invoke, stored } = large();
+    const original = JSON.stringify(active);
+    mockFindById.mockResolvedValue({
+      customParams: { arckepUserMcp: { kind: 'remote', sealed: SEALED } },
+      manifest: stored,
+    });
+    const name = 'get_page_records';
+    const args = { argumentsJson: '{"pageid":41,"projectid":7}', name };
+    expect(active.api[0].name).not.toBe('callAction');
+    const schema = await invoke({ name }, active.api[1].name);
+    expect(JSON.parse(schema.content)).toMatchObject({
+      inputSchema: { required: ['pageid', 'projectid'] },
+      name,
+    });
+    expect(schema.content).not.toContain(SEALED);
+    expect(mockMark).toHaveBeenCalled();
+    expect(callTool).not.toHaveBeenCalled();
+    expect((await invoke(args)).success).toBe(true);
+    expect(callTool).toHaveBeenCalledWith(
+      expect.objectContaining({ argsStr: args.argumentsJson, toolName: name }),
+    );
+    expect(JSON.stringify(active)).toEqual(original);
+    expect((await invoke({ ...args, name: 'callAction' })).success).toBe(true);
+    expect(callTool.mock.lastCall?.[0].toolName).toBe('callAction');
+  });
+
+  it('большой сервер: запрет, чужое имя, неверный JSON и удалённое после обновления действие не уходят на шлюз', async () => {
+    const { active, invoke, stored } = large();
+    mockFindById.mockResolvedValue({
+      customParams: { arckepUserMcp: { kind: 'remote', sealed: SEALED } },
+      manifest: stored,
+    });
+    const args = { argumentsJson: '{}', name: 'get_page_records' };
+    expect((await invoke(args, undefined, { disabledToolIds: [UMCP] })).success).toBe(false);
+    expect((await invoke({ name: 'foreign' }, active.api[1].name)).success).toBe(false);
+    expect((await invoke({ ...args, name: 'foreign' })).success).toBe(false);
+    expect((await invoke({ ...args, argumentsJson: 'null' })).success).toBe(false);
+    expect((await invoke({ ...args, argumentsJson: '{' })).success).toBe(false);
+    stored.arckepExtraTools = [];
+    expect((await invoke(args)).success).toBe(false);
+    expect((await invoke(args, active.api[1].name)).success).toBe(false);
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
   describe('изолированный MCP v3', () => {
     const http = { type: 'http', url: GATEWAY };
     const stored = {
@@ -309,6 +385,21 @@ describe('executeTool: свои подключения и защита MCP-кл�
               result: { content: [{ text: 'pong', type: 'text' }] },
             }),
       );
+    });
+
+    it('большой каталог v3: локальное описание не будит VM, запрет повтора относится к реальному действию', async () => {
+      const { active, invoke, stored: full } = large();
+      mockFindById.mockResolvedValue({ ...stored, manifest: full });
+      const name = 'get_page_records';
+      const args = { argumentsJson: '{"pageid":41,"projectid":7}', name };
+      const blockedMcpTools = new Set([UMCP + '/' + name]);
+      const ctx = { ...operation, blockedMcpTools };
+      expect((await invoke({ name }, active.api[1].name, ctx)).success).toBe(true);
+      expect((await invoke(args, undefined, ctx)).success).toBe(false);
+      expect(send).not.toHaveBeenCalled();
+      expect((await invoke({ ...args, name: 'action_475' }, undefined, ctx)).success).toBe(true);
+      expect(JSON.parse(send.mock.lastCall?.[1].body).params.name).toBe('action_475');
+      expect(callTool).not.toHaveBeenCalled();
     });
 
     it('использует стабильный UUID для повтора, новый UUID для другого вызова и только закрытый v3', async () => {
@@ -461,22 +552,29 @@ describe('executeTool: свои подключения и защита MCP-кл�
       expect(send).toHaveBeenCalledTimes(2);
     });
 
-    it.each(['check', 'profile'])('отказ %s на восстановленном шаге блокирует новый UUID', async (stage) => {
-      const ctx = { ...operation, blockedMcpTools: new Set<string>() };
-      if (stage === 'profile') send.mockResolvedValueOnce(new Response(null, { status: 503 }));
-      else {
-        send.mockResolvedValueOnce(Response.json({ mcp_install_v3: true, memory_mb: 2048, vcpu: 2 }));
-        send.mockResolvedValueOnce(Response.json({
-          error: { code: -32013, data: { outcome: 'not_sent', stage, status: 503 } },
-          id: 1,
-          jsonrpc: '2.0',
-        }));
-      }
-      expect((await validate('{"code":"a"}', 'retry', ctx)).success).toBe(false);
-      const next = await validate('{"code":"a","game":"test"}', 'new-id', ctx);
-      expect(next.error.code).toBe('MCP_OUTCOME_UNKNOWN');
-      expect(send).toHaveBeenCalledTimes(stage === 'profile' ? 1 : 2);
-    });
+    it.each(['check', 'profile'])(
+      'отказ %s на восстановленном шаге блокирует новый UUID',
+      async (stage) => {
+        const ctx = { ...operation, blockedMcpTools: new Set<string>() };
+        if (stage === 'profile') send.mockResolvedValueOnce(new Response(null, { status: 503 }));
+        else {
+          send.mockResolvedValueOnce(
+            Response.json({ mcp_install_v3: true, memory_mb: 2048, vcpu: 2 }),
+          );
+          send.mockResolvedValueOnce(
+            Response.json({
+              error: { code: -32013, data: { outcome: 'not_sent', stage, status: 503 } },
+              id: 1,
+              jsonrpc: '2.0',
+            }),
+          );
+        }
+        expect((await validate('{"code":"a"}', 'retry', ctx)).success).toBe(false);
+        const next = await validate('{"code":"a","game":"test"}', 'new-id', ctx);
+        expect(next.error.code).toBe('MCP_OUTCOME_UNKNOWN');
+        expect(send).toHaveBeenCalledTimes(stage === 'profile' ? 1 : 2);
+      },
+    );
 
     it.each(['lost', 'schema', 'unknown', 'lostStep'])(
       'после %s повтор модели с другим id не уходит на шлюз',

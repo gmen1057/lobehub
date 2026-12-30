@@ -111,6 +111,7 @@ import {
   loadTopicPinnedTaskRules,
   persistTopicPinnedTaskRules,
 } from '@/server/services/topic/pinnedTaskRules';
+import { expandUserMcpCall, getUserMcpCatalog } from '@/server/services/userMcp/toolCatalog';
 import { shouldAutoAttachSpreadsheet } from '@/utils/spreadsheet';
 import { nanoid } from '@/utils/uuid';
 
@@ -1055,8 +1056,19 @@ const buildUnresolvedToolErrorMessage = (
   unresolvedCall: UnresolvedToolCallItem,
   toolDiscoveryConfig: ReturnType<typeof buildToolDiscoveryConfig>,
   operationManifestMap: Record<string, LobeToolManifest>,
+  active: Record<string, LobeToolManifest>,
 ): string => {
   const { rawName, reason } = unresolvedCall;
+  if (reason !== 'disabled') {
+    const [id, api] = rawName.split('____');
+    for (const manifest of Object.values(active)) {
+      const catalog = getUserMcpCatalog(manifest);
+      if (!catalog) continue;
+      const name = id === manifest.identifier ? api : rawName;
+      if (catalog.names.includes(name))
+        return `Use ${manifest.identifier}____${catalog.call}____mcp with name "${name}" and argumentsJson, or ${catalog.describe} for its schema.`;
+    }
+  }
   const availableTools = toolDiscoveryConfig?.availableTools ?? [];
   const availableIds = new Set(availableTools.map((t) => t.identifier));
   const prefixCandidates = [
@@ -2728,6 +2740,7 @@ export const createRuntimeExecutors = (
                     u,
                     toolDiscoveryConfig,
                     operationToolSet.manifestMap,
+                    resolved.manifestMap,
                   );
                   pendingUnresolvedErrors[u.toolCall.id] = errorMessage;
                   syntheticById.set(u.toolCall.id, {
@@ -3225,7 +3238,9 @@ export const createRuntimeExecutors = (
                 // Pass assistant message ID as parentMessageId for tool calls
                 parentMessageId: assistantMessageItem.id,
                 result: { content, tool_calls },
-                toolsCalling,
+                toolsCalling: toolsCalling.map((tool) =>
+                  expandUserMcpCall(tool, resolved.manifestMap[tool.identifier]),
+                ),
               } as GeneralAgentCallLLMResultPayload,
               phase: 'llm_result',
               session: {

@@ -26,6 +26,7 @@ import { ToolsEngine } from '@lobechat/context-engine';
 import debug from 'debug';
 
 import { applyChatFileDeliveryContract } from '@/server/services/mcp/fileDelivery';
+import { forUserMcpChat } from '@/server/services/userMcp/toolCatalog';
 
 import {
   type ServerAgentToolsContext,
@@ -61,6 +62,7 @@ export const createServerToolsEngine = (
   const pluginManifests = context.installedPlugins
     .map((plugin) => plugin.manifest as LobeToolManifest)
     .filter(Boolean)
+    .map(forUserMcpChat)
     .map((manifest) => applyChatFileDeliveryContract(manifest, config.nativeToolFiles));
 
   // Get all builtin tool manifests

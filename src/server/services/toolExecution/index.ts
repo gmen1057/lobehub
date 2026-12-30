@@ -42,6 +42,7 @@ import {
   UserMcpInstanceLost,
   UserMcpOutcomeUnknown,
 } from '../userMcp/installGateway';
+import { getUserMcpCatalog, userMcpTools } from '../userMcp/toolCatalog';
 import type { BuiltinToolsExecutor } from './builtin';
 import { classifyToolError } from './errorClassification';
 import {
@@ -745,13 +746,30 @@ export class ToolExecutionService {
 
     // Re-read the live manifest even for resumed/scheduled operations with a stale map.
     const useV3 = installEnabled() && stored?.kind !== 'remote';
-    if (useV3 || stored?.installVersion === 3 || stored?.attempts || isolated(stored?.kind)) {
-      const selected = getOperationMcpManifest(identifier, context);
+    const selected = getOperationMcpManifest(identifier, context);
+    const catalog = getUserMcpCatalog(selected);
+    const describe = catalog && apiName === catalog.describe;
+    const current = userMcpTools(plugin.manifest);
+    // Only malformed envelopes can reach execution without expansion.
+    if (catalog && apiName === catalog.call)
+      throw new Error(
+        `Use an exact action name and a JSON object string in argumentsJson. Check ${catalog.describe} for the schema.`,
+      );
+    if (
+      catalog ||
+      useV3 ||
+      stored?.installVersion === 3 ||
+      stored?.attempts ||
+      isolated(stored?.kind)
+    ) {
+      const ready = readyToolNames(identifier, plugin.manifest);
+      const included = catalog
+        ? apiName && catalog.names.includes(apiName)
+        : selected?.api?.some((tool) => tool.name === apiName);
+      const validKind = isolated(stored?.kind) || (catalog && stored?.kind === 'remote');
       if (
-        !isolated(stored?.kind) ||
-        !apiName ||
-        !selected?.api?.some((tool) => tool.name === apiName) ||
-        !readyToolNames(identifier, plugin.manifest).includes(apiName) ||
+        !validKind ||
+        (describe ? !ready.length : !apiName || !included || !ready.includes(apiName)) ||
         (!useV3 && (stored?.installVersion === 3 || stored?.attempts))
       ) {
         throw new Error('Инструмент недоступен. Проверьте установку в «Подключениях».');
@@ -775,12 +793,26 @@ export class ToolExecutionService {
       );
     }
 
+    if (describe) {
+      return {
+        describeAction: (args: string) => {
+          const name = safeParseJSON(args)?.name;
+          const tool = catalog.names.includes(name) && current.find((item) => item.name === name);
+          if (!tool) throw new Error('Unknown action. Use an exact name from the action list.');
+          return JSON.stringify({
+            name,
+            description: tool.description,
+            inputSchema: tool.parameters,
+          });
+        },
+      };
+    }
     if (useV3) {
       const input = { arckepUserId, identifier, sealed, topicId: context.topicId };
       return {
         callInstalled: async (payload: ChatToolPayload) => {
           const args = safeParseJSON(payload.arguments);
-          const api = plugin.manifest?.api?.find((tool) => tool.name === payload.apiName);
+          const api = current.find((tool) => tool.name === payload.apiName);
           const required = api?.parameters?.required;
           if (
             !args ||
@@ -938,6 +970,8 @@ export class ToolExecutionService {
         context,
         apiName,
       );
+      if (isArckepUserMcpId(identifier) && rawClientParams.describeAction)
+        return { content: rawClientParams.describeAction(args), success: true };
       const isE2bSandbox = identifier === ARCKEP_E2B_CONNECTOR_ID;
       let effectiveArgsStr = args;
       let clientParams = rawClientParams;
@@ -1034,7 +1068,8 @@ export class ToolExecutionService {
       return {
         content: (error as Error).message,
         error: {
-          code: error instanceof UserMcpOutcomeUnknown ? 'MCP_OUTCOME_UNKNOWN' : 'MCP_EXECUTION_ERROR',
+          code:
+            error instanceof UserMcpOutcomeUnknown ? 'MCP_OUTCOME_UNKNOWN' : 'MCP_EXECUTION_ERROR',
           message: (error as Error).message,
         },
         success: false,
