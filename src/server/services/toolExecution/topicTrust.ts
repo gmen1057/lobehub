@@ -438,14 +438,22 @@ const firstOf = (args: Record<string, unknown>, keys: string[]) => {
 };
 
 /** Поля рядом с `request`, которые MCP студии исполняет и которые важны человеку. */
-const STUDIO_OUTER_KEYS = ['document_id', 'kind', 'presentation_id'];
+const STUDIO_OUTER_KEYS = new Map([
+  ['create_higgsfield_genjutsu', ['kind']],
+  ['create_transcription', ['filename', 'content_type']],
+  ['revise_document', ['document_id']],
+  ['revise_presentation', ['presentation_id']],
+]);
 
 /**
  * Что на деле исполнит MCP студии (#bug-402): параметры запуска лежат в `request` (объектом, иногда JSON-строкой), а
  * незнакомые поля рядом с ним он молча отбрасывает. Их на карточке быть не должно: человек подтвердил бы одно, а
  * запустилось другое. Без `request` MCP собирает его из верхнего уровня сам — показываем аргументы как есть.
  */
-const studioRunArguments = (args: Record<string, unknown>): Record<string, unknown> => {
+const studioRunArguments = (
+  tool: string,
+  args: Record<string, unknown>,
+): Record<string, unknown> => {
   if (!Object.hasOwn(args, 'request')) return args;
   let request = args.request;
   if (typeof request === 'string') {
@@ -456,7 +464,9 @@ const studioRunArguments = (args: Record<string, unknown>): Record<string, unkno
     }
   }
   if (!isRecord(request)) return { request: args.request };
-  const outer = STUDIO_OUTER_KEYS.filter((key) => Object.hasOwn(args, key));
+  // При расшифровке по ссылке MCP не использует параметры загрузки файла.
+  if (tool === 'create_transcription' && request.media_url) return request;
+  const outer = (STUDIO_OUTER_KEYS.get(tool) ?? []).filter((key) => Object.hasOwn(args, key));
   return { ...Object.fromEntries(outer.map((key) => [key, args[key]])), ...request };
 };
 
@@ -477,7 +487,7 @@ export const summarizeToolCall = (tool: string, rawArguments: unknown, identifie
   } else if (rawArguments && typeof rawArguments === 'object' && !Array.isArray(rawArguments)) {
     args = rawArguments as Record<string, unknown>;
   }
-  if (identifier.startsWith(ARCKEP_STUDIO_CONNECTOR_PREFIX)) args = studioRunArguments(args);
+  if (identifier.startsWith(ARCKEP_STUDIO_CONNECTOR_PREFIX)) args = studioRunArguments(tool, args);
 
   const used = new Set<string>();
   const parts: string[] = [tool];
@@ -549,9 +559,19 @@ export const describePageCall = (apiName: string, rawArguments: unknown): PageCa
 
   const addresses: string[] = [];
   for (const item of raw) {
+    const address = typeof item === 'string' ? item.trim() : '';
+    // Сервис чтения получает исходный URL. URL.href удаляет управляющие символы и сворачивает
+    // сегменты пути перед «..», поэтому часть переданных данных была бы невидима на карточке.
+    if (
+      apiName === 'web_fetch' &&
+      (/[\t\n\r]/.test(address) ||
+        /[/\\](?:\.|%2e){2}(?:[/\\]|$)/i.test(address.split(/[?#]/, 1)[0]))
+    ) {
+      return { ok: false, reason: 'адрес не читается' };
+    }
     let parsed: URL;
     try {
-      parsed = new URL(typeof item === 'string' ? item.trim() : '');
+      parsed = new URL(address);
     } catch {
       return { ok: false, reason: 'адрес не читается' };
     }

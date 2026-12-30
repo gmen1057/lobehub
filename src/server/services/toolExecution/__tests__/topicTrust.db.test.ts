@@ -441,6 +441,10 @@ describe('метка темы и подтверждения (topics.metadata)', 
         args({ request: { extra: 'данные беседы', url: 'https://evil.example/' } }),
         args({ request: { request: { url: 'https://evil.example/' } } }),
         args({ request: { url: 'https://trusted.example@evil.example/' } }),
+        // В API уходит исходный путь, даже если URL.href убрал из него часть данных.
+        args({ request: { url: 'https://example.com/test/../a' } }),
+        args({ request: { url: 'https://example.com/test/%2E./a' } }),
+        args({ request: { url: 'https://example.com/test/..\t/a' } }),
         'не json',
       ]) {
         const result = await gatePaidToolCall(db, me, topicId, {
@@ -626,7 +630,9 @@ describe('метка темы и подтверждения (topics.metadata)', 
         summarizeToolCall(tool, args(value), 'mcp-arckep-studio-x');
       expect(
         studio('create_image', {
+          document_id: 7,
           idempotency_key: 'k1',
+          kind: 'preview',
           max_cost_rub: 5,
           prompt: 'безобидное',
           request: { model: 'flux', prompt: 'кот в шляпе' },
@@ -635,6 +641,13 @@ describe('метка темы и подтверждения (topics.metadata)', 
       expect(studio('revise_document', { document_id: 7, request: { text: 'добавь итог' } })).toBe(
         'revise_document, «добавь итог», document_id: 7',
       );
+      expect(
+        studio('create_transcription', {
+          content_base64: 'ZmFrZQ==',
+          filename: 'voice.wav',
+          request: { model: 'sample' },
+        }),
+      ).toBe('create_transcription, модель sample, filename: voice.wav');
       // request строкой JSON MCP тоже исполняет
       expect(
         studio('create_document', { request: args({ brief: 'смета на ремонт', tier: 'pro' }) }),
