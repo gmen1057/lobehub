@@ -369,4 +369,27 @@ describe('ArckepConditionalRulesProvider', () => {
     expect(richSys).not.toContain('<figma_playbook>');
     expect(richSys.length).toBeGreaterThan(plainSys.length + 1800);
   });
+
+  it('keeps the system message when a rule is first needed later in the conversation', async () => {
+    const provider = new ArckepConditionalRulesProvider({
+      manifests: [headlessActivatorManifest],
+      toolIds: ['lobe-activator'],
+    });
+    const file = { content: 'Вот файл', fileList: [{ id: 'f1', name: 'a.pdf' }], role: 'user' };
+    const result = await provider.process(
+      createContext([
+        { content: 'Base', role: 'system' },
+        { content: 'Привет', role: 'user' },
+        file,
+        { content: 'https://figma.com/design/x/y', role: 'user' },
+        file,
+      ]),
+    );
+
+    const [system, first, withFile, withLink, again] = result.messages.map((m) => m.content);
+    expect([system, first, again]).toEqual(['Base', 'Привет', 'Вот файл']);
+    expect(withFile).toMatch(/^Вот файл\n\n<attached_file_translation>/);
+    expect(withLink).toContain('<figma_playbook>');
+    expect(withLink).not.toContain('<attached_file_translation>');
+  });
 });

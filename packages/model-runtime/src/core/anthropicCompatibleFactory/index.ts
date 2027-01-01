@@ -260,9 +260,12 @@ export const buildDefaultAnthropicPayload = async (
       ] as Anthropic.TextBlockParam[])
     : undefined;
 
+  const toolAnchors = new Map<string, number>();
   let postMessages = await buildAnthropicMessages(
     userMessages,
-    directAnthropic ? { ...messageBuildOptions, directAnthropic } : messageBuildOptions,
+    directAnthropic
+      ? { ...messageBuildOptions, directAnthropic, toolAnchors }
+      : messageBuildOptions,
   );
 
   // Claude 4.6+ and Claude 5.x models reject trailing assistant prefill with HTTP 400
@@ -281,7 +284,12 @@ export const buildDefaultAnthropicPayload = async (
   if (useInlineToolAdditions) {
     const topLevelNames = new Set((topLevelTools ?? []).map((tool) => tool.function.name));
     if (enabledSearch) topLevelNames.add(buildSearchTool().name);
-    const placement = insertAnthropicToolAdditions(postMessages, additionalTools, topLevelNames);
+    const placement = insertAnthropicToolAdditions(
+      postMessages,
+      additionalTools,
+      topLevelNames,
+      toolAnchors,
+    );
     postMessages = placement.messages;
     if (placement.unplacedTools.length > 0) {
       resolvedTopLevelTools = [...(topLevelTools ?? []), ...placement.unplacedTools];

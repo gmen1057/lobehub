@@ -14,6 +14,8 @@ export type ExtendedChatCompletionContentPart = {
 };
 
 type ConvertMessageContentOptions = {
+  /** Items to put right before the user message with this `toolAnchor`. */
+  itemsBefore?: Map<string, OpenAI.Responses.ResponseInputItem>;
   forceImageBase64?: boolean;
   forceVideoBase64?: boolean;
   /** arckep: the OpenAI model whose own output items may be replayed. */
@@ -286,9 +288,12 @@ export const convertOpenAIResponseInputs = async (
             : processedContent.filter((m) => m !== undefined),
       } as OpenAI.Responses.ResponseInputItem;
 
-      // remove reasoning field from the message item
+      // remove internal fields from the message item
       delete (item as any).reasoning;
+      delete (item as any).toolAnchor;
 
+      const added = message.toolAnchor && options?.itemsBefore?.get(message.toolAnchor);
+      if (added) items.push(added);
       items.push(item);
       return items;
     }),

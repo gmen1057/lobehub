@@ -105,7 +105,8 @@ vi.mock('@/server/services/toolExecution/deviceProxy', () => ({
   },
 }));
 
-vi.mock('model-bank', () => ({
+vi.mock('model-bank', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   LOBE_DEFAULT_MODEL_LIST: [
     {
       abilities: { functionCall: true },

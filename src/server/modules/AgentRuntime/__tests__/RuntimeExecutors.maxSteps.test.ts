@@ -37,6 +37,7 @@ vi.mock('@lobechat/model-runtime', async () => ({
   supportsAnthropicInlineTools: (
     await import('../../../../../packages/model-runtime/src/core/anthropicCompatibleFactory/inlineTools')
   ).supportsAnthropicInlineTools,
+  supportsOpenAIAdditionalTools: (model: string) => model.startsWith('gpt-6'),
 }));
 vi.mock('model-bank', () => ({
   LOBE_DEFAULT_MODEL_LIST: [

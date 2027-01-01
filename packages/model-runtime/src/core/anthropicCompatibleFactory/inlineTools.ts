@@ -18,9 +18,11 @@ import { TOOL_RESULT_IMAGES_HEADER_PREFIX } from '../contextBuilders/historicalI
  */
 export const ANTHROPIC_INLINE_TOOLS_BETA = 'inline-tools-2026-09-15';
 
-// Claude API models that accept `tool_addition` blocks (Claude Sonnet 5 does not).
+// Claude API models that accept `tool_addition` blocks (Claude Sonnet 5 does not):
+// https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
+// A new chat model must be added here or named as unsupported in inlineTools.test.ts.
 const INLINE_TOOLS_MODEL_RE =
-  /^claude-(?:opus-5(?:-5)?|opus-4-8|sonnet-5-5|haiku-5-5|fable-5(?:-[12])?|mythos-5(?:-[12])?)(?:-\d{8})?$/;
+  /^claude-(?:opus-5(?:-[56])?|opus-4-8|sonnet-5-[56]|haiku-5-5|fable-5(?:-[12])?|mythos-5(?:-[12])?)(?:-\d{8})?$/;
 
 // Set once the API rejects the beta or the block shape; the process then stays on the legacy path.
 let inlineToolsRejected = false;
@@ -178,7 +180,7 @@ export interface AnthropicToolAdditionResult {
 
 /**
  * Insert one `role: "system"` message with `tool_addition` blocks after the user message that
- * carries the anchoring `tool_result`. A mid-conversation system message must follow a user
+ * carries the anchoring `tool_result`, or after the person's message that first needed the tools. A mid-conversation system message must follow a user
  * message and be either last or followed by an assistant turn; otherwise the group falls back
  * to top-level tools.
  *
@@ -192,6 +194,7 @@ export const insertAnthropicToolAdditions = (
   messages: Anthropic.MessageParam[],
   groups: AdditionalToolGroup[] | undefined,
   excludeNames: Set<string> = new Set(),
+  userMessages: Map<string, number> = new Map(),
 ): AnthropicToolAdditionResult => {
   if (!groups?.length) return { messages, unplacedTools: [] };
 
@@ -210,7 +213,7 @@ export const insertAnthropicToolAdditions = (
 
     const index = group.afterToolCallId
       ? messages.findIndex((message) => hasToolResultFor(message, group.afterToolCallId!))
-      : -1;
+      : (userMessages.get(group.afterUserMessageId ?? '') ?? -1);
     const next = index >= 0 ? messages[index + 1] : undefined;
     if (index < 0 || (next && next.role !== 'assistant')) {
       unplacedTools.push(...tools);

@@ -7,6 +7,7 @@ import type OpenAI from 'openai';
 import type { OpenAIChatMessage, UserMessageContentPart } from '../../types';
 import { parseDataUri } from '../../utils/uriParser';
 import {
+  ANTHROPIC_HISTORICAL_IMAGES,
   isSyntheticToolResultImagesUserMessage,
   limitHistoricalImages,
   TOOL_RESULT_IMAGES_HEADER_PREFIX,
@@ -927,6 +928,8 @@ export interface AnthropicCacheControlOptions {
   signal?: AbortSignal;
   /** Moving tail breakpoint for tool-loop continuation turns (1h prefix + 5m tail). */
   tailCacheTTL?: AnthropicCacheTTL;
+  /** Filled in: where each user message with a `toolAnchor` ended up in the result. */
+  toolAnchors?: Map<string, number>;
 }
 
 export const buildAnthropicCacheControl = (
@@ -1020,7 +1023,7 @@ export const buildAnthropicMessages = async (
   options: AnthropicCacheControlOptions = {},
 ): Promise<Anthropic.Messages.MessageParam[]> => {
   const oaiMessages = options.directAnthropic
-    ? limitHistoricalImages(inputMessages)
+    ? limitHistoricalImages(inputMessages, ANTHROPIC_HISTORICAL_IMAGES)
     : inputMessages;
   const messages: Anthropic.Messages.MessageParam[] = [];
 
@@ -1191,6 +1194,7 @@ export const buildAnthropicMessages = async (
     const anthropicMessage = await buildAnthropicMessage(message, buildContext);
     if (anthropicMessage) {
       appendMergedAnthropicMessage(messages, anthropicMessage);
+      if (message.toolAnchor) options.toolAnchors?.set(message.toolAnchor, messages.length - 1);
     }
   }
 

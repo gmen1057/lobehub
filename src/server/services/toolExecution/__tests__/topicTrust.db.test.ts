@@ -163,6 +163,21 @@ describe('метка темы и подтверждения (topics.metadata)', 
       });
     });
 
+    it('выбор umcp-* на сообщение в скопированной истории ветки — тема чужая и без метки', async () => {
+      const turn = (id: string, promptTurn: object) =>
+        db
+          .insert(messages)
+          .values({ id, metadata: { promptTurn } as any, role: 'user', topicId, userId: me });
+      // в списке подключаемых его описаний ещё нет
+      await turn('msg_u1', { head: ['lobe-activator'], offered: ['umcp-aaaaaaaaaaaa'] });
+      await turn('msg_u2', { head: { broken: 1 }, tools: 5 });
+      expect(await isTopicUntrusted(db, me, topicId)).toBe(false);
+
+      await turn('msg_u3', { tools: ['umcp-aaaaaaaaaaaa'] });
+      expect(await isTopicUntrusted(db, me, topicId)).toBe(true);
+      expect(await isTopicUntrusted(db, me, 'tpc_second')).toBe(false);
+    });
+
     it('чужая и несуществующая тема не помечается', async () => {
       expect(await markTopicUntrusted(db, me, 'tpc_theirs', 'umcp-aaaaaaaaaaaa')).toBe(false);
       expect(await markTopicUntrusted(db, me, 'tpc_missing', 'umcp-aaaaaaaaaaaa')).toBe(false);

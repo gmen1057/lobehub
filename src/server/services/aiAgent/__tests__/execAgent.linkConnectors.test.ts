@@ -166,6 +166,9 @@ describe('AiAgentService.execAgent — arckep: ссылка на Figma вклю�
   const enginePlugins = (): string[] =>
     vi.mocked(createServerAgentToolsEngine).mock.calls[0][1].agentConfig?.plugins ?? [];
   const systemRole = () => mockCreateOperation.mock.calls[0][0].agentConfig.systemRole as string;
+  // Подсказка хода живёт на сообщении человека: в начале запроса она сбросила бы кэш всей темы.
+  const notes = () =>
+    mockCreateOperation.mock.calls[0][0].initialMessages.at(-1).metadata?.promptTurn?.notes ?? {};
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -217,8 +220,9 @@ describe('AiAgentService.execAgent — arckep: ссылка на Figma вклю�
 
     expect(generateArgs().toolIds).not.toContain(FIGMA);
     expect(enginePlugins()).not.toContain(FIGMA);
-    expect(systemRole()).toContain('You are a helpful assistant.');
-    expect(systemRole()).toContain(HINT);
+    expect(systemRole()).toBe('You are a helpful assistant.');
+    expect(notes().linkSetup).toContain(HINT);
+    expect(mockMessageCreate.mock.calls[0][0].metadata.promptTurn.notes).toEqual(notes());
   });
 
   it.each([
@@ -233,7 +237,7 @@ describe('AiAgentService.execAgent — arckep: ссылка на Figma вклю�
     // подключение у помощника остаётся отложенным, как и было, — движок само не включает
     expect(generateArgs().toolIds).not.toContain(FIGMA);
     expect(generateArgs().excludeDefaultToolIds).toContain(FIGMA);
-    expect(systemRole()).toContain(HINT);
+    expect(notes().linkSetup).toContain(HINT);
   });
 
   it('подсказка попадает и в помощника без своей инструкции', async () => {
@@ -241,8 +245,8 @@ describe('AiAgentService.execAgent — arckep: ссылка на Figma вклю�
     mockGetAgentConfig.mockResolvedValue({ ...agentConfig(), systemRole: undefined });
     await service.execAgent({ agentId: 'agent-1', prompt: figmaLink });
 
-    expect(systemRole()).toContain(HINT);
-    expect(systemRole().startsWith('The user')).toBe(true);
+    expect(systemRole()).toBeUndefined();
+    expect(notes().linkSetup.startsWith('The user')).toBe(true);
   });
 
   it('disabled_tools с Figma: подключение не включается и не отложено заново — его нет в наборе', async () => {

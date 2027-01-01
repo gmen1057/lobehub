@@ -74,6 +74,8 @@ export interface OpenAIChatMessage {
   role: LLMRoleType;
   tool_call_id?: string;
   tool_calls?: MessageToolCall[];
+  /** Internal: lets `additionalTools` find this user message. Never sent to a provider. */
+  toolAnchor?: string;
 }
 
 /**
@@ -84,6 +86,8 @@ export interface OpenAIChatMessage {
 export interface AdditionalToolGroup {
   /** call_id of the activation this group is replayed next to (OpenAI: before its result, Anthropic: after). */
   afterToolCallId?: string;
+  /** `toolAnchor` of the user message that first needed the group (OpenAI: before it, Anthropic: after). */
+  afterUserMessageId?: string;
   tools: ChatCompletionTool[];
 }
 

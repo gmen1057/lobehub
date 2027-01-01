@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { ARCKEP_STUDIO_MODEL_CARDS } from 'model-bank';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { LobeAnthropicAI } from '../../providers/anthropic';
@@ -411,5 +412,17 @@ describe('chat() with the inline-tools beta', () => {
       isAnthropicInlineToolsRejection({ error: { message: 'prompt is too long' }, status: 400 }),
     ).toBe(false);
     expect(isAnthropicInlineToolsRejection({ message: 'anthropic-beta', status: 500 })).toBe(false);
+  });
+});
+
+describe('every Claude chat model is classified', () => {
+  // Without it an activated tool edits top-level `tools[]` and the whole conversation is paid for again.
+  // Claude Sonnet 5.6 and Opus 5.6 went live that way: https://github.com/gmen1057/lobehub/pull/105
+  // Before adding a model to the unsupported list, check
+  // https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
+  const unsupported: string[] = [];
+
+  it.each(ARCKEP_STUDIO_MODEL_CARDS.anthropic.map((card) => card.id))('%s', (model) => {
+    expect(supportsAnthropicInlineTools(model)).toBe(!unsupported.includes(model));
   });
 });

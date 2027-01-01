@@ -16,6 +16,7 @@ import type {
 import { safeParseJSON } from '../../utils/safeParseJSON';
 import { parseDataUri } from '../../utils/uriParser';
 import {
+  GOOGLE_HISTORICAL_IMAGES,
   isSyntheticToolResultImagesUserMessage,
   limitHistoricalImages,
   TOOL_RESULT_IMAGES_HEADER_PREFIX,
@@ -207,7 +208,7 @@ export const buildGoogleMessages = async (
   budgetHistory = true,
   helium?: Pick<ChatMethodOptions, 'googleToolFiles'>,
 ): Promise<Content[]> => {
-  const messages = budgetHistory ? limitHistoricalImages(input) : input;
+  const messages = budgetHistory ? limitHistoricalImages(input, GOOGLE_HISTORICAL_IMAGES) : input;
   const toolCallNameMap = new Map<string, string>();
 
   // Build tool call id to name mapping

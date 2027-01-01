@@ -9,6 +9,7 @@ import {
   AgentCouncilFlattenProcessor,
   ArckepToolResultTrimProcessor,
   CompressedGroupRoleTransformProcessor,
+  conversationStartDate,
   DisabledToolCallFilter,
   GroupMessageFlattenProcessor,
   GroupOrchestrationFilterProcessor,
@@ -19,6 +20,7 @@ import {
   MessageContentProcessor,
   PlaceholderMessageFilter,
   PlaceholderVariablesProcessor,
+  PromptTurnProcessor,
   ReactionFeedbackProcessor,
   SupervisorRoleRestoreProcessor,
   TaskMessageProcessor,
@@ -464,7 +466,11 @@ export class MessagesEngine {
         enabled: !!botPlatformContext,
       }),
       // System date
-      new SystemDateProvider({ enabled: isSystemDateEnabled, timezone }),
+      new SystemDateProvider({
+        enabled: isSystemDateEnabled,
+        now: conversationStartDate(messages),
+        timezone,
+      }),
       // Skill context (available skills list + activated skill content)
       new SkillContextProvider({
         enabled: !!(skillsConfig?.enabledSkills && skillsConfig.enabledSkills.length > 0),
@@ -553,6 +559,12 @@ export class MessagesEngine {
       // Injects context into specific user messages (last user, selected, etc.)
       // =============================================
 
+      // What each user message added to the request, and day changes (append-only, replayed every turn)
+      new PromptTurnProcessor({
+        startedAt: conversationStartDate(messages),
+        timezone,
+        toolInstructions: toolsConfig?.lateToolInstructions,
+      }),
       // Agent documents → after-first-user, context-end
       new AgentDocumentMessageInjector(agentDocConfig),
       // Selected skills (ephemeral user-selected slash skills for this request)

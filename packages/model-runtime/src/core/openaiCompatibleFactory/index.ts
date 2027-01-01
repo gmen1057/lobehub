@@ -24,6 +24,7 @@ import type {
   TextToSpeechOptions,
   TextToSpeechPayload,
 } from '../../types';
+import type { AdditionalToolGroup } from '../../types/chat';
 import type { ILobeAgentRuntimeErrorType } from '../../types/error';
 import { AgentRuntimeErrorType } from '../../types/error';
 import type { CreateImagePayload, CreateImageResponse } from '../../types/image';
@@ -1141,21 +1142,31 @@ export const createOpenAICompatibleRuntime = <T extends Record<string, any> = an
       delete res.cacheTTLUserTurnCount;
       delete res.operationStartTools;
 
+      // `additional_tools` is an OpenAI Responses extension. Other providers
+      // (e.g. xAI) may use Responses mode but must not receive these items.
+      const addedTools = this.id === ModelProvider.OpenAI ? (additionalTools ?? []) : [];
+      const isBeforeUserMessage = ({ afterUserMessageId }: AdditionalToolGroup) =>
+        !!afterUserMessageId &&
+        messages.some((message) => message.toolAnchor === afterUserMessageId);
+
       const baseInput = await convertOpenAIResponseInputs(messages as any, {
         forceImageBase64: chatCompletion?.forceImageBase64,
         forceVideoBase64: chatCompletion?.forceVideoBase64,
+        itemsBefore: new Map(
+          addedTools
+            .filter(isBeforeUserMessage)
+            .map((group) => [group.afterUserMessageId!, this.additionalToolsItem(group)]),
+        ),
         replayModel: this.id === ModelProvider.OpenAI ? payload.model : undefined,
         strictToolPairing: true,
       });
-      // `additional_tools` is an OpenAI Responses extension. Other providers
-      // (e.g. xAI) may use Responses mode but must not receive these items.
       const input =
         this.id === ModelProvider.OpenAI
           ? this.insertAdditionalTools(
               supportsOpenAICacheBreakpoints(payload.model)
                 ? markToolOutputsForCache(baseInput)
                 : baseInput,
-              additionalTools,
+              addedTools.filter((group) => !isBeforeUserMessage(group)),
             )
           : baseInput;
 
@@ -1296,6 +1307,15 @@ export const createOpenAICompatibleRuntime = <T extends Record<string, any> = an
      * `{ type: 'additional_tools', role: 'developer', tools: [...] }`.
      * @see https://developers.openai.com/api/docs/guides/tools-tool-search#add-tools-at-a-specific-point-in-the-input
      */
+    private additionalToolsItem = ({
+      tools,
+    }: AdditionalToolGroup): OpenAI.Responses.ResponseInputItem =>
+      ({
+        role: 'developer',
+        tools: tools.map((tool) => this.convertChatCompletionToolToResponseTool(tool)),
+        type: 'additional_tools',
+      }) as unknown as OpenAI.Responses.ResponseInputItem;
+
     private insertAdditionalTools = (
       input: OpenAI.Responses.ResponseInputItem[],
       additionalTools: ChatStreamPayload['additionalTools'],

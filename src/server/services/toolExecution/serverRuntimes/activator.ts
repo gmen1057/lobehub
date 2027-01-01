@@ -23,7 +23,7 @@ import { type ServerRuntimeRegistration } from './types';
 
 /**
  * Internal/hidden tools present in operation manifestMap that must never be discoverable via activateTools
- * (matches HIDDEN_FROM_DISCOVERY in RuntimeExecutors + activator itself + synthetic unresolved placeholder).
+ * (matches HIDDEN_FROM_DISCOVERY in toolDiscovery.ts + activator itself + synthetic unresolved placeholder).
  */
 const NON_DISCOVERABLE_TOOL_IDS = new Set<string>([
   '__arckep_unresolved_tool__',

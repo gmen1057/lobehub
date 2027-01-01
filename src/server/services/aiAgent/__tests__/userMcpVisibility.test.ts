@@ -11,7 +11,7 @@ import {
 import { buildStepToolDelta, type LobeToolManifest, ToolResolver } from '@lobechat/context-engine';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { buildToolDiscoveryConfig } from '@/server/modules/AgentRuntime/RuntimeExecutors';
+import { buildToolDiscoveryConfig } from '@/server/modules/AgentRuntime/toolDiscovery';
 import { createServerAgentToolsEngine } from '@/server/modules/Mecha';
 import { hasServerRuntime } from '@/server/services/toolExecution/serverRuntimes';
 import { activatorRuntime } from '@/server/services/toolExecution/serverRuntimes/activator';

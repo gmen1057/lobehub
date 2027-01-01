@@ -242,8 +242,8 @@ export const markTopicIfUserMcp = async (
 };
 
 /**
- * В теме работает чужой инструмент? Два источника: метка в metadata темы и история темы — вызов `umcp-*` или шаг
- * `activateTools`, подключивший такой инструмент (`pluginState.activatedTools`). История страхует от потери
+ * В теме работает чужой инструмент? Два источника: метка в metadata темы и история темы — вызов `umcp-*`, шаг
+ * `activateTools`, подключивший такой инструмент (`pluginState.activatedTools`), или выбор его на сообщение. История страхует от потери
  * метки: другие записи metadata (разбор памяти) перезаписывают объект целиком по снимку, и метка могла пропасть.
  * Платные вызовы редкие, лишний запрос по теме им не мешает.
  */
@@ -267,7 +267,21 @@ export const isTopicUntrusted = async (
       ),
     )
     .limit(1);
-  return Boolean(used);
+  if (used) return true;
+
+  // Ветка темы копирует переписку без пометки, а выбранный на сообщение инструмент возвращается из неё (promptTurn.ts).
+  const [replayed] = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.topicId, topicId),
+        eq(messages.userId, userId),
+        sql`(jsonb_path_exists(${messages.metadata}, '$.promptTurn.head[*] ? (@ starts with "umcp-")') OR jsonb_path_exists(${messages.metadata}, '$.promptTurn.tools[*] ? (@ starts with "umcp-")'))`,
+      ),
+    )
+    .limit(1);
+  return Boolean(replayed);
 };
 
 // ---------------------------------------------------------------- запросы подтверждения

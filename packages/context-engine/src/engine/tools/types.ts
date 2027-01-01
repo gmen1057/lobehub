@@ -178,6 +178,8 @@ export interface OperationToolSet {
   disabledToolIds?: string[];
   enabledToolIds: string[];
   manifestMap: Record<string, LobeToolManifest>;
+  /** arckep: the list for activation as the conversation start shows it; without it, everything available now. */
+  offeredToolIds?: string[];
   sourceMap: Record<string, ToolSource>;
   tools: UniformTool[];
 }
@@ -212,6 +214,8 @@ export interface ToolResolveDiagnostics {
  */
 export interface ActivatedStepTool {
   activatedAtStep: number;
+  /** Added by this user message (`metadata.promptTurn.tools`), not by an activation call. */
+  afterUserMessageId?: string;
   id: string;
   manifest?: LobeToolManifest;
   /** Restored from topic history at operation start (not activated in this operation). */

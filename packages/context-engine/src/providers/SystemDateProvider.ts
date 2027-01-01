@@ -13,6 +13,8 @@ const log = debug('context-engine:provider:SystemDateProvider');
 
 export interface SystemDateProviderConfig {
   enabled?: boolean;
+  /** Day the conversation started (see PromptTurnProcessor); today when omitted. */
+  now?: Date;
   timezone?: string | null;
 }
 
@@ -33,7 +35,7 @@ export class SystemDateProvider extends BaseSystemRoleProvider {
     }
 
     const tz = this.config.timezone || 'UTC';
-    const today = new Date();
+    const today = this.config.now ?? new Date();
 
     const year = today.toLocaleString('en-US', { timeZone: tz, year: 'numeric' });
     const month = today.toLocaleString('en-US', { month: '2-digit', timeZone: tz });
@@ -41,7 +43,8 @@ export class SystemDateProvider extends BaseSystemRoleProvider {
     const dateStr = `${year}-${month}-${day}`;
 
     log('System date injected: %s', dateStr);
-    return `Current date: ${dateStr} (${tz})`;
+    const date = `Current date: ${dateStr} (${tz})`;
+    return this.config.now ? `${date}. A later message names the new date when it changes.` : date;
   }
 
   protected onInjected(context: PipelineContext): void {

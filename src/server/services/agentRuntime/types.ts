@@ -16,6 +16,7 @@ export interface OperationToolSet {
   disabledToolIds?: string[];
   enabledToolIds?: string[];
   manifestMap: Record<string, LobeToolManifest>;
+  offeredToolIds?: string[];
   sourceMap?: Record<string, ToolSource>;
   tools?: any[];
 }
@@ -173,6 +174,8 @@ export interface OperationCreationParams {
   initialMessages?: any[];
   /** Initial step count offset for resumed operations (accumulated from previous runs) */
   initialStepCount?: number;
+  /** Tools first needed after the conversation started, with the user message they belong to. */
+  lateTools?: { id: string; messageId: string }[];
   maxSteps?: number;
   modelRuntimeConfig?: any;
   operationId: string;

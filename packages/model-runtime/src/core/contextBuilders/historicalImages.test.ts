@@ -5,6 +5,7 @@ import type { OpenAIChatMessage } from '../../types';
 import { buildAnthropicMessages } from './anthropic';
 import { buildGoogleMessages } from './google';
 import {
+  GOOGLE_HISTORICAL_IMAGES,
   isSyntheticToolResultImagesUserMessage,
   limitHistoricalImages,
   TOOL_RESULT_IMAGES_HEADER_PREFIX,
@@ -23,7 +24,7 @@ it('keeps the same omitted occurrences and serialized prefix between steps for 1
       content: [photo('data:image/jpeg;base64,' + Buffer.from('image-' + i).toString('base64'))],
       role: 'user',
     });
-    const limited = limitHistoricalImages(history);
+    const limited = limitHistoricalImages(history, GOOGLE_HISTORICAL_IMAGES);
     const omittedIndices = limited.flatMap(({ content }, index) =>
       Array.isArray(content) && content[0]?.type === 'text' ? [index] : [],
     );
@@ -35,11 +36,12 @@ it('keeps the same omitted occurrences and serialized prefix between steps for 1
     });
     expect(cached.at(-1)?.content).toMatchObject([{ cache_control: { type: 'ephemeral' } }]);
     const google = await buildGoogleMessages(history);
+    // Claude keeps every photo of these 12 turns, so nothing that was sent ever changes.
+    expect(anthropic.slice(0, previousAnthropic.length)).toEqual(previousAnthropic);
+    // After the breakpoint moves to the new tail, every old content block
+    // still matches what was eligible for caching on the preceding request.
+    expect(cached.slice(0, previousAnthropic.length)).toEqual(previousAnthropic);
     if (omitted === omittedCounts[i - 1]) {
-      expect(anthropic.slice(0, previousAnthropic.length)).toEqual(previousAnthropic);
-      // After the breakpoint moves to the new tail, every old content block
-      // still matches what was eligible for caching on the preceding request.
-      expect(cached.slice(0, previousAnthropic.length)).toEqual(previousAnthropic);
       expect(google.slice(0, previousGoogle.length)).toEqual(previousGoogle);
     }
     previousAnthropic = anthropic;
@@ -57,7 +59,7 @@ it('replaces historical tool images by occurrence and leaves the current tool co
     { content: [reused], role: 'user' },
     { content: [nativeTool], role: 'user' },
   ] as unknown as OpenAIChatMessage[];
-  const limited = limitHistoricalImages(history);
+  const limited = limitHistoricalImages(history, GOOGLE_HISTORICAL_IMAGES);
   expect(limited[0].content).toMatchObject([
     {
       content: [{ type: 'text', text: expect.stringContaining('Изображение') }],
@@ -153,7 +155,7 @@ it('does not trap current human user images in history when trailing synthetic t
     },
   ];
 
-  const limited = limitHistoricalImages(history);
+  const limited = limitHistoricalImages(history, GOOGLE_HISTORICAL_IMAGES);
 
   // Older historical images are trimmed (4 dropped from the 7 old photos),
   // while the current human turn and trailing synthetic tool images remain intact.
