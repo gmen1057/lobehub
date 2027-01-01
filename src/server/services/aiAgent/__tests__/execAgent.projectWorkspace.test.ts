@@ -18,10 +18,10 @@ import type * as ModelBankModule from 'model-bank';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  buildToolDiscoveryConfig,
   createRuntimeExecutors,
   type RuntimeExecutorContext,
 } from '@/server/modules/AgentRuntime/RuntimeExecutors';
+import { buildToolDiscoveryConfig } from '@/server/modules/AgentRuntime/toolDiscovery';
 import type * as MechaModule from '@/server/modules/Mecha';
 import { createServerAgentToolsEngine } from '@/server/modules/Mecha';
 import { serverMessagesEngine } from '@/server/modules/Mecha/ContextEngineering';

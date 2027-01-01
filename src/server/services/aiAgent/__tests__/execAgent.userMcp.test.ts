@@ -3,7 +3,7 @@ import type * as ModelBankModule from 'model-bank';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { LobeChatDatabase } from '@/database/type';
-import { buildToolDiscoveryConfig } from '@/server/modules/AgentRuntime/RuntimeExecutors';
+import { buildToolDiscoveryConfig } from '@/server/modules/AgentRuntime/toolDiscovery';
 import { createServerAgentToolsEngine } from '@/server/modules/Mecha';
 import { createServerAgentToolsEngine as createToolsEngine } from '@/server/modules/Mecha/AgentToolsEngine';
 import { seedActivatedStepToolsFromHistory } from '@/server/services/agentRuntime/activatedToolsFromHistory';
@@ -300,6 +300,107 @@ describe('AiAgentService.execAgent — arckep: свои подключения u
     const afterRemoval = await activatorRuntime.factory(resumed.scope);
     const attempt = await afterRemoval.activateTools({ identifiers: [UMCP, 'find_notes'] });
     expect(attempt.state.activatedTools).toEqual([]);
+  });
+
+  describe('повтор отправленного раньше (promptTurn)', () => {
+    const connection = {
+      identifier: UMCP,
+      manifest: buildUserMcpManifest({
+        description: 'Заметки',
+        identifier: UMCP,
+        title: 'Архив',
+        tools: [{ description: 'Поиск', name: 'find_notes', parameters: { type: 'object' } }],
+      }),
+      type: 'customPlugin',
+    };
+    const history: any[] = [];
+
+    beforeEach(() => {
+      history.length = 0;
+      mockPluginQuery.mockResolvedValue([connection]);
+      mockMessageQuery.mockImplementation(async () => [...history]);
+    });
+
+    /** Ход темы: сообщение человека остаётся в истории таким, каким его сохранил движок. */
+    const turn = async (
+      overrides: Partial<Parameters<AiAgentService['execAgent']>[0]> = {},
+      config: any = agentConfig([]),
+    ) => {
+      mockGetAgentConfig.mockResolvedValue(config);
+      vi.mocked(createServerAgentToolsEngine).mockImplementationOnce(createToolsEngine);
+      await service.execAgent({
+        agentId: 'agent-1',
+        appContext: { topicId: 'topic-1' },
+        prompt: 'Вопрос',
+        ...overrides,
+      });
+      const { lateTools, toolSet } = mockCreateOperation.mock.lastCall![0];
+      const sent = mockMessageCreate.mock.calls.findLast(([row]) => row.role === 'user')![0];
+      history.push({ ...sent, id: `u${history.length}` });
+      return {
+        late: lateTools.map((tool: any) => tool.id),
+        list: buildToolDiscoveryConfig(toolSet, toolSet.enabledToolIds)?.availableTools,
+        marked: mockMarkIfUserMcp.mock.lastCall![3],
+        notes: sent.metadata?.promptTurn?.notes,
+        toolIds: toolSet.enabledToolIds,
+        tools: toolSet.tools,
+      };
+    };
+
+    it.each([
+      ['его не было у помощника', []],
+      ['оно было в списке подключаемых', [UMCP]],
+    ])('своё подключение выбрано на сообщение, %s: начало прежнее', async (_, plugins) => {
+      const config = agentConfig(plugins);
+      const first = await turn({}, config);
+      const picked = await turn({ additionalPluginIds: [UMCP] }, config);
+      const next = await turn({}, config);
+
+      expect(first.list!.length).toBeGreaterThan(0);
+      for (const later of [picked, next]) {
+        expect(later.late).toEqual([UMCP]);
+        expect(later.list).toEqual(first.list);
+        expect(later.tools).toEqual(first.tools);
+        expect(later.marked).toContain(UMCP);
+      }
+    });
+
+    it('появившееся подключаемое названо один раз у своего сообщения', async () => {
+      const files = { studioTextFilesEnabled: true, studioWebChat: true };
+      const first = await turn();
+      const second = await turn(files);
+      const third = await turn(files);
+
+      expect(second.list).toEqual(first.list);
+      expect(second.notes.offeredTools).toContain('arckep-text-file');
+      expect(third.list).toEqual(first.list);
+      expect(third.notes?.offeredTools).toBeUndefined();
+    });
+
+    it('ручной режим убирает активатор, хотя тема началась с ним', async () => {
+      expect((await turn()).toolIds).toContain('lobe-activator');
+      const manual = await turn(
+        {},
+        { ...agentConfig([]), chatConfig: { skillActivateMode: 'manual' } },
+      );
+      expect(manual.toolIds).not.toContain('lobe-activator');
+      expect(manual.list).toBeUndefined();
+    });
+
+    it('запись, сделанная через API, не даёт недоступного и не обходит пометку темы', async () => {
+      const promptTurn = {
+        head: ['lobe-activator', 'lobe-local-system', 'lobe-remote-device', 'lobe-message', UMCP],
+        tools: { broken: true },
+      };
+      history.push({ content: 'Вопрос', id: 'forged', metadata: { promptTurn }, role: 'user' });
+      const result = await turn();
+
+      expect(result.toolIds).toContain(UMCP);
+      expect(result.marked).toContain(UMCP);
+      for (const id of ['lobe-local-system', 'lobe-remote-device', 'lobe-message']) {
+        expect(result.toolIds).not.toContain(id);
+      }
+    });
   });
 
   it.each([

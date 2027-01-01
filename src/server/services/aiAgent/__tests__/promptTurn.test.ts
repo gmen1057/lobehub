@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { mergePromptTurn, planTurnNotes, planTurnTools } from '../promptTurn';
+import {
+  mergePromptTurn,
+  planOfferedTools,
+  planTurnNotes,
+  planTurnTools,
+  rememberedToolIds,
+} from '../promptTurn';
 
 const user = (id: string, promptTurn?: object) => ({ id, metadata: { promptTurn }, role: 'user' });
 const activated = (identifier: string) => ({
@@ -20,6 +26,22 @@ describe('planTurnTools', () => {
     // После этого прежние места больше не действуют.
     const history = [user('m5', { tools: ['b'] }), user('m6', { head: ['a', 'b'] })];
     expect(plan(['a'], history)).toEqual({ head: ['a', 'b'], late: [] });
+  });
+
+  it('keeps a picked tool when its message was compressed', () => {
+    const compressedMessages = [
+      user('m1', { configured: ['b'], head: ['a', 'b'] }),
+      user('m2', { notes: { code: 'one' }, tools: ['c'] }),
+    ];
+    const history = [{ compressedMessages, role: 'compressedGroup' }, user('m5')];
+    // `b` пришёл из настроек помощника и там его больше нет.
+    expect(plan(['a'], history)).toEqual({
+      head: ['a', 'c'],
+      late: [],
+      record: { head: ['a', 'c'] },
+    });
+    // Подсказка ушла из запроса вместе со своим сообщением.
+    expect(planTurnNotes(history, { code: 'one' })).toEqual({ code: 'one' });
   });
 
   it('keeps what was sent and puts a new tool on the current message', () => {
@@ -58,10 +80,45 @@ it('a tool taken out of the assistant settings leaves, one picked for a message 
 
 describe('planTurnNotes', () => {
   it('sends a note once and again only when its text changes', () => {
-    const history = [user('m1', { notes: { code: 'one' } }), user('m2', { notes: { code: 'two' } })];
+    const history = [
+      user('m1', { notes: { code: 'one' } }),
+      user('m2', { notes: { code: 'two' } }),
+    ];
     expect(planTurnNotes(history, { code: 'two', link: undefined })).toBeUndefined();
     expect(planTurnNotes(history, { code: 'one' })).toEqual({ code: 'one' });
   });
+});
+
+describe('planOfferedTools', () => {
+  const offer = (discoverableToolIds: string[], history: any[], placedToolIds: string[] = []) =>
+    planOfferedTools({ discoverableToolIds, history, placedToolIds });
+
+  it('fixes the list with the first message and names later tools at their own message', () => {
+    const first = offer(['x', 'y'], []);
+    expect(first).toEqual({ fresh: [], offered: ['x', 'y'], record: { offered: ['x', 'y'] } });
+
+    const history = [user('m1', { head: ['a'], ...first.record })];
+    // Другой порядок и уже поставленный в запрос инструмент список не меняют.
+    expect(offer(['c', 'y', 'x'], history, ['c'])).toEqual({
+      fresh: [],
+      offered: ['x', 'y'],
+      record: {},
+    });
+    const later = offer(['x', 'z', 'y'], history);
+    expect(later).toMatchObject({ fresh: ['z'], record: { offeredLater: ['z'] } });
+    expect(offer(['x', 'z', 'y'], [...history, user('m2', later.record)]).fresh).toEqual([]);
+  });
+});
+
+it('a wrong shape written by an API client does not break the topic', () => {
+  const history = [
+    user('m1', { configured: 1, head: 'abc', notes: 'x', offered: {}, tools: {} }),
+    user('m2', { head: [null, 'a', 5], notes: { code: 7 }, tools: 'b' }),
+    { id: 'm3', metadata: { promptTurn: 'x' }, role: 'user' },
+  ];
+  expect(plan(['a'], history)).toEqual({ head: ['a'], late: [] });
+  expect(rememberedToolIds(history)).toEqual(['a']);
+  expect(planTurnNotes(history, { code: 'one' })).toEqual({ code: 'one' });
 });
 
 it('a resumed turn adds to what its message already has', () => {

@@ -78,7 +78,9 @@ describe('direct Anthropic history before media loading', () => {
       [
         {
           role: 'user',
-          content: [{ ...image(0), cache_control: cache }, ...[10, 11, 12, 13, 14, 15, 16, 17, 1, 2, 3, 4].map(image),
+          content: [
+            { ...image(0), cache_control: cache },
+            ...[10, 11, 12, 13, 14, 15, 16, 17, 1, 2, 3, 4].map(image),
           ],
         },
         { role: 'assistant', content: 'ok' },
@@ -127,8 +129,19 @@ describe('direct Anthropic history before media loading', () => {
         {
           role: 'user',
           content: [
-            native, url, native, url, native, url, native, url,
-            native, inline, image(1), image(2), image(3),
+            native,
+            url,
+            native,
+            url,
+            native,
+            url,
+            native,
+            url,
+            native,
+            inline,
+            image(1),
+            image(2),
+            image(3),
           ],
         },
         { role: 'assistant', content: 'ok' },

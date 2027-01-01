@@ -16,6 +16,7 @@ export interface OperationToolSet {
   disabledToolIds?: string[];
   enabledToolIds?: string[];
   manifestMap: Record<string, LobeToolManifest>;
+  offeredToolIds?: string[];
   sourceMap?: Record<string, ToolSource>;
   tools?: any[];
 }

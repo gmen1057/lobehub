@@ -39,7 +39,12 @@ export {
   PlaceholderVariablesProcessor,
   renderPlaceholderTemplate,
 } from './PlaceholderVariables';
-export { conversationStartDate, type PromptTurnConfig, PromptTurnProcessor } from './PromptTurn';
+export {
+  conversationStartDate,
+  type PromptTurnConfig,
+  PromptTurnProcessor,
+  readPromptTurn,
+} from './PromptTurn';
 export { ReactionFeedbackProcessor } from './ReactionFeedback';
 export { SupervisorRoleRestoreProcessor } from './SupervisorRoleRestore';
 export { TaskMessageProcessor } from './TaskMessage';

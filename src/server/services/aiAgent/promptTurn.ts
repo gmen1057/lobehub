@@ -1,3 +1,4 @@
+import { readPromptTurn } from '@lobechat/context-engine';
 import type { MessagePromptTurn } from '@lobechat/types';
 
 import { collectActivatedToolIdsFromMessages } from '../agentRuntime/activatedToolsFromHistory';
@@ -18,17 +19,32 @@ export interface LateTool {
 }
 
 interface HistoryMessage {
+  compressedMessages?: ReadonlyArray<HistoryMessage> | null;
   id?: string;
-  metadata?: { promptTurn?: MessagePromptTurn } | null;
+  metadata?: unknown;
   role?: string;
 }
 
-const turnsOf = (history: ReadonlyArray<HistoryMessage>) =>
-  history.flatMap((message) =>
-    message?.role === 'user' && message.metadata?.promptTurn
-      ? [{ id: message.id, turn: message.metadata.promptTurn }]
-      : [],
-  );
+const toolsOf = (turn: MessagePromptTurn) => [...(turn.head ?? []), ...(turn.tools ?? [])];
+
+const turnsOf = (
+  history: ReadonlyArray<HistoryMessage>,
+): { id?: string; turn: MessagePromptTurn }[] =>
+  history.flatMap((message) => {
+    if (message?.role === 'compressedGroup') {
+      // Сжатые сообщения из запроса ушли вместе со своими местами, но выбранное в них теме ещё нужно.
+      const turns = turnsOf(message.compressedMessages ?? []).map(({ turn }) => turn);
+      const configured = turns.flatMap((turn) => turn.configured ?? []);
+      return [{ turn: { configured, tools: turns.flatMap(toolsOf) } }];
+    }
+    const turn = message?.role === 'user' ? readPromptTurn(message.metadata) : undefined;
+    return turn ? [{ id: message.id, turn }] : [];
+  });
+
+/** Всё, что тема уже отправляла модели: доступность каждого инструмента проверяется заново на каждом ходе. */
+export const rememberedToolIds = (history: ReadonlyArray<HistoryMessage>): string[] => [
+  ...new Set(turnsOf(history).flatMap(({ turn }) => toolsOf(turn))),
+];
 
 export const planTurnTools = ({
   configuredToolIds = [],
@@ -86,6 +102,41 @@ export const planTurnTools = ({
   };
 };
 
+/**
+ * Список «можно подключить» (<available_tools>) стоит перед первым сообщением темы, поэтому тоже не меняется:
+ * подключаемое, появившееся позже, называется у своего сообщения.
+ */
+export const planOfferedTools = ({
+  discoverableToolIds,
+  history,
+  placedToolIds,
+}: {
+  discoverableToolIds: readonly string[];
+  history: ReadonlyArray<HistoryMessage>;
+  /** Уже стоят в запросе, подключать их незачем. */
+  placedToolIds: readonly string[];
+}): { fresh: string[]; offered: string[]; record: MessagePromptTurn } => {
+  let offered: string[] | undefined;
+  let later: string[] = [];
+  for (const { turn } of turnsOf(history)) {
+    if (turn.head) {
+      offered = turn.offered ?? [];
+      later = [];
+    }
+    later.push(...(turn.offeredLater ?? []));
+  }
+  if (!offered) {
+    return {
+      fresh: [],
+      offered: [...discoverableToolIds],
+      record: discoverableToolIds.length > 0 ? { offered: [...discoverableToolIds] } : {},
+    };
+  }
+  const known = new Set([...offered, ...later, ...placedToolIds]);
+  const fresh = discoverableToolIds.filter((id) => !known.has(id));
+  return { fresh, offered, record: fresh.length > 0 ? { offeredLater: fresh } : {} };
+};
+
 /** Продолжение хода добавляет к тому, что уже записано на его сообщении. */
 export const mergePromptTurn = (
   saved: MessagePromptTurn | undefined,
@@ -93,10 +144,14 @@ export const mergePromptTurn = (
 ): MessagePromptTurn => {
   const tools = [...new Set([...(saved?.tools ?? []), ...(added.tools ?? [])])];
   const configured = [...new Set([...(saved?.configured ?? []), ...(added.configured ?? [])])];
+  const offeredLater = [
+    ...new Set([...(saved?.offeredLater ?? []), ...(added.offeredLater ?? [])]),
+  ];
   const notes = { ...saved?.notes, ...added.notes };
   return {
     ...saved,
-    ...(added.head ? { head: added.head } : {}),
+    ...(added.head ? { head: added.head, offered: added.offered } : {}),
+    ...(offeredLater.length > 0 ? { offeredLater } : {}),
     ...(configured.length > 0 ? { configured } : {}),
     ...(tools.length > 0 ? { tools } : {}),
     ...(Object.keys(notes).length > 0 ? { notes } : {}),

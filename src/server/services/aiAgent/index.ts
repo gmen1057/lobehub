@@ -38,10 +38,10 @@ import {
 } from '@lobechat/builtin-tools';
 import { LOADING_FLAT } from '@lobechat/const';
 import type { LobeToolManifest, ToolSource } from '@lobechat/context-engine';
-import { generateToolsFromManifest, SkillEngine } from '@lobechat/context-engine';
+import { generateToolsFromManifest, readPromptTurn, SkillEngine } from '@lobechat/context-engine';
 import type { LobeChatDatabase } from '@lobechat/database';
 import { resolveTopicCacheTtlMs } from '@lobechat/model-runtime';
-import { FILE_PREVIEW_CHARS, type LayoutInfo } from '@lobechat/prompts';
+import { availableToolsPrompts, FILE_PREVIEW_CHARS, type LayoutInfo } from '@lobechat/prompts';
 import type {
   ChatTopicBotContext,
   ExecAgentParams,
@@ -89,6 +89,10 @@ import {
 import { resolveCompressionModelConfig } from '@/server/modules/AgentRuntime/compressionThresholds';
 import { assertDeepSeekDocumentsGuardCompatible } from '@/server/modules/AgentRuntime/deepseekDocumentGuard';
 import { checkOfficeFile, officeOnlyTypes } from '@/server/modules/AgentRuntime/officeOriginals';
+import {
+  discoverableToolIds,
+  toToolDiscoveryMeta,
+} from '@/server/modules/AgentRuntime/toolDiscovery';
 import {
   createServerAgentToolsEngine,
   type EvalContext,
@@ -150,7 +154,14 @@ import {
   type PdfPrepPage,
   type PdfPrepRecord,
 } from './pdfPrepare';
-import { type LateTool, mergePromptTurn, planTurnNotes, planTurnTools } from './promptTurn';
+import {
+  type LateTool,
+  mergePromptTurn,
+  planOfferedTools,
+  planTurnNotes,
+  planTurnTools,
+  rememberedToolIds,
+} from './promptTurn';
 import { getDeferredToolIds } from './toolDeferral';
 import { assertTopicAccess } from './topicAccess';
 import { loadUserContextSettings, loadUserMemory } from './userContext';
@@ -1209,6 +1220,7 @@ export class AiAgentService {
       enabledManifests: undefined,
     };
     let lateTools: LateTool[] = [];
+    let offeredToolIds: string[] | undefined;
     let turnTools: MessagePromptTurn | undefined;
     /** Подсказки этого хода. В системное сообщение им нельзя: оно стоит в начале запроса (promptTurn.ts). */
     const turnNotes: Record<string, string> = {};
@@ -1854,11 +1866,14 @@ export class AiAgentService {
           ? onlineDevices[0].deviceId
           : undefined;
 
+      const turnHistory = await loadHistoryMessages();
+      // Отправленное теме раньше проходит те же проверки, что и включённое сейчас (память, устройство и прочее).
+      const sentToolIds = rememberedToolIds(turnHistory);
       const toolsEngine = createServerAgentToolsEngine(toolsContext, {
         additionalManifests: [...lobehubSkillManifests, ...klavisManifests],
         agentConfig: {
           chatConfig: agentConfig.chatConfig ?? undefined,
-          plugins: agentPlugins,
+          plugins: sentToolIds.length > 0 ? [...agentPlugins, ...sentToolIds] : agentPlugins,
         },
         deviceContext: gatewayConfigured
           ? {
@@ -2067,19 +2082,29 @@ export class AiAgentService {
       });
 
       // arckep: начало запроса задаёт первое сообщение темы, остальное дописывается к своему (promptTurn.ts).
-      // Список «только что выбранного» ниже (пометка темы с чужим инструментом) берёт и то, и другое.
       const neededToolIds = toolsResult.enabledToolIds;
-      if (!continuationReceipt && isModelSupportToolUse(model, provider)) {
+      const plansTurn = !continuationReceipt && isModelSupportToolUse(model, provider);
+      if (plansTurn) {
+        const allowed = new Set(
+          sentToolIds.length > 0
+            ? toolsEngine.generateToolsDetailed({
+                model,
+                provider,
+                skipDefaultTools: true,
+                toolIds: sentToolIds,
+              }).enabledToolIds
+            : [],
+        );
         const plan = planTurnTools({
           configuredToolIds: agentConfig.plugins ?? [],
           enabledToolIds: neededToolIds,
-          history: await loadHistoryMessages(),
+          history: turnHistory,
           isAvailable: (id) =>
+            allowed.has(id) &&
             !hiddenToolIds.includes(id) &&
-            !(id === 'lobe-user-memory' && !globalMemoryEnabled) &&
+            !(isManualMode && manualModeExcludeToolIds.includes(id)) &&
             // платный поиск человек выключает переключателем: остаётся, только если предлагается и сейчас
-            !(id === ARCKEP_WEB_SEARCH_CONNECTOR && !lazyToolIds.includes(id)) &&
-            !!toolsEngine.getPluginManifest?.(id),
+            !(id === ARCKEP_WEB_SEARCH_CONNECTOR && !lazyToolIds.includes(id)),
         });
         if (plan.late.length > 0 || plan.head.join() !== neededToolIds.join()) {
           // Описания нужны всем: подключённое самой моделью восстановится из истории по карте манифестов.
@@ -2107,8 +2132,15 @@ export class AiAgentService {
       log('execAgent: enabled tool ids: %O (lazy: %O)', toolsResult.enabledToolIds, lazyToolIds);
 
       // arckep (19.10.2026, этап 3, п. 3.Д): свой инструмент человека (`umcp-*`), включённый сразу (выбран на
-      // сообщение), несёт чужие описания в первый же шаг — тема помечается до ответа модели.
-      await markTopicIfUserMcp(this.db, this.userId, topicId, neededToolIds);
+      // сообщение), несёт чужие описания в первый же шаг — тема помечается до ответа модели. Вернувшийся из истории —
+      // тоже: у ветки темы история скопирована, а пометки нет.
+      await markTopicIfUserMcp(this.db, this.userId, topicId, [
+        ...new Set([
+          ...neededToolIds,
+          ...toolsResult.enabledToolIds,
+          ...lateTools.map((tool) => tool.id),
+        ]),
+      ]);
 
       const enabledManifests = toolsResult.enabledManifests ?? [];
       enabledManifests.forEach((manifest) => {
@@ -2154,6 +2186,28 @@ export class AiAgentService {
         const layoutManifest = toolsEngine.getPluginManifest(ArckepLayoutIdentifier);
         if (layoutManifest) {
           toolManifestMap[ArckepLayoutIdentifier] = layoutManifest;
+        }
+      }
+
+      const lateToolIds = lateTools.map((tool) => tool.id);
+      if (
+        plansTurn &&
+        [...toolsResult.enabledToolIds, ...lateToolIds].includes(LobeActivatorIdentifier)
+      ) {
+        const offers = planOfferedTools({
+          discoverableToolIds: discoverableToolIds(
+            { disabledToolIds, manifestMap: toolManifestMap },
+            toolsResult.enabledToolIds,
+          ),
+          history: turnHistory,
+          placedToolIds: lateToolIds,
+        });
+        offeredToolIds = offers.offered;
+        turnTools = { ...turnTools, ...offers.record };
+        if (offers.fresh.length > 0) {
+          turnNotes.offeredTools = availableToolsPrompts(
+            offers.fresh.map((id) => toToolDiscoveryMeta(id, toolManifestMap[id])),
+          );
         }
       }
 
@@ -2394,7 +2448,7 @@ export class AiAgentService {
 
     const notes = continuationReceipt ? turnNotes : planTurnNotes(historyMessages, turnNotes);
     const promptTurn: MessagePromptTurn | undefined =
-      turnTools || (notes && Object.keys(notes).length > 0)
+      (turnTools && Object.keys(turnTools).length > 0) || (notes && Object.keys(notes).length > 0)
         ? { ...turnTools, ...(notes ? { notes } : {}) }
         : undefined;
 
@@ -2440,7 +2494,7 @@ export class AiAgentService {
       ? historyMessages.findLast((message) => message.role === 'user')
       : undefined;
     if (resumedMessage && promptTurn) {
-      const merged = mergePromptTurn(resumedMessage.metadata?.promptTurn, promptTurn);
+      const merged = mergePromptTurn(readPromptTurn(resumedMessage.metadata), promptTurn);
       resumedMessage.metadata = { ...resumedMessage.metadata, promptTurn: merged };
       try {
         await this.messageModel.updateMetadata(resumedMessage.id, { promptTurn: merged });
@@ -2759,6 +2813,7 @@ export class AiAgentService {
           disabledToolIds,
           enabledToolIds: toolsResult.enabledToolIds,
           manifestMap: toolManifestMap,
+          offeredToolIds,
           sourceMap: toolSourceMap,
           tools,
         },

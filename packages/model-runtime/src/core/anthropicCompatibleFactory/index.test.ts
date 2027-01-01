@@ -783,7 +783,7 @@ describe('direct Anthropic payload size', () => {
     const payload = {
       model: 'claude-sonnet-4-5',
       messages: [
-        { role: 'user' as const, content: Array.from({ length: 10 }, () => inline) },
+        { role: 'user' as const, content: Array.from({ length: 14 }, () => inline) },
         { role: 'assistant' as const, content: 'ok' },
         { role: 'user' as const, content: Array.from({ length: 6 }, () => inline) },
       ],

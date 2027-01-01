@@ -2238,7 +2238,13 @@ describe('RuntimeExecutors', () => {
           content: '',
           role: 'assistant',
           tools: [
-            { apiName: 'activateTools', arguments: '{}', id: 'call_activate_1', identifier: 'lobe-activator', type: 'builtin' },
+            {
+              apiName: 'activateTools',
+              arguments: '{}',
+              id: 'call_activate_1',
+              identifier: 'lobe-activator',
+              type: 'builtin',
+            },
           ],
         };
 
@@ -2313,7 +2319,13 @@ describe('RuntimeExecutors', () => {
           content: '',
           role: 'assistant',
           tools: [
-            { apiName: 'activateTools', arguments: '{}', id: 'toolu_activate_1', identifier: 'lobe-activator', type: 'builtin' },
+            {
+              apiName: 'activateTools',
+              arguments: '{}',
+              id: 'toolu_activate_1',
+              identifier: 'lobe-activator',
+              type: 'builtin',
+            },
           ],
         };
         const state = {
@@ -2326,10 +2338,10 @@ describe('RuntimeExecutors', () => {
             },
           ],
           messages: [
-              { content: 'Нарисуй собаку', role: 'user' },
-              activationCall,
-              activationToolMessage,
-            ] as any,
+            { content: 'Нарисуй собаку', role: 'user' },
+            activationCall,
+            activationToolMessage,
+          ] as any,
           metadata: {
             agentId: 'agent-123',
             threadId: 'thread-123',

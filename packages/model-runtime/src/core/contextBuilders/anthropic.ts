@@ -88,7 +88,7 @@ type SharpFactory = (input: Buffer, options?: SharpInputOptions) => SharpPipelin
 const decodeUncompressedBmpToRaw = (
   buf: Buffer,
 ): { channels: 3 | 4; data: Buffer; height: number; width: number } | null => {
-  if (buf.length < 54 || buf[0] !== 0x42 || buf[1] !== 0x4D) return null;
+  if (buf.length < 54 || buf[0] !== 0x42 || buf[1] !== 0x4d) return null;
   const pixelOffset = buf.readUInt32LE(10);
   const dibSize = buf.readUInt32LE(14);
   if (dibSize < 40) return null;
@@ -272,17 +272,17 @@ const detectMagicMimeFromSample = (buf: Uint8Array): string | null => {
     buf.length >= 8 &&
     buf[0] === 0x89 &&
     buf[1] === 0x50 &&
-    buf[2] === 0x4E &&
+    buf[2] === 0x4e &&
     buf[3] === 0x47 &&
-    buf[4] === 0x0D &&
-    buf[5] === 0x0A &&
-    buf[6] === 0x1A &&
-    buf[7] === 0x0A
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
   ) {
     return 'image/png';
   }
 
-  if (buf.length >= 3 && buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
     return 'image/jpeg';
   }
 
@@ -315,14 +315,14 @@ const detectMagicMimeFromSample = (buf: Uint8Array): string | null => {
   // TIFF (little-endian II*\0 or big-endian MM\0*)
   if (
     buf.length >= 4 &&
-    ((buf[0] === 0x49 && buf[1] === 0x49 && buf[2] === 0x2A && buf[3] === 0x00) ||
-      (buf[0] === 0x4D && buf[1] === 0x4D && buf[2] === 0x00 && buf[3] === 0x2A))
+    ((buf[0] === 0x49 && buf[1] === 0x49 && buf[2] === 0x2a && buf[3] === 0x00) ||
+      (buf[0] === 0x4d && buf[1] === 0x4d && buf[2] === 0x00 && buf[3] === 0x2a))
   ) {
     return 'image/tiff';
   }
 
   // BMP ('BM' + valid DIB header size at offset 14)
-  if (buf.length >= 26 && buf[0] === 0x42 && buf[1] === 0x4D) {
+  if (buf.length >= 26 && buf[0] === 0x42 && buf[1] === 0x4d) {
     const dibSize = readU32LE(buf, 14);
     if (VALID_BMP_DIB_HEADER_SIZES.has(dibSize)) {
       return 'image/bmp';
@@ -351,28 +351,28 @@ const detectMagicMimeFromSample = (buf: Uint8Array): string | null => {
 const parseJpegDimensions = (buf: Uint8Array): { height: number; width: number } | null => {
   let offset = 2;
   while (offset + 4 <= buf.length) {
-    if (buf[offset] !== 0xFF) {
+    if (buf[offset] !== 0xff) {
       offset += 1;
       continue;
     }
-    while (offset < buf.length && buf[offset] === 0xFF) {
+    while (offset < buf.length && buf[offset] === 0xff) {
       offset += 1;
     }
     if (offset >= buf.length) break;
     const marker = buf[offset];
     offset += 1;
 
-    if (marker === 0xD8 || marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
       continue;
     }
-    if (marker === 0xD9 || marker === 0xDA) {
+    if (marker === 0xd9 || marker === 0xda) {
       break;
     }
     if (offset + 2 > buf.length) break;
     const segLen = readU16BE(buf, offset);
     if (segLen < 2) break;
 
-    if (marker >= 0xC0 && marker <= 0xCF && marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC) {
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
       if (offset + 7 <= buf.length) {
         const height = readU16BE(buf, offset + 3);
         const width = readU16BE(buf, offset + 5);
@@ -421,21 +421,21 @@ const readRasterDimensions = (
       // 'VP8 '
       if (
         chunkByte3 === 0x20 &&
-        sample[23] === 0x9D &&
+        sample[23] === 0x9d &&
         sample[24] === 0x01 &&
-        sample[25] === 0x2A
+        sample[25] === 0x2a
       ) {
         return {
-          height: readU16LE(sample, 28) & 0x3FFF,
-          width: readU16LE(sample, 26) & 0x3FFF,
+          height: readU16LE(sample, 28) & 0x3fff,
+          width: readU16LE(sample, 26) & 0x3fff,
         };
       }
       // 'VP8L'
-      if (chunkByte3 === 0x4C && sample[20] === 0x2F) {
+      if (chunkByte3 === 0x4c && sample[20] === 0x2f) {
         const bits = readU32LE(sample, 21);
         return {
-          height: ((bits >>> 14) & 0x3FFF) + 1,
-          width: (bits & 0x3FFF) + 1,
+          height: ((bits >>> 14) & 0x3fff) + 1,
+          width: (bits & 0x3fff) + 1,
         };
       }
       // 'VP8X'

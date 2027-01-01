@@ -21,10 +21,8 @@ import {
   updateToolCallRepeatGuard,
   UsageCounter,
 } from '@lobechat/agent-runtime';
-import { LobeActivatorIdentifier } from '@lobechat/builtin-tool-activator';
 import { ArckepLayoutIdentifier } from '@lobechat/builtin-tool-arckep-layout';
 import { LocalSystemManifest } from '@lobechat/builtin-tool-local-system';
-import { SkillsIdentifier } from '@lobechat/builtin-tool-skills';
 import { TopicReferenceIdentifier } from '@lobechat/builtin-tool-topic-reference';
 import { PROJECT_WORKSPACE_TOOL, TEXT_FILE_TOOL } from '@lobechat/builtin-tools';
 import { LOADING_FLAT } from '@lobechat/const';
@@ -147,6 +145,7 @@ import { REFUSAL_FINISH_REASON, refusedTurnRows, withoutRefusedTurns } from './r
 import { fitRejectedPrompt } from './rejectedPrompt';
 import { resolveServerModelParams } from './serverModelParams';
 import { keepInMemoryUserMessages } from './stableUserMessages';
+import { buildToolDiscoveryConfig } from './toolDiscovery';
 import { type IStreamEventManager } from './types';
 
 const log = debug('lobe-server:agent-runtime:streaming-executors');
@@ -328,13 +327,13 @@ const isSurrogatePairAt = (text: string, index: number): boolean => {
   if (index < 0 || index + 1 >= text.length) return false;
   const high = text.charCodeAt(index);
   const low = text.charCodeAt(index + 1);
-  return high >= 0xD800 && high <= 0xDBFF && low >= 0xDC00 && low <= 0xDFFF;
+  return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff;
 };
 
 const adjustSliceEndForSurrogatePair = (text: string, start: number, end: number): number => {
   if (end <= start + 1 || end >= text.length) return end;
   const lastCodeUnit = text.charCodeAt(end - 1);
-  if (lastCodeUnit >= 0xD800 && lastCodeUnit <= 0xDBFF) {
+  if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
     return end - 1;
   }
   return end;
@@ -801,40 +800,6 @@ const executeToolWithRetry = async (
   }
 
   throw new Error('Tool execution retry loop exited unexpectedly');
-};
-
-/**
- * arckep (19.10.2026): манифест есть в карте операции, но в <available_tools> не показывается — модель
- * получает эти инструменты от `activateSkill`, а не выбирает сама. Сейчас так скрыты инструменты навыков
- * и проверка/запись HTML-артефактов (`arckep-layout`).
- */
-const HIDDEN_FROM_DISCOVERY = new Set<string>([ArckepLayoutIdentifier, SkillsIdentifier]);
-
-export const buildToolDiscoveryConfig = (
-  operationToolSet: OperationToolSet,
-  enabledToolIds: string[],
-) => {
-  const enabledToolSet = new Set(enabledToolIds);
-  const disabledToolSet = new Set(operationToolSet.disabledToolIds ?? []);
-
-  if (!enabledToolSet.has(LobeActivatorIdentifier)) return undefined;
-
-  const availableTools = Object.entries(operationToolSet.manifestMap)
-    .filter(
-      ([identifier]) =>
-        !enabledToolSet.has(identifier) &&
-        !disabledToolSet.has(identifier) &&
-        !HIDDEN_FROM_DISCOVERY.has(identifier),
-    )
-    .map(([identifier, manifest]) => ({
-      description: manifest.meta?.description || '',
-      identifier,
-      name: manifest.meta?.title || identifier,
-    }));
-
-  if (availableTools.length === 0) return undefined;
-
-  return { availableTools };
 };
 
 interface AdditionalToolPlan {
@@ -2793,7 +2758,10 @@ export const createRuntimeExecutors = (
                   wireNameById.set(u.toolCall.id, safeWireName);
                   const errorMessage = buildUnresolvedToolErrorMessage(
                     u,
-                    toolDiscoveryConfig,
+                    buildToolDiscoveryConfig(
+                      { ...operationToolSet, offeredToolIds: undefined },
+                      operationStartActiveIds,
+                    ),
                     operationToolSet.manifestMap,
                     resolved.manifestMap,
                   );

@@ -12,6 +12,34 @@ const toDate = (value: unknown): Date | undefined => {
   return Number.isFinite(date.getTime()) ? date : undefined;
 };
 
+const readIds = (value: unknown): string[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((id): id is string => typeof id === 'string' && id.length > 0);
+};
+
+/** Message metadata can be written by any API client: a wrong shape must not break the conversation. */
+export const readPromptTurn = (metadata: unknown): MessagePromptTurn | undefined => {
+  const turn = (metadata as { promptTurn?: unknown } | null | undefined)?.promptTurn;
+  if (!turn || typeof turn !== 'object' || Array.isArray(turn)) return undefined;
+
+  const { configured, head, notes, offered, offeredLater, tools } = turn as Record<string, unknown>;
+  return {
+    configured: readIds(configured),
+    head: readIds(head),
+    notes:
+      notes && typeof notes === 'object' && !Array.isArray(notes)
+        ? Object.fromEntries(
+            Object.entries(notes).filter(
+              (entry): entry is [string, string] => typeof entry[1] === 'string' && !!entry[1],
+            ),
+          )
+        : undefined,
+    offered: readIds(offered),
+    offeredLater: readIds(offeredLater),
+    tools: readIds(tools),
+  };
+};
+
 /**
  * arckep: the date shown in the system message is the date of the first user message in the request. Today's
  * date there would change at midnight and re-bill the whole conversation.
@@ -65,11 +93,12 @@ export class PromptTurnProcessor extends BaseProcessor {
       const date = toDate(message.createdAt);
       if (date) {
         const current = day.format(date);
-        if (previousDay && previousDay !== current) blocks.push(`Today's date: ${current}`);
+        if (previousDay && previousDay !== current)
+          blocks.push(`Today's date: ${current}. It replaces the dates above.`);
         previousDay = current;
       }
 
-      const turn = message.metadata?.promptTurn as MessagePromptTurn | undefined;
+      const turn = readPromptTurn(message.metadata);
       for (const id of turn?.tools ?? []) {
         if (toolInstructions[id]) blocks.push(toolInstructions[id]);
       }
@@ -87,7 +116,10 @@ export class PromptTurnProcessor extends BaseProcessor {
   }
 }
 
-export const appendToUserMessage = <T extends { content?: unknown }>(message: T, text: string): T =>
+export const appendToUserMessage = <T extends { content?: unknown }>(
+  message: T,
+  text: string,
+): T =>
   Array.isArray(message.content)
     ? { ...message, content: [...message.content, { text, type: 'text' }] }
     : { ...message, content: [message.content, text].filter(Boolean).join('\n\n') };

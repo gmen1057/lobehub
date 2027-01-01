@@ -178,6 +178,8 @@ export interface OperationToolSet {
   disabledToolIds?: string[];
   enabledToolIds: string[];
   manifestMap: Record<string, LobeToolManifest>;
+  /** arckep: the list for activation as the conversation start shows it; without it, everything available now. */
+  offeredToolIds?: string[];
   sourceMap: Record<string, ToolSource>;
   tools: UniformTool[];
 }

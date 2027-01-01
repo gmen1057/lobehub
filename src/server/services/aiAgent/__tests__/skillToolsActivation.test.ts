@@ -3,7 +3,7 @@ import { SkillsIdentifier } from '@lobechat/builtin-tool-skills';
 import { buildStepToolDelta, type LobeToolManifest, ToolResolver } from '@lobechat/context-engine';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { buildToolDiscoveryConfig } from '@/server/modules/AgentRuntime/RuntimeExecutors';
+import { buildToolDiscoveryConfig } from '@/server/modules/AgentRuntime/toolDiscovery';
 import { createServerAgentToolsEngine } from '@/server/modules/Mecha';
 import { seedActivatedStepToolsFromHistory } from '@/server/services/agentRuntime/activatedToolsFromHistory';
 import { hasServerRuntime } from '@/server/services/toolExecution/serverRuntimes';

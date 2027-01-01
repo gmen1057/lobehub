@@ -162,6 +162,10 @@ export interface MessagePromptTurn {
   head?: string[];
   /** Instructions first sent with this message, by purpose. */
   notes?: Record<string, string>;
+  /** Tool ids listed for activation in the request start, in order. Set together with `head`. */
+  offered?: string[];
+  /** Tools that became available for activation at this message. */
+  offeredLater?: string[];
   /** Tools first needed at this message. */
   tools?: string[];
 }

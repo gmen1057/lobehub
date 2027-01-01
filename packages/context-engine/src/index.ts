@@ -40,6 +40,7 @@ export {
   MIN_ARTIFACT_BODY_TO_COMPACT,
   PlaceholderMessageFilter,
   PlaceholderVariablesProcessor,
+  readPromptTurn,
   RECENT_UNCOMPACTED_USER_TURNS,
   renderPlaceholderTemplate,
   TOOL_RESULT_IMAGES_LIMIT,

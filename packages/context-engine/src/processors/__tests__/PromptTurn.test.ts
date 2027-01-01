@@ -25,9 +25,12 @@ describe('PromptTurnProcessor', () => {
   it('replays notes and instructions of late tools next to their message', async () => {
     const turn = { notes: { savedCode: 'Saved code.' }, tools: ['layout', 'removed'] };
     expect(
-      await run([user('a', undefined, turn), user([{ text: 'b', type: 'text' }], undefined, turn)], {
-        toolInstructions: { layout: 'Layout rules.' },
-      }),
+      await run(
+        [user('a', undefined, turn), user([{ text: 'b', type: 'text' }], undefined, turn)],
+        {
+          toolInstructions: { layout: 'Layout rules.' },
+        },
+      ),
     ).toEqual([
       'a\n\n<system_context>\nLayout rules.\n\nSaved code.\n</system_context>',
       [
@@ -60,7 +63,11 @@ describe('PromptTurnProcessor', () => {
   });
 
   it('takes the start from the first message of the person', () => {
-    const messages = [{ role: 'system' }, user('a', '2026-12-25T10:00:00Z'), user('b', '2027-01-01')];
+    const messages = [
+      { role: 'system' },
+      user('a', '2026-12-25T10:00:00Z'),
+      user('b', '2027-01-01'),
+    ];
     expect(conversationStartDate(messages)).toEqual(new Date('2026-12-25T10:00:00Z'));
   });
 });
