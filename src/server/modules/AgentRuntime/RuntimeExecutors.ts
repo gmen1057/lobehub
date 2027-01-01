@@ -21,6 +21,7 @@ import {
   updateToolCallRepeatGuard,
   UsageCounter,
 } from '@lobechat/agent-runtime';
+import { LobeActivatorIdentifier } from '@lobechat/builtin-tool-activator';
 import { ArckepLayoutIdentifier } from '@lobechat/builtin-tool-arckep-layout';
 import { LocalSystemManifest } from '@lobechat/builtin-tool-local-system';
 import { TopicReferenceIdentifier } from '@lobechat/builtin-tool-topic-reference';
@@ -2758,10 +2759,11 @@ export const createRuntimeExecutors = (
                   wireNameById.set(u.toolCall.id, safeWireName);
                   const errorMessage = buildUnresolvedToolErrorMessage(
                     u,
-                    buildToolDiscoveryConfig(
-                      { ...operationToolSet, offeredToolIds: undefined },
-                      operationStartActiveIds,
-                    ),
+                    buildToolDiscoveryConfig({ ...operationToolSet, offeredToolIds: undefined }, [
+                      ...operationStartActiveIds,
+                      // активатор мог появиться позже начала темы (из ручного режима в обычный)
+                      ...resolved.enabledToolIds.filter((id) => id === LobeActivatorIdentifier),
+                    ]),
                     operationToolSet.manifestMap,
                     resolved.manifestMap,
                   );

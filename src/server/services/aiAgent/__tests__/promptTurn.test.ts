@@ -128,4 +128,9 @@ it('a resumed turn adds to what its message already has', () => {
       { notes: { link: 'x' }, tools: ['b', 'c'] },
     ),
   ).toEqual({ head: ['a'], notes: { code: 'one', link: 'x' }, tools: ['b', 'c'] });
+  // Второе продолжение на том же сообщении не стирает названное первым.
+  const first = { head: ['a'], notes: { offeredTools: 'x' }, offeredLater: ['x'] };
+  expect(
+    mergePromptTurn(first, { notes: { offeredTools: 'y' }, offeredLater: ['y'] }),
+  ).toMatchObject({ notes: { offeredTools: 'x\n\ny' }, offeredLater: ['x', 'y'] });
 });

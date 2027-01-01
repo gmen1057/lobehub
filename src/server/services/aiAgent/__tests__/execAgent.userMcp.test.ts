@@ -377,6 +377,17 @@ describe('AiAgentService.execAgent — arckep: свои подключения u
       expect(third.notes?.offeredTools).toBeUndefined();
     });
 
+    it('при ограничении истории ничего не закрепляется: сообщение с началом может выпасть', async () => {
+      const limited = { ...agentConfig([]), chatConfig: { enableHistoryCount: true } };
+      await turn({}, limited);
+      const files = { studioTextFilesEnabled: true, studioWebChat: true };
+      const second = await turn({ ...files, additionalPluginIds: [UMCP] }, limited);
+
+      expect(second.late).toEqual([]);
+      expect(second.toolIds).toContain(UMCP);
+      expect(second.list!.map((tool) => tool.identifier)).toContain('arckep-text-file');
+    });
+
     it('ручной режим убирает активатор, хотя тема началась с ним', async () => {
       expect((await turn()).toolIds).toContain('lobe-activator');
       const manual = await turn(

@@ -51,7 +51,7 @@ const getCurrentDateContent = () => {
   const year = today.toLocaleString('en-US', { timeZone: tz, year: 'numeric' });
   const month = today.toLocaleString('en-US', { month: '2-digit', timeZone: tz });
   const day = today.toLocaleString('en-US', { day: '2-digit', timeZone: tz });
-  return `Current date: ${year}-${month}-${day} (${tz})`;
+  return `Current date: ${year}-${month}-${day} (${tz}). A later message names the new date when it changes.`;
 };
 
 describe('contextEngineering', () => {

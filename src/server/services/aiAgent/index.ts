@@ -1208,6 +1208,10 @@ export class AiAgentService {
       return historyMessagesPromise;
     };
 
+    // arckep: при ограничении истории начало запроса сдвигается на каждом ходе, закреплять в нём нечего.
+    const loadTurnHistory = async (): Promise<any[]> =>
+      agentConfig.chatConfig?.enableHistoryCount ? [] : loadHistoryMessages();
+
     // 5. Tool discovery — short-circuit when disableTools is set
     let tools: any[] | undefined;
     let toolsResult: {
@@ -1866,7 +1870,7 @@ export class AiAgentService {
           ? onlineDevices[0].deviceId
           : undefined;
 
-      const turnHistory = await loadHistoryMessages();
+      const turnHistory = await loadTurnHistory();
       // Отправленное теме раньше проходит те же проверки, что и включённое сейчас (память, устройство и прочее).
       const sentToolIds = rememberedToolIds(turnHistory);
       const toolsEngine = createServerAgentToolsEngine(toolsContext, {
@@ -2446,7 +2450,9 @@ export class AiAgentService {
         ? dynamicSystemAppendParts.filter(Boolean).join('\n\n')
         : undefined;
 
-    const notes = continuationReceipt ? turnNotes : planTurnNotes(historyMessages, turnNotes);
+    const notes = continuationReceipt
+      ? turnNotes
+      : planTurnNotes(await loadTurnHistory(), turnNotes);
     const promptTurn: MessagePromptTurn | undefined =
       (turnTools && Object.keys(turnTools).length > 0) || (notes && Object.keys(notes).length > 0)
         ? { ...turnTools, ...(notes ? { notes } : {}) }

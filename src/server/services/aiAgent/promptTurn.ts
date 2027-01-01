@@ -27,10 +27,13 @@ interface HistoryMessage {
 
 const toolsOf = (turn: MessagePromptTurn) => [...(turn.head ?? []), ...(turn.tools ?? [])];
 
-const turnsOf = (
-  history: ReadonlyArray<HistoryMessage>,
-): { id?: string; turn: MessagePromptTurn }[] =>
-  history.flatMap((message) => {
+interface SentTurn {
+  id?: string;
+  turn: MessagePromptTurn;
+}
+
+const turnsOf = (history: ReadonlyArray<HistoryMessage>): SentTurn[] =>
+  history.flatMap((message): SentTurn[] => {
     if (message?.role === 'compressedGroup') {
       // Сжатые сообщения из запроса ушли вместе со своими местами, но выбранное в них теме ещё нужно.
       const turns = turnsOf(message.compressedMessages ?? []).map(({ turn }) => turn);
@@ -148,6 +151,10 @@ export const mergePromptTurn = (
     ...new Set([...(saved?.offeredLater ?? []), ...(added.offeredLater ?? [])]),
   ];
   const notes = { ...saved?.notes, ...added.notes };
+  // Каждый список называет только новое, поэтому прежний остаётся на месте.
+  if (saved?.notes?.offeredTools && added.notes?.offeredTools) {
+    notes.offeredTools = `${saved.notes.offeredTools}\n\n${added.notes.offeredTools}`;
+  }
   return {
     ...saved,
     ...(added.head ? { head: added.head, offered: added.offered } : {}),
