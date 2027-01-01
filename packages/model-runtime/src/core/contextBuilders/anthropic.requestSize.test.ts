@@ -30,9 +30,10 @@ describe('direct Anthropic history before media loading', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it.each([
-    [106, 1, 6],
-    [9, 0, 5],
-    [11, 6, 3],
+    [106, 1, 10],
+    [12, 0, 12],
+    [14, 0, 6],
+    [13, 6, 5],
   ])(
     'budgets %i historical and %i current images, retaining %i historical',
     async (old, current, kept) => {
@@ -77,7 +78,8 @@ describe('direct Anthropic history before media loading', () => {
       [
         {
           role: 'user',
-          content: [{ ...image(0), cache_control: cache }, ...[10, 11, 12, 1, 2, 3, 4].map(image)],
+          content: [{ ...image(0), cache_control: cache }, ...[10, 11, 12, 13, 14, 15, 16, 17, 1, 2, 3, 4].map(image),
+          ],
         },
         { role: 'assistant', content: 'ok' },
         { role: 'user', content: [image(0)] },
@@ -90,8 +92,8 @@ describe('direct Anthropic history before media loading', () => {
       ] as OpenAIChatMessage[],
       { cacheTTL: '1h', directAnthropic: true, enabledContextCaching: true },
     );
-    expect(new Set(fetchImage.mock.calls.map(([url]) => url)).size).toBe(10);
-    expect(fetchImage).toHaveBeenCalledTimes(10);
+    expect(new Set(fetchImage.mock.calls.map(([url]) => url)).size).toBe(11);
+    expect(fetchImage).toHaveBeenCalledTimes(11);
     expect((result[0].content as Anthropic.ContentBlockParam[])[0]).toEqual({
       cache_control: cache,
       text: placeholder,
@@ -122,7 +124,13 @@ describe('direct Anthropic history before media loading', () => {
     const inline = { image_url: { url: 'data:image/jpeg;base64,YWJj' }, type: 'image_url' };
     const result = await buildAnthropicMessages(
       [
-        { role: 'user', content: [native, url, native, url, inline, image(1), image(2), image(3)] },
+        {
+          role: 'user',
+          content: [
+            native, url, native, url, native, url, native, url,
+            native, inline, image(1), image(2), image(3),
+          ],
+        },
         { role: 'assistant', content: 'ok' },
         { role: 'user', content: [native, url, pdf, inline, image(4), image(5)] },
         { role: 'assistant', content: [{ type: 'tool_use', id: 'id', input: {}, name: 'tool' }] },
@@ -137,8 +145,8 @@ describe('direct Anthropic history before media loading', () => {
     );
     expect(fetchImage).toHaveBeenCalledTimes(5);
     expect(result[0].content).toMatchObject([
-      ...Array.from({ length: 4 }).fill({ text: placeholder }),
-      ...Array.from({ length: 4 }).fill({ type: 'image' }),
+      ...Array.from({ length: 8 }).fill({ text: placeholder }),
+      ...Array.from({ length: 5 }).fill({ type: 'image' }),
     ]);
     expect(result[2].content).toMatchObject([
       native,

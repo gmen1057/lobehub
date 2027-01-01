@@ -58,6 +58,8 @@ export interface KnowledgeConfig {
 export interface ToolsConfig {
   /** Tool identifiers disabled in the current runtime scope (filtered from historical messages) */
   disabledToolIdentifiers?: string[];
+  /** Instructions of tools added after the conversation started; they stay next to the message that needed them */
+  lateToolInstructions?: Record<string, string>;
   /** Tool manifests with systemRole and API definitions */
   manifests?: LobeToolManifest[];
   /** Enabled tool IDs (kept for compatibility) */

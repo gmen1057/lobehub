@@ -212,6 +212,8 @@ export interface ToolResolveDiagnostics {
  */
 export interface ActivatedStepTool {
   activatedAtStep: number;
+  /** Added by this user message (`metadata.promptTurn.tools`), not by an activation call. */
+  afterUserMessageId?: string;
   id: string;
   manifest?: LobeToolManifest;
   /** Restored from topic history at operation start (not activated in this operation). */

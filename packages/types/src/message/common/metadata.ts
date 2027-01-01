@@ -151,6 +151,21 @@ export interface ModelPerformance {
   ttft?: number;
 }
 
+/**
+ * arckep: what this user message added to the model request. Later turns replay it at the same place, so the
+ * request start the provider has cached never changes.
+ */
+export interface MessagePromptTurn {
+  /** Which of these tools came from the assistant settings: taken out of them, a tool leaves the request. */
+  configured?: string[];
+  /** Tool ids of the top-level `tools[]`, in request order. Set by the message that started the prefix. */
+  head?: string[];
+  /** Instructions first sent with this message, by purpose. */
+  notes?: Record<string, string>;
+  /** Tools first needed at this message. */
+  tools?: string[];
+}
+
 export interface MessageMetadata extends ModelUsage, ModelPerformance {
   activeBranchIndex?: number;
   activeColumn?: boolean;
@@ -193,6 +208,8 @@ export interface MessageMetadata extends ModelUsage, ModelPerformance {
    * Flag indicating if message is pinned (excluded from compression)
    */
   pinned?: boolean;
+  /** arckep: see MessagePromptTurn */
+  promptTurn?: MessagePromptTurn;
   /**
    * Emoji reactions on this message
    */

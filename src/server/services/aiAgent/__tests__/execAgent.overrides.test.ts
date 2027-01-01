@@ -206,9 +206,11 @@ describe('AiAgentService.execAgent — arckep: настройки одного �
     });
 
     expect(mockHasCodeArtifacts).toHaveBeenCalledWith(expect.anything(), userId, 'topic-1');
-    const { agentConfig: config } = mockCreateOperation.mock.calls[0][0];
-    expect(config.systemRole).toContain('mode="code_artifacts"');
-    expect(config.systemRole).toContain('fileId');
+    const { agentConfig: config, initialMessages } = mockCreateOperation.mock.calls[0][0];
+    const { savedCode } = initialMessages.at(-1).metadata.promptTurn.notes;
+    expect(savedCode).toContain('mode="code_artifacts"');
+    expect(savedCode).toContain('fileId');
+    expect(config.systemRole).not.toContain('code_artifacts');
     expect(config.systemRole).toContain('Keep the filename');
     expect(config.systemRole).toContain('/chat/code-artifact/');
     const engine = vi.mocked(createServerAgentToolsEngine).mock.results[0].value;

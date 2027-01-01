@@ -38,7 +38,7 @@ import {
 } from '@lobechat/builtin-tools';
 import { LOADING_FLAT } from '@lobechat/const';
 import type { LobeToolManifest, ToolSource } from '@lobechat/context-engine';
-import { SkillEngine } from '@lobechat/context-engine';
+import { generateToolsFromManifest, SkillEngine } from '@lobechat/context-engine';
 import type { LobeChatDatabase } from '@lobechat/database';
 import { resolveTopicCacheTtlMs } from '@lobechat/model-runtime';
 import { FILE_PREVIEW_CHARS, type LayoutInfo } from '@lobechat/prompts';
@@ -51,6 +51,7 @@ import type {
   ExecSubAgentTaskParams,
   ExecSubAgentTaskResult,
   MessageAttachmentRef,
+  MessagePromptTurn,
   SecurityBlacklistConfig,
   UserInterventionConfig,
 } from '@lobechat/types';
@@ -149,6 +150,7 @@ import {
   type PdfPrepPage,
   type PdfPrepRecord,
 } from './pdfPrepare';
+import { type LateTool, mergePromptTurn, planTurnNotes, planTurnTools } from './promptTurn';
 import { getDeferredToolIds } from './toolDeferral';
 import { assertTopicAccess } from './topicAccess';
 import { loadUserContextSettings, loadUserMemory } from './userContext';
@@ -1206,6 +1208,10 @@ export class AiAgentService {
       tools: undefined,
       enabledManifests: undefined,
     };
+    let lateTools: LateTool[] = [];
+    let turnTools: MessagePromptTurn | undefined;
+    /** Подсказки этого хода. В системное сообщение им нельзя: оно стоит в начале запроса (promptTurn.ts). */
+    const turnNotes: Record<string, string> = {};
     let disabledToolIds: string[] = [];
     const toolManifestMap: Record<string, any> = {};
     const toolSourceMap: Record<string, ToolSource> = {};
@@ -1684,13 +1690,7 @@ export class AiAgentService {
           log('execAgent: link connectors activated: %O', linkConnectors.activate);
         }
         if (linkConnectors.setupHints.length > 0) {
-          if (useDynamicSystemAppend) {
-            dynamicSystemAppendParts.push(...linkConnectors.setupHints);
-          } else {
-            agentConfig.systemRole = [agentConfig.systemRole, ...linkConnectors.setupHints]
-              .filter(Boolean)
-              .join('\n\n');
-          }
+          turnNotes.linkSetup = linkConnectors.setupHints.join('\n\n');
           log('execAgent: link connector setup hint added (%d)', linkConnectors.setupHints.length);
         }
       }
@@ -1813,28 +1813,16 @@ export class AiAgentService {
         (await loadHistoryMessages()).some((message) => message.role === 'compressedGroup');
       if (hasSavedCode || hasCompressedHistory) {
         pickedPluginIds.push(TopicReferenceIdentifier);
-        const codeSourceRules = hasSavedCode
+        turnNotes.savedCode = hasSavedCode
           ? `Saved code versions are available for this topic. When continuing or editing earlier code, call getTopicContext with topicId=${JSON.stringify(topicId)} and mode="code_artifacts". Select the requested version from the list, then read its source using its fileId and follow nextOffset until you have the needed code. Use the exact source when editing. If the desired code has no saved version, look it up in the original archive.`
           : `When asked to continue or edit code from compressed history, retrieve the exact original with getTopicContext and topicId=${JSON.stringify(topicId)}, mode="archive" before writing changes.`;
-        if (useDynamicSystemAppend) {
-          dynamicSystemAppendParts.push(codeSourceRules);
-        } else {
-          agentConfig.systemRole = [agentConfig.systemRole, codeSourceRules]
-            .filter(Boolean)
-            .join('\n\n');
-        }
       }
       if (hasSavedCode && enableTextFile && !continuationReceipt) {
         try {
           const store = new TextFileStore(this.db, this.userId, topicId);
           const sources = await store.listEditedSources();
           if (sources.length > 0) {
-            const rule = editedSourcesRule(topicId, sources);
-            if (useDynamicSystemAppend) {
-              dynamicSystemAppendParts.push(rule);
-            } else {
-              agentConfig.systemRole = [agentConfig.systemRole, rule].filter(Boolean).join('\n\n');
-            }
+            turnNotes.editedSources = editedSourcesRule(topicId, sources);
           }
         } catch (error) {
           log('execAgent: could not list edited source files: %O', error);
@@ -2078,13 +2066,49 @@ export class AiAgentService {
           : eagerToolIds,
       });
 
+      // arckep: начало запроса задаёт первое сообщение темы, остальное дописывается к своему (promptTurn.ts).
+      // Список «только что выбранного» ниже (пометка темы с чужим инструментом) берёт и то, и другое.
+      const neededToolIds = toolsResult.enabledToolIds;
+      if (!continuationReceipt && isModelSupportToolUse(model, provider)) {
+        const plan = planTurnTools({
+          configuredToolIds: agentConfig.plugins ?? [],
+          enabledToolIds: neededToolIds,
+          history: await loadHistoryMessages(),
+          isAvailable: (id) =>
+            !hiddenToolIds.includes(id) &&
+            !(id === 'lobe-user-memory' && !globalMemoryEnabled) &&
+            // платный поиск человек выключает переключателем: остаётся, только если предлагается и сейчас
+            !(id === ARCKEP_WEB_SEARCH_CONNECTOR && !lazyToolIds.includes(id)) &&
+            !!toolsEngine.getPluginManifest?.(id),
+        });
+        if (plan.late.length > 0 || plan.head.join() !== neededToolIds.join()) {
+          // Описания нужны всем: подключённое самой моделью восстановится из истории по карте манифестов.
+          const enabled = new Map(toolsResult.enabledManifests?.map((m) => [m.identifier, m]));
+          const manifestsOf = (ids: string[]) =>
+            ids.flatMap((id) => enabled.get(id) ?? toolsEngine.getPluginManifest?.(id) ?? []);
+          const head = manifestsOf(plan.head);
+          toolsResult = {
+            enabledManifests: [
+              ...new Set([
+                ...enabled.values(),
+                ...head,
+                ...manifestsOf(plan.late.map((tool) => tool.id)),
+              ]),
+            ],
+            enabledToolIds: head.map((m) => m.identifier),
+            tools: head.flatMap((m) => generateToolsFromManifest(m)),
+          };
+        }
+        lateTools = plan.late;
+        turnTools = plan.record;
+      }
       tools = toolsResult.tools;
 
       log('execAgent: enabled tool ids: %O (lazy: %O)', toolsResult.enabledToolIds, lazyToolIds);
 
       // arckep (19.10.2026, этап 3, п. 3.Д): свой инструмент человека (`umcp-*`), включённый сразу (выбран на
       // сообщение), несёт чужие описания в первый же шаг — тема помечается до ответа модели.
-      await markTopicIfUserMcp(this.db, this.userId, topicId, toolsResult.enabledToolIds);
+      await markTopicIfUserMcp(this.db, this.userId, topicId, neededToolIds);
 
       const enabledManifests = toolsResult.enabledManifests ?? [];
       enabledManifests.forEach((manifest) => {
@@ -2368,6 +2392,12 @@ export class AiAgentService {
         ? dynamicSystemAppendParts.filter(Boolean).join('\n\n')
         : undefined;
 
+    const notes = continuationReceipt ? turnNotes : planTurnNotes(historyMessages, turnNotes);
+    const promptTurn: MessagePromptTurn | undefined =
+      turnTools || (notes && Object.keys(notes).length > 0)
+        ? { ...turnTools, ...(notes ? { notes } : {}) }
+        : undefined;
+
     const userMessageRecord = resume
       ? undefined
       : await this.messageModel.create({
@@ -2378,8 +2408,10 @@ export class AiAgentService {
             attachmentRefs.length > 0 ||
             deepseekDocumentIds?.length ||
             studioCharacters?.length ||
+            promptTurn ||
             workspaceDelta
               ? {
+                  ...(promptTurn ? { promptTurn } : {}),
                   ...(studioCharacters?.length ? { studioCharacters } : {}),
                   ...(attachmentRefs.length > 0 ? { attachments: attachmentRefs } : {}),
                   ...(officeFileIds.length ? { officeFileIds } : {}),
@@ -2402,6 +2434,21 @@ export class AiAgentService {
     if (userMessageRecord) {
       log('execAgent: created user message %s', userMessageRecord.id);
     }
+
+    // Продолжение хода своего сообщения не создаёт: добавленное принадлежит последнему сообщению человека.
+    const resumedMessage = resume
+      ? historyMessages.findLast((message) => message.role === 'user')
+      : undefined;
+    if (resumedMessage && promptTurn) {
+      const merged = mergePromptTurn(resumedMessage.metadata?.promptTurn, promptTurn);
+      resumedMessage.metadata = { ...resumedMessage.metadata, promptTurn: merged };
+      try {
+        await this.messageModel.updateMetadata(resumedMessage.id, { promptTurn: merged });
+      } catch (error) {
+        log('execAgent: could not save prompt turn of %s: %O', resumedMessage.id, error);
+      }
+    }
+    const turnMessageId = userMessageRecord?.id ?? resumedMessage?.id;
 
     // 14. Create assistant message placeholder in database
     // Include threadId if provided (for SubAgent task execution in isolated Thread)
@@ -2430,9 +2477,11 @@ export class AiAgentService {
         pdfLayouts.length > 0 ||
         deepseekDocumentIds?.length ||
         studioCharacters?.length ||
+        promptTurn ||
         workspaceDelta ||
         (fileIds && fileIds.length > 1)
           ? {
+              ...(promptTurn ? { promptTurn } : {}),
               ...(studioCharacters?.length ? { studioCharacters } : {}),
               ...(deepseekDocumentIds?.length
                 ? {
@@ -2713,6 +2762,9 @@ export class AiAgentService {
           sourceMap: toolSourceMap,
           tools,
         },
+        lateTools: lateTools.flatMap(({ id, messageId = turnMessageId }) =>
+          messageId ? [{ id, messageId }] : [],
+        ),
         operationSkillSet,
         userId: this.userId,
         userInterventionConfig,

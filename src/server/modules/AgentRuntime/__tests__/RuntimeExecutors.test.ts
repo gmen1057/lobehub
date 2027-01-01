@@ -74,6 +74,7 @@ vi.mock('@lobechat/model-runtime', async () => ({
   supportsAnthropicInlineTools: (
     await import('../../../../../packages/model-runtime/src/core/anthropicCompatibleFactory/inlineTools')
   ).supportsAnthropicInlineTools,
+  supportsOpenAIAdditionalTools: (model: string) => model.startsWith('gpt-6'),
 }));
 
 // model-bank is a TypeScript source file that cannot be dynamically imported in vitest
@@ -1860,7 +1861,7 @@ describe('RuntimeExecutors', () => {
         }).call_llm!(
           {
             payload: {
-              messages: [{ content: 'Теперь собаку', role: 'user' }],
+              messages: overrides?.messages ?? [{ content: 'Теперь собаку', role: 'user' }],
               model: 'gpt-4',
               provider: 'openai',
               ...payloadOverrides,
@@ -2163,9 +2164,12 @@ describe('RuntimeExecutors', () => {
               tools: [
                 {
                   apiName: 'activateTools',
+                  arguments: '{}',
                   id: 'call_activate_group',
                   identifier: 'lobe-activator',
+                  type: 'builtin',
                   result: {
+                    content: 'Activated tools',
                     state: {
                       activatedTools: [{ identifier: 'mcp-arckep-studio-images', name: 'Images' }],
                     },
@@ -2230,11 +2234,22 @@ describe('RuntimeExecutors', () => {
           role: 'tool',
           tool_call_id: 'call_activate_1',
         };
+        const activationCall = {
+          content: '',
+          role: 'assistant',
+          tools: [
+            { apiName: 'activateTools', arguments: '{}', id: 'call_activate_1', identifier: 'lobe-activator', type: 'builtin' },
+          ],
+        };
 
         await callLlm(
           {
             activatedStepTools: activatedAtFirstStep,
-            messages: [{ content: 'Нарисуй собаку', role: 'user' }, activationToolMessage] as any,
+            messages: [
+              { content: 'Нарисуй собаку', role: 'user' },
+              activationCall,
+              activationToolMessage,
+            ] as any,
             metadata: {
               agentId: 'agent-123',
               cacheTTLEstimatedInputTokens: 45_000,
@@ -2294,6 +2309,13 @@ describe('RuntimeExecutors', () => {
           role: 'tool',
           tool_call_id: 'toolu_activate_1',
         };
+        const activationCall = {
+          content: '',
+          role: 'assistant',
+          tools: [
+            { apiName: 'activateTools', arguments: '{}', id: 'toolu_activate_1', identifier: 'lobe-activator', type: 'builtin' },
+          ],
+        };
         const state = {
           activatedStepTools: [
             {
@@ -2303,7 +2325,11 @@ describe('RuntimeExecutors', () => {
               source: 'discovery' as const,
             },
           ],
-          messages: [{ content: 'Нарисуй собаку', role: 'user' }, activationToolMessage] as any,
+          messages: [
+              { content: 'Нарисуй собаку', role: 'user' },
+              activationCall,
+              activationToolMessage,
+            ] as any,
           metadata: {
             agentId: 'agent-123',
             threadId: 'thread-123',

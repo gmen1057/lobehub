@@ -54,6 +54,7 @@ import {
   consumeStreamUntilDone,
   countAnthropicUserTurns,
   supportsAnthropicInlineTools,
+  supportsOpenAIAdditionalTools,
 } from '@lobechat/model-runtime';
 import {
   chainCompressContext,
@@ -327,13 +328,13 @@ const isSurrogatePairAt = (text: string, index: number): boolean => {
   if (index < 0 || index + 1 >= text.length) return false;
   const high = text.charCodeAt(index);
   const low = text.charCodeAt(index + 1);
-  return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff;
+  return high >= 0xD800 && high <= 0xDBFF && low >= 0xDC00 && low <= 0xDFFF;
 };
 
 const adjustSliceEndForSurrogatePair = (text: string, start: number, end: number): number => {
   if (end <= start + 1 || end >= text.length) return end;
   const lastCodeUnit = text.charCodeAt(end - 1);
-  if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
+  if (lastCodeUnit >= 0xD800 && lastCodeUnit <= 0xDBFF) {
     return end - 1;
   }
   return end;
@@ -1012,7 +1013,7 @@ const buildAdditionalToolGroups = (
   excludeIds: Set<string>,
 ): AdditionalToolPlan => {
   const anchors = collectToolActivationAnchors(messages);
-  const groups = new Map<string, AdditionalToolGroup['tools']>();
+  const groups = new Map<string, AdditionalToolGroup>();
   const unanchoredTools: AdditionalToolGroup['tools'] = [];
   const seen = new Set<string>();
 
@@ -1027,7 +1028,9 @@ const buildAdditionalToolGroups = (
 
     seen.add(tool.id);
 
-    const anchor = anchors.get(tool.id)?.toolCallId;
+    const { afterUserMessageId } = tool;
+    const afterToolCallId = afterUserMessageId ? undefined : anchors.get(tool.id)?.toolCallId;
+    const anchor = afterUserMessageId ?? afterToolCallId;
     if (!anchor) {
       // Legacy history has no activation anchor. Keep the schema in top-level
       // tools[] instead of appending a moving additional_tools item every turn.
@@ -1037,18 +1040,63 @@ const buildAdditionalToolGroups = (
 
     const existing = groups.get(anchor);
     if (existing) {
-      existing.push(...tools);
+      existing.tools.push(...tools);
     } else {
-      groups.set(anchor, [...tools]);
+      groups.set(anchor, {
+        ...(afterUserMessageId ? { afterUserMessageId } : { afterToolCallId }),
+        tools: [...tools],
+      });
     }
   }
 
+  return { groups: [...groups.values()], unanchoredTools };
+};
+
+/**
+ * Ties every group to a message that is really in the request. A group whose message was cut out of the context
+ * goes to the top-level tools: appended to the end instead, it would move and be paid for on every step.
+ */
+const anchorAdditionalTools = (
+  plan: AdditionalToolPlan,
+  operationStartTools: AdditionalToolGroup['tools'],
+  messages: any[],
+  sourceIds: (string | undefined)[],
+) => {
+  const userMessages = new Set(
+    sourceIds.filter((id, index) => !!id && messages[index]?.role === 'user'),
+  );
+  const toolResults = new Set(
+    messages.flatMap((message) => (message?.role === 'tool' ? [message.tool_call_id] : [])),
+  );
+  const isPlaced = (group: AdditionalToolGroup) =>
+    group.afterUserMessageId
+      ? userMessages.has(group.afterUserMessageId)
+      : toolResults.has(group.afterToolCallId);
+  const groups = plan.groups.filter(isPlaced);
+
+  const topLevelTools = [...operationStartTools];
+  const names = new Set(topLevelTools.map((tool) => tool.function.name));
+  for (const tool of [
+    ...plan.unanchoredTools,
+    ...plan.groups.filter((group) => !isPlaced(group)).flatMap((group) => group.tools),
+  ]) {
+    if (names.has(tool.function.name)) continue;
+    names.add(tool.function.name);
+    topLevelTools.push(tool);
+  }
+
+  const anchors = new Set(groups.map((group) => group.afterUserMessageId).filter(Boolean));
   return {
-    groups: [...groups.entries()].map(([afterToolCallId, tools]) => ({
-      afterToolCallId,
-      tools,
-    })),
-    unanchoredTools,
+    groups,
+    messages:
+      anchors.size > 0
+        ? messages.map((message, index) =>
+            message?.role === 'user' && anchors.has(sourceIds[index])
+              ? { ...message, toolAnchor: sourceIds[index] }
+              : message,
+          )
+        : messages,
+    topLevelTools,
   };
 };
 
@@ -1306,8 +1354,14 @@ export const createRuntimeExecutors = (
     // <available_tools>) only after a cold turn following their activation; until
     // then they stay in the same place as on the activation turn.
     const operationStartResolved = toolResolver.resolve(resolverOperationToolSet, stepDelta, []);
+    // A tool added by a user message keeps its instructions next to that message and is never promoted.
     const seededActivatedTools = (state.activatedStepTools ?? []).filter(
-      (tool) => tool.seededFromHistory === true,
+      (tool) => tool.seededFromHistory === true && !tool.afterUserMessageId,
+    );
+    const lateToolInstructions = Object.fromEntries(
+      (state.activatedStepTools ?? []).flatMap(({ afterUserMessageId, id, manifest }) =>
+        afterUserMessageId && manifest?.systemRole ? [[id, manifest.systemRole]] : [],
+      ),
     );
     const activationAnchors = collectToolActivationAnchors(state.messages);
     const lastCompressionIndex = findLastCompressionIndex(state.messages ?? []);
@@ -1349,7 +1403,8 @@ export const createRuntimeExecutors = (
     // Append-only tool activation: OpenAI Responses `additional_tools` items and Claude
     // `tool_addition` blocks keep top-level tools at the operation-start snapshot.
     const supportsAppendOnlyTools =
-      provider === 'openai' || (provider === 'anthropic' && supportsAnthropicInlineTools(model));
+      (provider === 'openai' && supportsOpenAIAdditionalTools(model ?? '')) ||
+      (provider === 'anthropic' && supportsAnthropicInlineTools(model));
     const additionalToolPlan: AdditionalToolPlan = supportsAppendOnlyTools
       ? buildAdditionalToolGroups(
           state.messages,
@@ -1358,15 +1413,6 @@ export const createRuntimeExecutors = (
           new Set(operationStartResolved.enabledToolIds),
         )
       : { groups: [], unanchoredTools: [] };
-    const operationStartTools = [...operationStartResolved.tools];
-    if (additionalToolPlan.groups.length > 0 && additionalToolPlan.unanchoredTools.length > 0) {
-      const seenToolNames = new Set(operationStartTools.map((tool) => tool.function.name));
-      for (const tool of additionalToolPlan.unanchoredTools) {
-        if (seenToolNames.has(tool.function.name)) continue;
-        seenToolNames.add(tool.function.name);
-        operationStartTools.push(tool);
-      }
-    }
 
     if (stepDelta.activatedTools.length > 0) {
       log(
@@ -1641,6 +1687,7 @@ export const createRuntimeExecutors = (
           toolDiscoveryConfig,
           toolsConfig: {
             ...(disabledToolIdentifiers !== undefined && { disabledToolIdentifiers }),
+            lateToolInstructions,
             manifests: Object.values(systemResolved.manifestMap),
             tools: systemResolved.enabledToolIds,
           },
@@ -1767,6 +1814,14 @@ export const createRuntimeExecutors = (
         );
       }
 
+      const anchoredTools = anchorAdditionalTools(
+        additionalToolPlan,
+        operationStartResolved.tools,
+        processedMessages,
+        wireSourceIds,
+      );
+      processedMessages = anchoredTools.messages;
+
       // Do not advertise support to old proxies, which would forward unknown
       // headers upstream. Only admit a trusted Studio run on a locked placeholder.
       const startAttempt = async (previousRunId?: string) => {
@@ -1836,10 +1891,10 @@ export const createRuntimeExecutors = (
         model,
         stream,
         tools,
-        ...(additionalToolPlan.groups.length > 0
+        ...(anchoredTools.groups.length > 0
           ? {
-              additionalTools: additionalToolPlan.groups,
-              operationStartTools,
+              additionalTools: anchoredTools.groups,
+              operationStartTools: anchoredTools.topLevelTools,
             }
           : {}),
         ...(enabledSearch ? { enabledSearch: true } : {}),

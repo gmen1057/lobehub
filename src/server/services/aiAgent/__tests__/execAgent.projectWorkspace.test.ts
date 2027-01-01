@@ -328,6 +328,9 @@ describe('Project Workspace integration: execAgent, RuntimeExecutors, projectWor
     }
   });
 
+  const turnNotes = () =>
+    mockCreateOperation.mock.calls[0][0].initialMessages.at(-1).metadata.promptTurn.notes;
+
   describe('1. R2-1 / R2-2: systemRole protection, soft-deleted AGENTS.md, inbox preservation & dynamicSystemAppend', () => {
     it('clears DB systemRole when AGENTS.md has ever existed (including soft-deleted AGENTS.md — zero zombie fallback) while keeping static studioWebChat filenameRule and moving instructions/codeSourceRules to dynamicSystemAppend', async () => {
       // Soft-deleted AGENTS.md: hasEverHadAgentsMd === true, rulesBlock === ''
@@ -364,7 +367,9 @@ describe('Project Workspace integration: execAgent, RuntimeExecutors, projectWor
 
       // Dynamic per-turn additions are routed to dynamicSystemAppend (after <project_rules>)
       expect(appContext.dynamicSystemAppend).toContain('Per-turn extra instruction');
-      expect(appContext.dynamicSystemAppend).toContain('Saved code versions are available');
+      // What the topic needs from now on stays with the message, out of the cached request start
+      expect(appContext.dynamicSystemAppend).not.toContain('Saved code versions are available');
+      expect(turnNotes().savedCode).toContain('Saved code versions are available');
       expect(appContext.workspaceActive).toBe(true);
     });
 
@@ -1370,7 +1375,7 @@ describe('Project Workspace integration: execAgent, RuntimeExecutors, projectWor
       const [{ agentConfig, appContext, toolSet }] = mockCreateOperation.mock.calls[0];
       expect(agentConfig.systemRole).toContain('Legacy DB system_role that was migrated');
       expect(agentConfig.systemRole).toContain('Legacy instruction append');
-      expect(agentConfig.systemRole).toContain('Saved code versions are available');
+      expect(turnNotes().savedCode).toContain('Saved code versions are available');
       expect(appContext.dynamicSystemAppend).toBeUndefined();
       expect(appContext.workspaceActive).toBeUndefined();
       expect(toolSet.disabledToolIds).toContain(PROJECT_WORKSPACE_TOOL);

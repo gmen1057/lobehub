@@ -23,6 +23,7 @@ export type { ToolResultImage, ToolResultImagesConfig } from './processors';
 export {
   ArckepToolResultTrimProcessor,
   buildPlaceholderGenerators,
+  conversationStartDate,
   DEFAULT_CACHE_TTL_MS,
   DisabledToolCallFilter,
   extractToolResultImages,

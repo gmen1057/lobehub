@@ -40,6 +40,7 @@ interface HistoryChildLike {
 interface HistoryMessageLike {
   children?: HistoryChildLike[] | null;
   content?: unknown;
+  id?: string;
   plugin?: { identifier?: string | null } | null;
   pluginState?: { activatedTools?: unknown } | null;
   role?: string;
@@ -101,7 +102,8 @@ export const collectActivatedToolIdsFromMessages = (
 };
 
 /**
- * Записи `activatedStepTools` для новой операции из истории темы. Остаются только инструменты с
+ * Записи `activatedStepTools` для новой операции из истории темы, в порядке появления в переписке: он задаёт
+ * порядок инструментов у моделей без дозагрузки, и между ходами меняться не должен. Остаются только инструменты с
  * манифестом в наборе операции: отключённые человеком, выключенная память и удалённые подключения
  * манифеста не имеют и не вернутся. Уже включённые сразу (`enabledToolIds`) не дублируются.
  * Форма записи — та же, что пишет RuntimeExecutors после шага activateTools.
@@ -109,6 +111,8 @@ export const collectActivatedToolIdsFromMessages = (
 export const seedActivatedStepToolsFromHistory = (
   messages: ReadonlyArray<HistoryMessageLike> | undefined,
   toolSet: SeedToolSetLike | undefined,
+  /** Понадобившиеся на сообщении человека позже начала темы (aiAgent/promptTurn.ts). */
+  lateTools: ReadonlyArray<{ id: string; messageId: string }> = [],
 ): ActivatedStepTool[] => {
   if (!toolSet?.manifestMap) return [];
 
@@ -116,7 +120,7 @@ export const seedActivatedStepToolsFromHistory = (
   const seededIds = new Set<string>();
   const seeded: ActivatedStepTool[] = [];
 
-  const trySeed = (id: string) => {
+  const trySeed = (id: string, afterUserMessageId?: string) => {
     if (alreadyEnabled.has(id) || seededIds.has(id)) return;
     if (id.startsWith(ARCKEP_USER_MCP_PREFIX) && toolSet.disabledToolIds?.includes(id)) return;
     const manifest = toolSet.manifestMap![id];
@@ -125,6 +129,7 @@ export const seedActivatedStepToolsFromHistory = (
     seededIds.add(id);
     seeded.push({
       activatedAtStep: 0,
+      ...(afterUserMessageId ? { afterUserMessageId } : {}),
       id,
       manifest,
       seededFromHistory: true,
@@ -132,16 +137,21 @@ export const seedActivatedStepToolsFromHistory = (
     });
   };
 
-  for (const id of collectActivatedToolIdsFromMessages(messages)) {
-    const manifest = toolSet.manifestMap[id];
-    if (!manifest) continue;
+  for (const message of messages ?? []) {
+    if (message?.role === 'user') {
+      for (const tool of lateTools) {
+        if (tool.messageId === message.id) trySeed(tool.id, tool.messageId);
+      }
+      continue;
+    }
 
-    trySeed(id);
+    for (const id of collectActivatedToolIdsFromMessages([message])) {
+      if (!toolSet.manifestMap[id]) continue;
+      trySeed(id);
 
-    // Co-activate topic reference when text-file writer is active so the model can inspect
-    // saved/patched code artifacts without an extra activateTools round-trip.
-    if (id === TEXT_FILE_TOOL) {
-      trySeed(TopicReferenceIdentifier);
+      // Co-activate topic reference when text-file writer is active so the model can inspect
+      // saved/patched code artifacts without an extra activateTools round-trip.
+      if (id === TEXT_FILE_TOOL) trySeed(TopicReferenceIdentifier);
     }
   }
 

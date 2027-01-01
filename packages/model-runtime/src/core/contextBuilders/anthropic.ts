@@ -7,6 +7,7 @@ import type OpenAI from 'openai';
 import type { OpenAIChatMessage, UserMessageContentPart } from '../../types';
 import { parseDataUri } from '../../utils/uriParser';
 import {
+  ANTHROPIC_HISTORICAL_IMAGES,
   isSyntheticToolResultImagesUserMessage,
   limitHistoricalImages,
   TOOL_RESULT_IMAGES_HEADER_PREFIX,
@@ -87,7 +88,7 @@ type SharpFactory = (input: Buffer, options?: SharpInputOptions) => SharpPipelin
 const decodeUncompressedBmpToRaw = (
   buf: Buffer,
 ): { channels: 3 | 4; data: Buffer; height: number; width: number } | null => {
-  if (buf.length < 54 || buf[0] !== 0x42 || buf[1] !== 0x4d) return null;
+  if (buf.length < 54 || buf[0] !== 0x42 || buf[1] !== 0x4D) return null;
   const pixelOffset = buf.readUInt32LE(10);
   const dibSize = buf.readUInt32LE(14);
   if (dibSize < 40) return null;
@@ -271,17 +272,17 @@ const detectMagicMimeFromSample = (buf: Uint8Array): string | null => {
     buf.length >= 8 &&
     buf[0] === 0x89 &&
     buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
+    buf[2] === 0x4E &&
     buf[3] === 0x47 &&
-    buf[4] === 0x0d &&
-    buf[5] === 0x0a &&
-    buf[6] === 0x1a &&
-    buf[7] === 0x0a
+    buf[4] === 0x0D &&
+    buf[5] === 0x0A &&
+    buf[6] === 0x1A &&
+    buf[7] === 0x0A
   ) {
     return 'image/png';
   }
 
-  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+  if (buf.length >= 3 && buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) {
     return 'image/jpeg';
   }
 
@@ -314,14 +315,14 @@ const detectMagicMimeFromSample = (buf: Uint8Array): string | null => {
   // TIFF (little-endian II*\0 or big-endian MM\0*)
   if (
     buf.length >= 4 &&
-    ((buf[0] === 0x49 && buf[1] === 0x49 && buf[2] === 0x2a && buf[3] === 0x00) ||
-      (buf[0] === 0x4d && buf[1] === 0x4d && buf[2] === 0x00 && buf[3] === 0x2a))
+    ((buf[0] === 0x49 && buf[1] === 0x49 && buf[2] === 0x2A && buf[3] === 0x00) ||
+      (buf[0] === 0x4D && buf[1] === 0x4D && buf[2] === 0x00 && buf[3] === 0x2A))
   ) {
     return 'image/tiff';
   }
 
   // BMP ('BM' + valid DIB header size at offset 14)
-  if (buf.length >= 26 && buf[0] === 0x42 && buf[1] === 0x4d) {
+  if (buf.length >= 26 && buf[0] === 0x42 && buf[1] === 0x4D) {
     const dibSize = readU32LE(buf, 14);
     if (VALID_BMP_DIB_HEADER_SIZES.has(dibSize)) {
       return 'image/bmp';
@@ -350,28 +351,28 @@ const detectMagicMimeFromSample = (buf: Uint8Array): string | null => {
 const parseJpegDimensions = (buf: Uint8Array): { height: number; width: number } | null => {
   let offset = 2;
   while (offset + 4 <= buf.length) {
-    if (buf[offset] !== 0xff) {
+    if (buf[offset] !== 0xFF) {
       offset += 1;
       continue;
     }
-    while (offset < buf.length && buf[offset] === 0xff) {
+    while (offset < buf.length && buf[offset] === 0xFF) {
       offset += 1;
     }
     if (offset >= buf.length) break;
     const marker = buf[offset];
     offset += 1;
 
-    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+    if (marker === 0xD8 || marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
       continue;
     }
-    if (marker === 0xd9 || marker === 0xda) {
+    if (marker === 0xD9 || marker === 0xDA) {
       break;
     }
     if (offset + 2 > buf.length) break;
     const segLen = readU16BE(buf, offset);
     if (segLen < 2) break;
 
-    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+    if (marker >= 0xC0 && marker <= 0xCF && marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC) {
       if (offset + 7 <= buf.length) {
         const height = readU16BE(buf, offset + 3);
         const width = readU16BE(buf, offset + 5);
@@ -420,21 +421,21 @@ const readRasterDimensions = (
       // 'VP8 '
       if (
         chunkByte3 === 0x20 &&
-        sample[23] === 0x9d &&
+        sample[23] === 0x9D &&
         sample[24] === 0x01 &&
-        sample[25] === 0x2a
+        sample[25] === 0x2A
       ) {
         return {
-          height: readU16LE(sample, 28) & 0x3fff,
-          width: readU16LE(sample, 26) & 0x3fff,
+          height: readU16LE(sample, 28) & 0x3FFF,
+          width: readU16LE(sample, 26) & 0x3FFF,
         };
       }
       // 'VP8L'
-      if (chunkByte3 === 0x4c && sample[20] === 0x2f) {
+      if (chunkByte3 === 0x4C && sample[20] === 0x2F) {
         const bits = readU32LE(sample, 21);
         return {
-          height: ((bits >>> 14) & 0x3fff) + 1,
-          width: (bits & 0x3fff) + 1,
+          height: ((bits >>> 14) & 0x3FFF) + 1,
+          width: (bits & 0x3FFF) + 1,
         };
       }
       // 'VP8X'
@@ -927,6 +928,8 @@ export interface AnthropicCacheControlOptions {
   signal?: AbortSignal;
   /** Moving tail breakpoint for tool-loop continuation turns (1h prefix + 5m tail). */
   tailCacheTTL?: AnthropicCacheTTL;
+  /** Filled in: where each user message with a `toolAnchor` ended up in the result. */
+  toolAnchors?: Map<string, number>;
 }
 
 export const buildAnthropicCacheControl = (
@@ -1020,7 +1023,7 @@ export const buildAnthropicMessages = async (
   options: AnthropicCacheControlOptions = {},
 ): Promise<Anthropic.Messages.MessageParam[]> => {
   const oaiMessages = options.directAnthropic
-    ? limitHistoricalImages(inputMessages)
+    ? limitHistoricalImages(inputMessages, ANTHROPIC_HISTORICAL_IMAGES)
     : inputMessages;
   const messages: Anthropic.Messages.MessageParam[] = [];
 
@@ -1191,6 +1194,7 @@ export const buildAnthropicMessages = async (
     const anthropicMessage = await buildAnthropicMessage(message, buildContext);
     if (anthropicMessage) {
       appendMergedAnthropicMessage(messages, anthropicMessage);
+      if (message.toolAnchor) options.toolAnchors?.set(message.toolAnchor, messages.length - 1);
     }
   }
 

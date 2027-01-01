@@ -407,6 +407,7 @@ export class AgentRuntimeService {
       initialMessages = [],
       appContext,
       toolSet,
+      lateTools,
       hooks,
       userInterventionConfig,
       queueRetries,
@@ -464,6 +465,7 @@ export class AgentRuntimeService {
       const seededActivatedTools = seedActivatedStepToolsFromHistory(
         initialMessages as any[],
         operationToolSet,
+        lateTools,
       );
       if (seededActivatedTools.length > 0) {
         log(

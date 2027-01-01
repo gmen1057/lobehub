@@ -1,4 +1,4 @@
-import { MessagesEngine } from '@lobechat/context-engine';
+import { conversationStartDate, MessagesEngine } from '@lobechat/context-engine';
 import { type OpenAIChatMessage } from '@lobechat/types';
 
 import { type ServerMessagesEngineParams } from './types';
@@ -10,13 +10,15 @@ import { type ServerMessagesEngineParams } from './types';
 const createServerVariableGenerators = (params: {
   model?: string;
   provider?: string;
+  /** `{{date}}` is the day the conversation started: see conversationStartDate. */
+  startedAt: Date;
   timezone?: string;
 }) => {
-  const { model, provider, timezone } = params;
+  const { model, provider, startedAt, timezone } = params;
   const tz = timezone || 'UTC';
   return {
     // Time-related variables (localized to user's timezone)
-    date: () => new Date().toLocaleDateString('en-US', { dateStyle: 'full', timeZone: tz }),
+    date: () => startedAt.toLocaleDateString('en-US', { dateStyle: 'full', timeZone: tz }),
     datetime: () => new Date().toLocaleString('en-US', { timeZone: tz }),
     time: () => new Date().toLocaleTimeString('en-US', { timeStyle: 'medium', timeZone: tz }),
     timezone: () => tz,
@@ -145,6 +147,7 @@ export const serverMessagesEngine = async ({
     toolDiscoveryConfig,
     toolsConfig: {
       disabledToolIdentifiers: toolsConfig?.disabledToolIdentifiers,
+      lateToolInstructions: toolsConfig?.lateToolInstructions,
       manifests: toolsConfig?.manifests,
       tools: toolsConfig?.tools,
     },
@@ -160,7 +163,12 @@ export const serverMessagesEngine = async ({
 
     // Server-side variable generators (with model/provider context + device paths)
     variableGenerators: {
-      ...createServerVariableGenerators({ model, provider, timezone: userTimezone }),
+      ...createServerVariableGenerators({
+        model,
+        provider,
+        startedAt: conversationStartDate(messages),
+        timezone: userTimezone,
+      }),
       ...Object.fromEntries(
         Object.entries(additionalVariables ?? {}).map(([k, v]) => [k, () => v]),
       ),

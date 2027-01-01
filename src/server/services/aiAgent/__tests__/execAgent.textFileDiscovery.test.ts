@@ -241,8 +241,14 @@ describe('Studio automatic file writing', () => {
     const { steps } = await send('RETRIES = 3', 'RETRIES = 5', topicId);
 
     // Before its first step the model knows which saved version belongs to the attachment.
-    const [system] = steps[0];
-    expect(system.content).toContain(
+    const said = (input: any[]) =>
+      input
+        .filter((item) => item.role === 'user')
+        .map(({ content }) =>
+          typeof content === 'string' ? content : content.map((part: any) => part.text).join(),
+        )
+        .join();
+    expect(said(steps[0])).toContain(
       JSON.stringify({
         sourceFileId: attachment.fileId,
         documentId: version1.documentId,
@@ -253,7 +259,7 @@ describe('Studio automatic file writing', () => {
     );
     // The hint stays the same between steps, otherwise every step would miss the prompt cache.
     expect(steps).toHaveLength(3);
-    for (const input of steps) expect(input[0]).toEqual(system);
+    for (const input of steps) expect(input.slice(0, steps[0].length)).toEqual(steps[0]);
 
     const versions = await store.list();
     expect(versions).toMatchObject([
